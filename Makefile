@@ -1,5 +1,6 @@
 .PHONY: test run docker bundle install
 
+APPS ?= /Applications
 VERSION = $(shell sed -n 's/^version = "\(.*\)"/\1/p' crates/pulpo-app/Cargo.toml | head -1)
 
 test:
@@ -20,6 +21,8 @@ bundle:
 	codesign --force --sign - target/Pulpo.app
 
 install: bundle
-	rm -rf /Applications/Pulpo.app.new
-	cp -R target/Pulpo.app /Applications/Pulpo.app.new
-	mv /Applications/Pulpo.app.new /Applications/Pulpo.app
+	rm -rf "$(APPS)/Pulpo.app.new" "$(APPS)/Pulpo.app.old"
+	cp -R target/Pulpo.app "$(APPS)/Pulpo.app.new"
+	[ ! -e "$(APPS)/Pulpo.app" ] || mv "$(APPS)/Pulpo.app" "$(APPS)/Pulpo.app.old"
+	mv "$(APPS)/Pulpo.app.new" "$(APPS)/Pulpo.app"
+	rm -rf "$(APPS)/Pulpo.app.old"
