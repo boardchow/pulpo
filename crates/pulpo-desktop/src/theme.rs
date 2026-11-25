@@ -1,5 +1,5 @@
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, px, rgb};
+use gpui_kit::{App, hsla, px, rgb};
 
 pub fn apply(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
@@ -26,6 +26,7 @@ pub fn apply(cx: &mut App) {
         for c in [&mut t.accent, &mut t.sidebar_accent, &mut t.list_hover] {
             *c = rgb(0x1E2025).into();
         }
+        t.overlay = hsla(0., 0., 0., 0.6);
         t.danger = rgb(0xEB5757).into();
         t.success = rgb(0x4CB782).into();
         t.warning = rgb(0xFCC581).into();
@@ -45,6 +46,7 @@ mod tests {
             apply(cx);
             assert_eq!(cx.theme().background, gpui_kit::rgb(0x090909).into());
             assert_eq!(cx.theme().primary, gpui_kit::rgb(0x5E6AD2).into());
+            assert_eq!(cx.theme().overlay, gpui_kit::hsla(0., 0., 0., 0.6));
         });
     }
 }

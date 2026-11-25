@@ -67,6 +67,7 @@ pub fn rename(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mu
         let (ok, model, field, sent) = (input.clone(), model.clone(), input.clone(), offline.clone());
         dialog
             .title("Rename workspace")
+            .centered()
             .w(px(420.))
             .child(Input::new(&field).id("rename-input"))
             .children(not_connected(&offline, cx))
@@ -110,6 +111,7 @@ fn open_delete_dialog(id: u64, label: String, lines: Vec<String>, model: Entity<
         let text: SharedString = lines.join("\n").into();
         alert
             .title(format!("Delete {label}?"))
+            .centered()
             .child(v_flex().id("delete-body").test_support().aria_label(text.clone()).gap_1().text_sm().text_color(cx.theme().muted_foreground).children(lines.iter().map(|line| div().child(line.clone()))))
             .children(not_connected(&offline, cx))
             .on_ok(move |_, window, cx| send(&model, ToServer::Delete { id }, &sent, window, cx))
@@ -147,6 +149,7 @@ fn open_log(path: PathBuf, text: SharedString, window: &mut Window, cx: &mut App
         let console = path.clone();
         dialog
             .title(div().id("log-title").test_support().aria_label(title).child(title))
+            .centered()
             .w(px(760.))
             .child(
                 div()

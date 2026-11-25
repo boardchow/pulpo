@@ -3,8 +3,8 @@ use std::path::{Path, PathBuf};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::radio::RadioGroup;
 use gpui_kit::component::select::{Select, SelectItem, SelectState, SearchableVec};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, AppContext as _, Context, Entity, InteractiveElement as _, StatefulInteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Styled as _, TestSupportExt as _, Window, div, px};
@@ -73,7 +73,7 @@ impl Form {
             this.update_in(cx, |form, window, cx| form.add_discovered(found, window, cx)).ok();
         })
         .detach();
-        Self { model, repo, name, branch, repos, home, isolated: true, error: None }
+        Self { model, repo, name, branch, repos, home, isolated: false, error: None }
     }
 
     fn add_discovered(&mut self, found: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
@@ -134,17 +134,10 @@ impl Render for Form {
         v_flex()
             .gap_4()
             .child(field("Repository", cx).child(Select::new(&self.repo).id("repo").placeholder("Pick a repository")).children(self.error("repo-error", cx)))
-            .child(
-                field("Kind", cx).child(
-                    RadioGroup::horizontal("kind")
-                        .children(["Isolated", "In the repo folder"])
-                        .selected_index(Some(if isolated { 0 } else { 1 }))
-                        .on_change(cx.listener(|form, ix: &usize, _, cx| {
-                            form.isolated = *ix == 0;
-                            cx.notify();
-                        })),
-                ),
-            )
+            .child(Switch::new("isolated").label("Isolated").checked(isolated).on_change(cx.listener(|form, checked: &bool, _, cx| {
+                form.isolated = *checked;
+                cx.notify();
+            })))
             .when(isolated, |el| {
                 el.child(field("Name", cx).child(Input::new(&self.name).id("name")).children(self.error("name-error", cx)))
                     .child(field("Branch", cx).child(Input::new(&self.branch).id("branch")))
@@ -164,6 +157,7 @@ fn open_from(model: Entity<Model>, home: PathBuf, window: &mut Window, cx: &mut 
         let ok = form.clone();
         dialog
             .title("New workspace")
+            .centered()
             .w(px(480.))
             .child(form.clone())
             .on_ok(move |_, _, cx| ok.update(cx, |form, cx| form.submit(cx)))
@@ -215,6 +209,8 @@ mod tests {
     fn creates_an_isolated_workspace_from_the_dialog(cx: &mut TestAppContext) {
         let (handle, sent, model) = open_dialog(cx, &["/code/shop"], true);
         cx.update_window(handle, |_, window, cx| {
+            window.click("isolated", cx);
+            window.render_frame(cx);
             window.click("name", cx);
             window.input("fix-login", cx);
             window.click("create", cx);
@@ -228,6 +224,8 @@ mod tests {
     fn refuses_an_isolated_workspace_without_a_name(cx: &mut TestAppContext) {
         let (handle, sent, _) = open_dialog(cx, &["/code/shop"], true);
         cx.update_window(handle, |_, window, cx| {
+            window.click("isolated", cx);
+            window.render_frame(cx);
             window.click("create", cx);
             assert_eq!(window.find("name-error").label(), Some("Name the workspace."));
         })
@@ -236,11 +234,11 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn creates_a_folder_workspace_without_a_name(cx: &mut TestAppContext) {
+    fn creates_a_folder_workspace_by_default(cx: &mut TestAppContext) {
         let (handle, sent, model) = open_dialog(cx, &["/code/shop"], true);
         cx.update_window(handle, |_, window, cx| {
-            window.within("kind").click(1usize, cx);
-            assert!(window.try_find("name").is_none());
+            assert!(window.try_find("name").is_none() && window.try_find("branch").is_none());
+            assert_eq!(window.find("isolated").checked(), Some(false));
             window.click("create", cx);
         })
         .unwrap();
@@ -263,8 +261,6 @@ mod tests {
     fn refuses_to_create_when_not_connected(cx: &mut TestAppContext) {
         let (handle, sent, _) = open_dialog(cx, &["/code/shop"], false);
         cx.update_window(handle, |_, window, cx| {
-            window.click("name", cx);
-            window.input("fix-login", cx);
             window.click("create", cx);
             assert_eq!(window.find("form-error").label(), Some(NOT_CONNECTED));
         })
