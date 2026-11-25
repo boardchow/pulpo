@@ -457,7 +457,7 @@ pub fn root_of(repo: &Path, name: &str) -> PathBuf {
 fn git(dir: &Path, args: &[&str], limit: Option<Duration>) -> Result<String> {
     use std::os::unix::process::CommandExt;
     let mut command = Command::new("git");
-    command.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0");
+    command.arg("-C").arg(dir).args(args).env("GIT_TERMINAL_PROMPT", "0").env("PATH", crate::scripts::path());
     command.stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
     unsafe {
         command.pre_exec(|| {
@@ -521,7 +521,7 @@ fn branch_name(repo: &Path, name: &str, prefix: &str) -> String {
     }
     let login = || {
         let url = git(repo, &["remote", "get-url", "origin"], None).ok()?;
-        let out = Command::new("gh").args(["config", "get", "-h", &remote_host(&url)?, "user"]).stdin(Stdio::null()).output().ok()?;
+        let out = Command::new("gh").args(["config", "get", "-h", &remote_host(&url)?, "user"]).env("PATH", crate::scripts::path()).stdin(Stdio::null()).output().ok()?;
         out.status.success().then(|| String::from_utf8_lossy(&out.stdout).trim().to_string()).filter(|l| !l.is_empty())
     };
     let user = git(repo, &["config", "user.name"], None)
@@ -600,7 +600,7 @@ fn compose_override(repo: &Path, root: &Path, project: &str) -> Result<Option<St
         return Ok(None);
     }
     let mut command = Command::new("docker");
-    command.arg("compose");
+    command.arg("compose").env("PATH", crate::scripts::path());
     for f in &files {
         command.arg("-f").arg(f);
     }

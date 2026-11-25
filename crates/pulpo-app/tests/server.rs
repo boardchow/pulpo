@@ -191,9 +191,7 @@ fn resets_the_database_of_a_workspace_that_has_one() {
     let state = common::state();
     let repo = common::repo_with_origin(&state.join("code"));
     settings(&state, "setup = \"echo seeded\"\ndb = \"postgres\"\ndb_service = \"db\"\n");
-    std::fs::create_dir_all(state.join("bin")).unwrap();
-    std::fs::write(state.join("bin/docker"), "#!/bin/sh\nexit 0\n").unwrap();
-    std::fs::set_permissions(state.join("bin/docker"), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+    common::tool(&state.join("bin"), "docker", "exit 0");
     let server = common::serve(&state);
     let mut conn = common::Conn::open(&common::sock(&state));
     create(&mut conn, &repo, "one");
@@ -312,5 +310,22 @@ fn a_failing_upgrade_says_so_and_carries_on() {
     conn.send(&ToServer::Hello { protocol: 1 });
     assert!(matches!(conn.until(|m| matches!(m, ToClient::Hello { .. })), ToClient::Hello { pid, .. } if pid == server.id()));
     wait_for(&mut conn, |w| w.phase == Phase::Ready);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn scripts_find_the_login_shells_tools_when_the_server_has_a_bare_path() {
+    let state = common::state();
+    let repo = common::repo_with_origin(&state.join("code"));
+    settings(&state, "setup = \"docker version\"\n");
+    common::tool(&state.join("login-bin"), "docker", "echo fake docker 1.0");
+    let server = common::serve_with_path(&state, "/usr/bin:/bin");
+    let mut conn = common::Conn::open(&common::sock(&state));
+    create(&mut conn, &repo, "one");
+    let ws = wait_for(&mut conn, |w| matches!(w.phase, Phase::Ready | Phase::SetupFailed { .. }));
+    let log = state.join(format!("state/pulpo-app/logs/setup-{}.log", ws.worktree.as_ref().unwrap().project));
+    let text = std::fs::read_to_string(log).unwrap();
+    assert_eq!(ws.phase, Phase::Ready, "{text}");
+    assert!(text.contains("fake docker 1.0"), "{text}");
     stop(server, conn, &state);
 }

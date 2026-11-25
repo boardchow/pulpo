@@ -58,18 +58,32 @@ pub fn state() -> PathBuf {
 }
 
 pub fn serve(state: &Path) -> Child {
+    serve_with_path(state, &format!("{}:{}", state.join("bin").display(), std::env::var("PATH").unwrap_or_default()))
+}
+
+/// Its login shell is a stand-in that adds `<state>/login-bin` to the server's PATH.
+pub fn serve_with_path(state: &Path, path: &str) -> Child {
     let log = File::options().create(true).append(true).open(state.join("server.log")).unwrap();
+    let shell = state.join("login-shell");
+    tool(state, "login-shell", &format!("PATH=\"{}:$PATH\" exec /bin/sh -c \"$4\"", state.join("login-bin").display()));
     Command::new(env!("CARGO_BIN_EXE_pulpo-app"))
         .arg("serve")
         .env("HOME", state.join("home"))
         .env("XDG_STATE_HOME", state.join("state"))
         .env("XDG_CONFIG_HOME", state.join("config"))
         .env("PULPO_APP_SERVER_IDLE_SECS", "1")
-        .env("PATH", format!("{}:{}", state.join("bin").display(), std::env::var("PATH").unwrap_or_default()))
+        .env("SHELL", shell)
+        .env("PATH", path)
         .stdout(log.try_clone().unwrap())
         .stderr(log)
         .spawn()
         .unwrap()
+}
+
+pub fn tool(dir: &Path, name: &str, body: &str) {
+    std::fs::create_dir_all(dir).unwrap();
+    std::fs::write(dir.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
+    std::fs::set_permissions(dir.join(name), std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
 }
 
 pub fn sock(state: &Path) -> PathBuf {

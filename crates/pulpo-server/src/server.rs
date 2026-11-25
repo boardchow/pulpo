@@ -101,6 +101,7 @@ fn start() -> Result<()> {
     let _ = fs::remove_file(&path);
     let listener = UnixListener::bind(&path).with_context(|| format!("listening on {}", path.display()))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
+    scripts::capture_login_env();
     eprintln!("pulpo-app server started, pid {}", std::process::id());
     let (mut server, rx) = Server::new(lock, listener);
     server.serve(&rx);
@@ -113,6 +114,7 @@ fn resume(file: &Path) -> Result<()> {
     let (lock, listener) = unsafe { (File::from_raw_fd(saved.lock), UnixListener::from_raw_fd(saved.listener)) };
     set_cloexec(lock.as_raw_fd(), true)?;
     set_cloexec(listener.as_raw_fd(), true)?;
+    scripts::capture_login_env();
     let (mut server, rx) = Server::new(lock, listener);
     server.scripts = saved.scripts;
     eprintln!("pulpo-app server upgraded, pid {}, {} script(s) kept", std::process::id(), server.scripts.len());
@@ -310,7 +312,7 @@ impl Server {
     }
 
     fn start(&mut self, id: u64, wt: &Worktree, script: &str, dir: &Path, log: PathBuf, phase: fn(i32, PathBuf) -> Phase) -> Result<()> {
-        let pid = scripts::run(script, dir, &worktree::env(wt), &log)?.id() as i32;
+        let pid = scripts::run(script, dir, worktree::env(wt), &log)?.id() as i32;
         self.scripts.push((id, pid));
         workspaces::set_phase(id, phase(pid, log))
     }
