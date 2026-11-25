@@ -362,15 +362,32 @@ fn port_free(port: u16) -> bool {
     std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
 }
 
-pub fn create(repo: &Path, name: &str, branch: Option<&str>, config: &Config, taken: &BTreeSet<u16>) -> Result<(Worktree, Vec<String>)> {
+/// What a workspace holds before git makes it: its folder, Compose project and ports.
+pub fn reserve(repo: &Path, name: &str, config: &Config, taken: &BTreeSet<u16>) -> Result<Worktree> {
     // Lowercase: Compose project names are, and two workspaces mustn't share one.
     if name.is_empty() || !name.chars().all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '-' || c == '_') {
         bail!("a workspace name is lowercase letters, digits, - and _");
     }
+    let ports = allocate(taken, BLOCK as usize + config.ports.len(), port_free).context("no free ports from 30000 up")?;
+    let main_project = compose_project(repo);
+    Ok(Worktree {
+        name: name.to_string(),
+        repo: repo.to_path_buf(),
+        root: root_of(repo, name),
+        project: project_name(&format!("{main_project}-{name}")),
+        main_project,
+        ports: config.ports.iter().cloned().zip(ports[BLOCK as usize..].iter().copied()).collect(),
+        images: config.images.clone(),
+        port: Some(ports[0]),
+        ..Worktree::default()
+    })
+}
+
+pub fn create(reserved: Worktree, branch: Option<&str>, config: &Config) -> Result<(Worktree, Vec<String>)> {
+    let (repo, root) = (reserved.repo.as_path(), reserved.root.as_path());
     if git(repo, &["rev-parse", "-q", "--verify", "HEAD"], None).is_err() {
         bail!("the repository has no commit yet: make one first");
     }
-    let root = root_of(repo, name);
     if root.exists() {
         bail!("{} already exists", root.display());
     }
@@ -378,14 +395,13 @@ pub fn create(repo: &Path, name: &str, branch: Option<&str>, config: &Config, ta
     let start = git(repo, &["rev-parse", "--verify", &format!("{from}^{{commit}}")], None)?;
     let branch = match branch {
         Some(branch) => git(repo, &["check-ref-format", "--branch", branch], None).map_err(|_| anyhow::anyhow!("{branch} isn't a valid branch name"))?,
-        None => branch_name(repo, name, &config.branch_prefix),
+        None => branch_name(repo, &reserved.name, &config.branch_prefix),
     };
     let made_branch = match git(repo, &["rev-parse", "-q", "--verify", &format!("refs/heads/{branch}")], None) {
         Ok(tip) if tip == start => false,
         Ok(_) => bail!("branch {branch} exists already, with commits of its own: pick another name"),
         Err(_) => true,
     };
-    let ports = allocate(taken, BLOCK as usize + config.ports.len(), port_free).context("no free ports from 30000 up")?;
     fs::create_dir_all(root.parent().expect("has a parent"))?;
     let path = root.to_string_lossy().into_owned();
     let mut add = vec!["worktree", "add", "--lock", "--reason", "a Pulpo workspace"];
@@ -406,10 +422,8 @@ pub fn create(repo: &Path, name: &str, branch: Option<&str>, config: &Config, ta
     if let Err(e) = added {
         notes.push(format!("! git worktree add: {e:#}"));
     }
-    notes.extend(include(repo, &root, &config.include));
-    let main_project = compose_project(repo);
-    let project = project_name(&format!("{main_project}-{name}"));
-    let compose_file = match compose_override(repo, &root, &project) {
+    notes.extend(include(repo, root, &config.include));
+    let compose_file = match compose_override(repo, root, &reserved.project) {
         Ok(files) => files,
         Err(e) => {
             notes.push(format!("! git won't work in its containers: {e:#}"));
@@ -419,21 +433,7 @@ pub fn create(repo: &Path, name: &str, branch: Option<&str>, config: &Config, ta
     if compose_file.is_some() && fs::read_to_string(root.join("Makefile")).is_ok_and(|m| m.contains("compose -f")) {
         notes.push("! the Makefile names compose files with -f: those commands don't see main's .git".into());
     }
-    let wt = Worktree {
-        name: name.to_string(),
-        repo: repo.to_path_buf(),
-        root,
-        project,
-        main_project,
-        ports: config.ports.iter().cloned().zip(ports[BLOCK as usize..].iter().copied()).collect(),
-        images: config.images.clone(),
-        port: Some(ports[0]),
-        branch: Some(branch),
-        made_branch,
-        start: Some(start),
-        compose_file,
-    };
-    Ok((wt, notes))
+    Ok((Worktree { branch: Some(branch), made_branch, start: Some(start), compose_file, ..reserved }, notes))
 }
 
 pub(crate) fn undo(wt: &Worktree) {
@@ -1055,7 +1055,7 @@ pub(crate) mod tests {
         fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "-q"]);
         run_git(&repo, &["commit", "-q", "--allow-empty", "-m", "a"]);
-        let (wt, _) = create(&repo, "a", Some("a"), &Config::default(), &BTreeSet::new()).unwrap();
+        let (wt, _) = create(reserve(&repo, "a", &Config::default(), &BTreeSet::new()).unwrap(), Some("a"), &Config::default()).unwrap();
         let run = |teardown: &str| {
             let config = Config { teardown: teardown.into(), ..Config::default() };
             let script = teardown_script(&wt, &config, Path::new("/usr/bin/true"));
@@ -1124,7 +1124,7 @@ pub(crate) mod tests {
         let taken = std::cell::RefCell::new(BTreeSet::new());
         let run = |name: &str| {
             let (config, warnings) = config(&repo, &repo).unwrap();
-            let (wt, notes) = create(&repo, name, None, &config, &taken.borrow()).unwrap();
+            let (wt, notes) = create(reserve(&repo, name, &config, &taken.borrow()).unwrap(), None, &config).unwrap();
             taken.borrow_mut().extend(wt.ports.iter().map(|(_, p)| *p).chain(wt.port.into_iter().flat_map(|p| p..p + BLOCK)));
             let script = setup_script(&wt, &config, &notes);
             let (ok, out) = sh(&wt.root, &script, env(&wt));
@@ -1308,7 +1308,7 @@ pub(crate) mod tests {
 
         let mut taken = BTreeSet::new();
         let mut make = |name: &str, branch: Option<&str>, config: &Config| {
-            let made = create(&main, name, branch, config, &taken);
+            let made = reserve(&main, name, config, &taken).and_then(|wt| create(wt, branch, config));
             if let Ok((wt, _)) = &made {
                 taken.extend(wt.ports.iter().map(|(_, p)| *p).chain(wt.port.into_iter().flat_map(|p| p..p + BLOCK)));
             }

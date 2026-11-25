@@ -329,3 +329,25 @@ fn scripts_find_the_login_shells_tools_when_the_server_has_a_bare_path() {
     assert!(text.contains("fake docker 1.0"), "{text}");
     stop(server, conn, &state);
 }
+
+#[test]
+fn a_new_workspace_shows_at_once_while_git_works_without_holding_up_others() {
+    let state = common::state();
+    let repo = common::repo_with_origin(&state.join("code"));
+    settings(&state, "setup = \"echo seeded\"\n");
+    common::tool(&repo.join(".git/hooks"), "post-checkout", "sleep 3");
+    let server = common::serve(&state);
+    let mut conn = common::Conn::open(&common::sock(&state));
+    conn.send(&ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false });
+    let folder = wait_for(&mut conn, |w| w.kind == Kind::Folder);
+    let started = Instant::now();
+    create(&mut conn, &repo, "one");
+    let creating = wait_for(&mut conn, |w| matches!(w.phase, Phase::Creating { .. }));
+    assert_eq!(creating.label, "one");
+    conn.send(&ToServer::Rename { id: folder.id, label: "Questions".into() });
+    wait_for(&mut conn, |w| w.label == "Questions");
+    assert!(started.elapsed() < Duration::from_secs(2), "{:?}", started.elapsed());
+    let ready = wait_for(&mut conn, |w| w.id == creating.id && w.phase == Phase::Ready);
+    assert!(started.elapsed() >= Duration::from_secs(3) && ready.root.is_dir());
+    stop(server, conn, &state);
+}

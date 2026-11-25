@@ -38,6 +38,7 @@ enum Event {
     Connected(UnixStream),
     Request(u64, Frame),
     Disconnected(u64),
+    Reserved,
     Made(u64, Result<Box<(Workspace, Vec<String>)>, String>),
     Stopped(u64, u64),
 }
@@ -204,6 +205,7 @@ impl Server {
                 Err(e) => self.send(client, &ToClient::Error { message: format!("bad request: {e}") }),
             },
             Event::Request(_, Frame::Output(..) | Frame::Input(..)) => {}
+            Event::Reserved => self.broadcast(),
             Event::Made(client, made) => {
                 self.creating -= 1;
                 match made {
@@ -215,10 +217,10 @@ impl Server {
                                 let _ = workspaces::set_phase(ws.id, Phase::SetupFailed { log });
                             }
                         }
-                        self.broadcast();
                     }
                     Err(message) => self.send(client, &ToClient::Error { message }),
                 }
+                self.broadcast();
             }
             Event::Stopped(client, id) => {
                 self.stopping.retain(|&s| s != id);
@@ -243,7 +245,7 @@ impl Server {
                 self.creating += 1;
                 let tx = self.events.clone();
                 std::thread::spawn(move || {
-                    let made = worktree::config(&repo, &repo).and_then(|(config, _)| workspaces::add_isolated(&repo, &name, branch.as_deref(), &config));
+                    let made = worktree::config(&repo, &repo).and_then(|(config, _)| workspaces::add_isolated(&repo, &name, branch.as_deref(), &config, |_| drop(tx.send(Event::Reserved))));
                     if made.is_ok() {
                         projects::register(&repo);
                     }
@@ -269,6 +271,7 @@ impl Server {
                 let ws = find(id)?;
                 let running = self.scripts.iter().position(|(s, _)| *s == id);
                 match (&ws.worktree, &ws.phase) {
+                    (_, Phase::Creating { .. }) => bail!("Workspace {} is still being created: wait for it to finish.", ws.label),
                     (_, Phase::Removing { .. }) => {}
                     _ if self.stopping.contains(&id) => {}
                     _ if let Some(i) = running => {

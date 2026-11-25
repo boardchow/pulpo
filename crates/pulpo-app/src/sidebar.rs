@@ -29,6 +29,7 @@ pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<SidebarGroup<SidebarMe
                 let (id, folder) = (ws.id, ws.kind == Kind::Folder);
                 let (status, log) = match &ws.phase {
                     Phase::Ready => (None, None),
+                    Phase::Creating { .. } => (Some(("creating", false)), None),
                     Phase::SettingUp { .. } => (Some(("setting up", false)), None),
                     Phase::SetupFailed { log } => (Some(("setup failed", true)), Some(log.clone())),
                     Phase::Removing { .. } => (Some(("removing", false)), None),
@@ -65,6 +66,7 @@ pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<SidebarGroup<SidebarMe
                                     div()
                                         .id(format!("status-{id}"))
                                         .test_support()
+                                        .aria_label(text)
                                         .text_xs()
                                         .text_color(color)
                                         .when_some(log.clone(), |el, log| el.cursor_pointer().on_click(move |_, window, cx| actions::show_log(&log, window, cx)))
@@ -85,21 +87,35 @@ mod tests {
 
     use crate::model::Model;
 
-    #[gpui_kit::test]
-    fn a_click_on_setup_failed_opens_the_log(cx: &mut TestAppContext) {
-        let log = std::env::temp_dir().join(format!("pulpo-app-sidebar-{}.log", std::process::id()));
-        std::fs::write(&log, "npm ERR! boom\n").unwrap();
+    fn open(cx: &mut TestAppContext, phase: Phase) -> gpui_kit::AnyWindowHandle {
         pulpo_server::paths::use_test_root(&crate::layout::scratch("sidebar"));
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
             cx.set_reduce_motion(true);
         });
-        let ws = Workspace { id: 1, label: "fix".into(), repo: "/a".into(), root: "/a".into(), kind: Kind::Isolated, phase: Phase::SetupFailed { log }, worktree: None };
+        let ws = Workspace { id: 1, label: "fix".into(), repo: "/a".into(), root: "/a".into(), kind: Kind::Isolated, phase, worktree: None };
         let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![ws], current: Some(1), link: None, connected: true, upgraded: false }));
         let bounds = Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let (handle, _) = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model, cx))).unwrap());
+        cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model, cx))).unwrap()).0
+    }
+
+    #[gpui_kit::test]
+    fn a_workspace_being_created_says_so(cx: &mut TestAppContext) {
+        let handle = open(cx, Phase::Creating { pid: 1 });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("status-1").label(), Some("creating"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_setup_failed_opens_the_log(cx: &mut TestAppContext) {
+        let log = std::env::temp_dir().join(format!("pulpo-app-sidebar-{}.log", std::process::id()));
+        std::fs::write(&log, "npm ERR! boom\n").unwrap();
+        let handle = open(cx, Phase::SetupFailed { log });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("status-1", cx);

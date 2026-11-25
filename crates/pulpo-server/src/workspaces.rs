@@ -18,6 +18,8 @@ pub enum Kind {
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub enum Phase {
+    /// Its server's pid: a creation outlives no server.
+    Creating { pid: i32 },
     Ready,
     SettingUp { pid: i32, log: PathBuf },
     SetupFailed { log: PathBuf },
@@ -101,22 +103,38 @@ pub fn add_folder(repo: &Path) -> Result<Workspace> {
     })
 }
 
-pub fn add_isolated(repo: &Path, label: &str, branch: Option<&str>, config: &Config) -> Result<(Workspace, Vec<String>)> {
+/// Listed at once, `reserved` told; git then makes it outside the registry's lock, which every
+/// change takes (a hook can hang).
+pub fn add_isolated(repo: &Path, label: &str, branch: Option<&str>, config: &Config, reserved: impl FnOnce(u64)) -> Result<(Workspace, Vec<String>)> {
     let name = worktree::slug(label);
     if name.is_empty() {
         bail!("Name the workspace with at least one letter or digit.");
     }
-    locked(|| {
-        let mut list = load()?;
-        let (wt, notes) = worktree::create(repo, &name, branch, config, &taken_ports(&list))?;
-        let ws = Workspace { id: next_id(&list), label: label.to_string(), repo: repo.to_path_buf(), root: wt.root.clone(), kind: Kind::Isolated, phase: Phase::Ready, worktree: Some(wt) };
-        list.push(ws.clone());
-        if let Err(e) = save(&list) {
-            worktree::undo(ws.worktree.as_ref().expect("isolated"));
-            return Err(e);
+    let ws = update(|list| {
+        let wt = worktree::reserve(repo, &name, config, &taken_ports(list))?;
+        if list.iter().any(|w| w.kind == Kind::Isolated && worktree::same_path(&w.root, &wt.root)) {
+            bail!("{} already exists", wt.root.display());
         }
-        Ok((ws, notes))
-    })
+        let phase = Phase::Creating { pid: std::process::id() as i32 };
+        let ws = Workspace { id: next_id(list), label: label.to_string(), repo: repo.to_path_buf(), root: wt.root.clone(), kind: Kind::Isolated, phase, worktree: Some(wt) };
+        list.push(ws.clone());
+        Ok(ws)
+    })?;
+    reserved(ws.id);
+    let made = worktree::create(ws.worktree.clone().expect("isolated"), branch, config).and_then(|(wt, notes)| {
+        let committed = with(ws.id, |w| {
+            w.worktree = Some(wt.clone());
+            w.clone()
+        });
+        if committed.is_err() {
+            worktree::undo(&wt);
+        }
+        committed.map(|ws| (ws, notes))
+    });
+    if made.is_err() {
+        let _ = forget(ws.id);
+    }
+    made
 }
 
 fn with<T>(id: u64, change: impl FnOnce(&mut Workspace) -> T) -> Result<T> {
@@ -172,6 +190,13 @@ pub fn settle(alive: impl Fn(i32) -> bool) -> Result<()> {
     update(|list| {
         list.retain_mut(|ws| {
             match ws.phase.clone() {
+                Phase::Creating { pid } if !alive(pid) => {
+                    let Some(wt) = ws.worktree.as_ref().filter(|_| ws.root.exists()) else { return false };
+                    let log = crate::scripts::log_path("setup", &wt.project);
+                    let _ = fs::create_dir_all(log.parent().expect("in the logs folder"));
+                    let _ = fs::write(&log, "✗ The server stopped while it created this workspace: delete it and create it again.\n");
+                    ws.phase = Phase::SetupFailed { log };
+                }
                 Phase::SettingUp { pid, log } if !alive(pid) => {
                     ws.phase = if succeeded(&log) { Phase::Ready } else { Phase::SetupFailed { log } };
                 }
@@ -222,7 +247,7 @@ mod tests {
     fn rename_changes_only_the_label() {
         let s = Scratch::new("rename");
         let repo = repo(&s, "shop");
-        let (ws, _) = add_isolated(&repo, "one", None, &Config::default()).unwrap();
+        let (ws, _) = add_isolated(&repo, "one", None, &Config::default(), |_| {}).unwrap();
         rename(ws.id, "Login bug").unwrap();
         let after = all().into_iter().find(|w| w.id == ws.id).unwrap();
         assert_eq!(after.label, "Login bug");
@@ -235,10 +260,10 @@ mod tests {
         let s = Scratch::new("in-use");
         let repo = repo(&s, "shop");
         let config = Config::default();
-        let (first, _) = add_isolated(&repo, "Fix Login", None, &config).unwrap();
+        let (first, _) = add_isolated(&repo, "Fix Login", None, &config, |_| {}).unwrap();
         assert_eq!(first.label, "Fix Login");
         assert!(first.root.ends_with("shop/fix-login"));
-        assert!(add_isolated(&repo, "fix-login", None, &config).is_err());
+        assert!(add_isolated(&repo, "fix-login", None, &config, |_| {}).is_err());
         assert!(first.root.is_dir());
         assert_eq!(all().len(), 1);
     }
@@ -247,7 +272,7 @@ mod tests {
     fn refuses_a_name_without_letters_or_digits() {
         let s = Scratch::new("empty-slug");
         let repo = repo(&s, "shop");
-        let e = add_isolated(&repo, " -- ", None, &Config::default()).unwrap_err();
+        let e = add_isolated(&repo, " -- ", None, &Config::default(), |_| {}).unwrap_err();
         assert_eq!(e.to_string(), "Name the workspace with at least one letter or digit.");
         assert!(all().is_empty());
     }
@@ -257,8 +282,8 @@ mod tests {
         let s = Scratch::new("ports");
         let repo = repo(&s, "shop");
         let config = Config { ports: vec!["APP_PORT".into()], ..Config::default() };
-        let (a, _) = add_isolated(&repo, "one", None, &config).unwrap();
-        let (b, _) = add_isolated(&repo, "two", None, &config).unwrap();
+        let (a, _) = add_isolated(&repo, "one", None, &config, |_| {}).unwrap();
+        let (b, _) = add_isolated(&repo, "two", None, &config, |_| {}).unwrap();
         let (a, b) = (a.worktree.unwrap(), b.worktree.unwrap());
         assert_ne!(a.port, b.port);
         let used = |w: &crate::worktree::Worktree| {
@@ -273,7 +298,7 @@ mod tests {
         let s = Scratch::new("undo");
         let repo = repo(&s, "shop");
         fs::create_dir_all(paths::state_dir().join("workspaces.json.tmp")).unwrap();
-        assert!(add_isolated(&repo, "one", None, &Config::default()).is_err());
+        assert!(add_isolated(&repo, "one", None, &Config::default(), |_| {}).is_err());
         assert!(!paths::workspaces_dir().join("shop/one").exists());
         assert!(!run_git(&repo, &["branch", "--list"]).contains("one"));
         assert!(!run_git(&repo, &["worktree", "list"]).contains("workspaces"));
@@ -283,15 +308,15 @@ mod tests {
     fn forgets_by_id_or_by_root() {
         let s = Scratch::new("forget");
         let repo = repo(&s, "shop");
-        let (a, _) = add_isolated(&repo, "one", None, &Config::default()).unwrap();
-        let (b, _) = add_isolated(&repo, "two", None, &Config::default()).unwrap();
+        let (a, _) = add_isolated(&repo, "one", None, &Config::default(), |_| {}).unwrap();
+        let (b, _) = add_isolated(&repo, "two", None, &Config::default(), |_| {}).unwrap();
         let folder = add_folder(&repo).unwrap();
         forget_root(&repo).unwrap();
         assert_eq!(all().len(), 3);
         forget_root(&a.root).unwrap();
         forget(folder.id).unwrap();
         assert_eq!(all().iter().map(|w| w.id).collect::<Vec<_>>(), [b.id]);
-        let (c, _) = add_isolated(&repo, "three", None, &Config::default()).unwrap();
+        let (c, _) = add_isolated(&repo, "three", None, &Config::default(), |_| {}).unwrap();
         assert_eq!(c.id, b.id + 1);
     }
 
@@ -317,8 +342,8 @@ mod tests {
     fn a_removal_whose_server_died_is_decided_by_the_folder() {
         let s = Scratch::new("settle-removing");
         let repo = repo(&s, "shop");
-        let (a, _) = add_isolated(&repo, "one", None, &Config::default()).unwrap();
-        let (b, _) = add_isolated(&repo, "two", None, &Config::default()).unwrap();
+        let (a, _) = add_isolated(&repo, "one", None, &Config::default(), |_| {}).unwrap();
+        let (b, _) = add_isolated(&repo, "two", None, &Config::default(), |_| {}).unwrap();
         let log = s.join("remove.log");
         fs::remove_dir_all(&b.root).unwrap();
         set_phase(a.id, Phase::Removing { pid: 999_999, log: log.clone() }).unwrap();
@@ -355,6 +380,64 @@ mod tests {
     }
 
     #[test]
+    fn a_new_workspace_is_listed_and_the_registry_free_while_git_makes_it() {
+        let s = Scratch::new("reserve");
+        let repo = repo(&s, "shop");
+        let config = Config { ports: vec!["APP_PORT".into()], ..Config::default() };
+        let mut during = None;
+        let (one, _) = add_isolated(&repo, "one", None, &config, |id| {
+            let listed = all();
+            assert!(!listed[0].root.exists());
+            let duplicate = add_isolated(&repo, "One", None, &config, |_| {}).map(drop).unwrap_err().to_string();
+            let (two, _) = add_isolated(&repo, "two", None, &config, |_| {}).unwrap();
+            rename(id, "First").unwrap();
+            during = Some((id, listed, duplicate, two));
+        })
+        .unwrap();
+        let (id, listed, duplicate, two) = during.unwrap();
+        assert_eq!((listed.len(), listed[0].id, &listed[0].label), (1, id, &"one".to_string()));
+        assert!(matches!(listed[0].phase, Phase::Creating { .. }), "{:?}", listed[0].phase);
+        assert!(duplicate.contains("already exists"), "{duplicate}");
+        let (a, b) = (one.worktree.as_ref().unwrap(), two.worktree.as_ref().unwrap());
+        assert_eq!((a.port, &a.ports), (listed[0].worktree.as_ref().unwrap().port, &listed[0].worktree.as_ref().unwrap().ports));
+        assert_ne!(a.port, b.port);
+        assert!(a.ports.iter().all(|p| !b.ports.contains(p)));
+        let after = all().into_iter().find(|w| w.id == id).unwrap();
+        assert_eq!((after.label.as_str(), after.worktree.as_ref().unwrap().branch.is_some()), ("First", true));
+        assert!(matches!(after.phase, Phase::Creating { .. }));
+    }
+
+    #[test]
+    fn a_failed_creation_leaves_nothing_listed() {
+        let s = Scratch::new("reserve-fails");
+        let empty = s.join("empty");
+        fs::create_dir_all(&empty).unwrap();
+        run_git(&empty, &["init", "-q"]);
+        let mut listed = 0;
+        assert!(add_isolated(&empty, "one", None, &Config::default(), |_| listed = all().len()).is_err());
+        assert_eq!(listed, 1);
+        assert!(all().is_empty());
+    }
+
+    #[test]
+    fn a_creation_whose_server_died_is_settled() {
+        let s = Scratch::new("settle-creating");
+        let repo = repo(&s, "shop");
+        let (made, _) = add_isolated(&repo, "one", None, &Config::default(), |_| {}).unwrap();
+        let ghost = Workspace { id: 9, root: paths::workspaces_dir().join("shop/ghost"), ..made.clone() };
+        update(|list| {
+            list.push(ghost);
+            Ok(())
+        })
+        .unwrap();
+        settle(|pid| pid != std::process::id() as i32).unwrap();
+        let list = all();
+        assert_eq!(list.len(), 1);
+        let Phase::SetupFailed { log } = &list[0].phase else { panic!("{:?}", list[0].phase) };
+        assert!(fs::read_to_string(log).unwrap().contains('✗'));
+    }
+
+    #[test]
     fn an_unreadable_registry_is_left_alone() {
         let s = Scratch::new("garbage");
         let repo = repo(&s, "shop");
@@ -362,7 +445,7 @@ mod tests {
         fs::create_dir_all(path.parent().unwrap()).unwrap();
         fs::write(&path, "not json").unwrap();
         assert!(add_folder(&repo).is_err());
-        assert!(add_isolated(&repo, "one", None, &Config::default()).is_err());
+        assert!(add_isolated(&repo, "one", None, &Config::default(), |_| {}).is_err());
         assert!(set_phase(1, Phase::Ready).is_err() && rename(1, "x").is_err() && forget(1).is_err());
         assert!(forget_root(&repo).is_err() && settle(|_| false).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "not json");
