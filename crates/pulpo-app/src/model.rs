@@ -11,6 +11,8 @@ use pulpo_server::workspaces::Workspace;
 
 use crate::upgrade;
 
+pub const NOT_CONNECTED: &str = "Not connected to the server yet.";
+
 pub struct Model {
     pub workspaces: Vec<Workspace>,
     pub current: Option<u64>,

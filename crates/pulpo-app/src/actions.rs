@@ -1,23 +1,34 @@
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::rc::Rc;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Input, InputState};
 use gpui_kit::component::{ActiveTheme as _, WindowExt as _, v_flex};
-use gpui_kit::{App, AppContext as _, Entity, Focusable as _, InteractiveElement as _, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px};
+use gpui_kit::{App, AppContext as _, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px};
 use pulpo_server::proto::ToServer;
 use pulpo_server::workspaces::{Kind, Workspace};
 use pulpo_server::worktree::{self, Worktree};
 
-use crate::model::Model;
+use crate::model::{Model, NOT_CONNECTED};
 
 const LOG_LINES: usize = 400;
 
-fn send(model: &Entity<Model>, message: ToServer, cx: &App) {
-    if let Some(link) = &model.read(cx).link {
-        link.send(&message);
-    }
+/// Keeps the dialog open, saying so, while there's no server to send to.
+fn send(model: &Entity<Model>, message: ToServer, offline: &Rc<Cell<bool>>, window: &mut Window, cx: &App) -> bool {
+    let Some(link) = &model.read(cx).link else {
+        offline.set(true);
+        window.refresh();
+        return false;
+    };
+    link.send(&message);
+    true
+}
+
+fn not_connected(offline: &Rc<Cell<bool>>, cx: &App) -> Option<impl IntoElement + use<>> {
+    offline.get().then(|| div().id("not-connected").test_support().aria_label(NOT_CONNECTED).text_sm().text_color(cx.theme().danger).child(NOT_CONNECTED))
 }
 
 fn run(mut command: Command) {
@@ -51,18 +62,17 @@ pub fn rename(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mu
     let id = ws.id;
     let input = cx.new(|cx| InputState::new(window, cx).default_value(ws.label.clone()));
     let focus = input.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
-        let (ok, model, field) = (input.clone(), model.clone(), input.clone());
+    let offline = Rc::new(Cell::new(false));
+    window.open_dialog(cx, move |dialog, _, cx| {
+        let (ok, model, field, sent) = (input.clone(), model.clone(), input.clone(), offline.clone());
         dialog
             .title("Rename workspace")
             .w(px(420.))
             .child(Input::new(&field).id("rename-input"))
-            .on_ok(move |_, _, cx| {
+            .children(not_connected(&offline, cx))
+            .on_ok(move |_, window, cx| {
                 let label = ok.read(cx).value().trim().to_string();
-                if !label.is_empty() {
-                    send(&model, ToServer::Rename { id, label }, cx);
-                }
-                true
+                label.is_empty() || send(&model, ToServer::Rename { id, label }, &sent, window, cx)
             })
             .footer(
                 DialogFooter::new()
@@ -75,17 +85,16 @@ pub fn rename(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mu
 
 pub fn reset_database(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mut App) {
     let (id, label) = (ws.id, ws.label.clone());
-    window.open_alert_dialog(cx, move |alert, _, _| {
-        let model = model.clone();
+    let offline = Rc::new(Cell::new(false));
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let (model, sent) = (model.clone(), offline.clone());
         alert
             .title(format!("Reset the database of {label}?"))
             .description("Its data is replaced by a fresh copy of main's.")
+            .children(not_connected(&offline, cx))
             .confirm()
             .ok_text("Reset")
-            .on_ok(move |_, _, cx| {
-                send(&model, ToServer::ResetDatabase { id }, cx);
-                true
-            })
+            .on_ok(move |_, window, cx| send(&model, ToServer::ResetDatabase { id }, &sent, window, cx))
     });
 }
 
@@ -112,16 +121,15 @@ pub fn delete(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mu
 }
 
 fn open_delete_dialog(id: u64, label: String, lines: Vec<String>, model: Entity<Model>, window: &mut Window, cx: &mut App) {
+    let offline = Rc::new(Cell::new(false));
     window.open_alert_dialog(cx, move |alert, _, cx| {
-        let model = model.clone();
+        let (model, sent) = (model.clone(), offline.clone());
         let text: SharedString = lines.join("\n").into();
         alert
             .title(format!("Delete {label}?"))
             .child(v_flex().id("delete-body").test_support().aria_label(text.clone()).gap_1().text_sm().text_color(cx.theme().muted_foreground).children(lines.iter().map(|line| div().child(line.clone()))))
-            .on_ok(move |_, _, cx| {
-                send(&model, ToServer::Delete { id }, cx);
-                true
-            })
+            .children(not_connected(&offline, cx))
+            .on_ok(move |_, window, cx| send(&model, ToServer::Delete { id }, &sent, window, cx))
             .footer(
                 DialogFooter::new()
                     .child(DialogClose::new().child(Button::new("cancel-delete").label("Cancel")))
@@ -293,6 +301,40 @@ mod tests {
         })
         .unwrap();
         assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::ResetDatabase { id: 4 }));
+    }
+
+    fn disconnected(cx: &mut TestAppContext, open_dialog: impl FnOnce(Entity<Model>, &mut Window, &mut App), ok: &'static str) {
+        let (handle, model, sent) = open(cx);
+        cx.update(|cx| model.update(cx, |m, _| m.link = None));
+        cx.update_window(handle, |_, window, cx| {
+            open_dialog(model, window, cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click(ok, cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("not-connected").label(), Some(crate::model::NOT_CONNECTED));
+            assert!(window.try_find(ok).is_some());
+        })
+        .unwrap();
+        assert!(sent.lock().unwrap().is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn renaming_while_disconnected_says_so_and_stays_open(cx: &mut TestAppContext) {
+        disconnected(cx, |model, window, cx| rename(&isolated(3, Path::new("/code/shop")), model, window, cx), "rename-ok");
+    }
+
+    #[gpui_kit::test]
+    fn resetting_while_disconnected_says_so_and_stays_open(cx: &mut TestAppContext) {
+        disconnected(cx, |model, window, cx| reset_database(&isolated(4, Path::new("/code/shop")), model, window, cx), "ok");
+    }
+
+    #[gpui_kit::test]
+    fn deleting_while_disconnected_says_so_and_stays_open(cx: &mut TestAppContext) {
+        disconnected(cx, |model, window, cx| open_delete_dialog(5, "Fix login".into(), vec![], model, window, cx), "confirm-delete");
     }
 
     #[gpui_kit::test]

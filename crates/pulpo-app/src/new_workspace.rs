@@ -11,7 +11,7 @@ use gpui_kit::{App, AppContext as _, Context, Entity, InteractiveElement as _, S
 use pulpo_server::proto::ToServer;
 use pulpo_server::{projects, repos};
 
-use crate::model::Model;
+use crate::model::{Model, NOT_CONNECTED};
 
 #[derive(Clone)]
 struct Repo {
@@ -94,7 +94,7 @@ impl Form {
             None => Err(("repo-error", "Pick a repository.")),
             Some(_) if self.isolated && name.is_empty() => Err(("name-error", "Name the workspace.")),
             Some(repo) => match &self.model.read(cx).link {
-                None => Err(("form-error", "Not connected to the server yet.")),
+                None => Err(("form-error", NOT_CONNECTED)),
                 Some(link) => {
                     let message = if self.isolated {
                         ToServer::Create { repo, name, branch: (!branch.is_empty()).then_some(branch), isolated: true }
@@ -257,7 +257,7 @@ mod tests {
             window.click("name", cx);
             window.input("fix-login", cx);
             window.click("create", cx);
-            assert_eq!(window.find("form-error").label(), Some("Not connected to the server yet."));
+            assert_eq!(window.find("form-error").label(), Some(NOT_CONNECTED));
         })
         .unwrap();
         assert!(sent.lock().unwrap().is_empty());
