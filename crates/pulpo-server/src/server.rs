@@ -43,6 +43,26 @@ enum Event {
     Stopped(u64, u64),
 }
 
+/// Ends the creation even when its thread panics: `creating` must come back to zero.
+struct Creation {
+    tx: Sender<Event>,
+    client: u64,
+    reserved: Option<u64>,
+    made: Option<Result<Box<(Workspace, Vec<String>)>, String>>,
+}
+
+impl Drop for Creation {
+    fn drop(&mut self) {
+        let made = self.made.take().unwrap_or_else(|| {
+            if let Some(id) = self.reserved {
+                let _ = workspaces::forget(id);
+            }
+            Err("Creating the workspace stopped unexpectedly.".into())
+        });
+        let _ = self.tx.send(Event::Made(self.client, made));
+    }
+}
+
 struct Client {
     id: u64,
     frames: SyncSender<Vec<u8>>,
@@ -245,11 +265,17 @@ impl Server {
                 self.creating += 1;
                 let tx = self.events.clone();
                 std::thread::spawn(move || {
-                    let made = worktree::config(&repo, &repo).and_then(|(config, _)| workspaces::add_isolated(&repo, &name, branch.as_deref(), &config, |_| drop(tx.send(Event::Reserved))));
+                    let mut creation = Creation { tx: tx.clone(), client, reserved: None, made: None };
+                    let made = worktree::config(&repo, &repo).and_then(|(config, _)| {
+                        workspaces::add_isolated(&repo, &name, branch.as_deref(), &config, |id| {
+                            creation.reserved = Some(id);
+                            let _ = tx.send(Event::Reserved);
+                        })
+                    });
                     if made.is_ok() {
                         projects::register(&repo);
                     }
-                    let _ = tx.send(Event::Made(client, made.map(Box::new).map_err(|e| format!("{e:#}"))));
+                    creation.made = Some(made.map(Box::new).map_err(|e| format!("{e:#}")));
                 });
             }
             other => match self.change(client, other) {
@@ -481,6 +507,22 @@ mod tests {
         paths::use_test_root(&crate::scratch("long-socket").join("a".repeat(100)));
         let error = format!("{:#}", serve(&[]).unwrap_err());
         assert!(error.contains("too long"), "{error}");
+    }
+
+    #[test]
+    fn a_creation_that_panics_still_ends_and_drops_its_reservation() {
+        let s = crate::worktree::tests::Scratch::new("creation-panics");
+        let repo = s.join("shop");
+        let ws = workspaces::add_folder(&repo).unwrap();
+        let (tx, rx) = mpsc::channel();
+        let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut creation = Creation { tx, client: 7, reserved: None, made: None };
+            creation.reserved = Some(ws.id);
+            panic!("boom");
+        }));
+        assert!(caught.is_err());
+        assert!(matches!(rx.try_recv(), Ok(Event::Made(7, Err(message))) if message.contains("stopped")));
+        assert!(workspaces::all().is_empty());
     }
 
     #[test]
