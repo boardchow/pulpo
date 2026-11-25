@@ -15,8 +15,9 @@ docker:
 bundle:
 	cargo build --release -p pulpo-desktop
 	rm -rf target/Pulpo.app
-	mkdir -p target/Pulpo.app/Contents/MacOS
+	mkdir -p target/Pulpo.app/Contents/MacOS target/Pulpo.app/Contents/Resources
 	cp target/release/pulpo-desktop target/Pulpo.app/Contents/MacOS/pulpo-desktop
+	cp packaging/Pulpo.icns target/Pulpo.app/Contents/Resources/Pulpo.icns
 	sed 's/@VERSION@/$(VERSION)/g' packaging/Info.plist > target/Pulpo.app/Contents/Info.plist
 	codesign --force --sign - target/Pulpo.app
 
@@ -26,3 +27,5 @@ install: bundle
 	[ ! -e "$(APPS)/Pulpo.app" ] || mv "$(APPS)/Pulpo.app" "$(APPS)/Pulpo.app.old"
 	mv "$(APPS)/Pulpo.app.new" "$(APPS)/Pulpo.app"
 	rm -rf "$(APPS)/Pulpo.app.old"
+	touch "$(APPS)/Pulpo.app"
+	/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister -f "$(APPS)/Pulpo.app"
