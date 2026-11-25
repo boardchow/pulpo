@@ -92,12 +92,12 @@ impl Render for Shell {
         let current = m.current().cloned();
         let shows_log = current.as_ref().filter(|ws| self.log_open || ws.phase != Phase::Ready);
         let wanted = shows_log.and_then(setup_log::log_path);
-        if self.log.as_ref().map(|(path, _)| path) != wanted.as_ref() {
-            let live = shows_log.is_some_and(|ws| setup_log::busy(&ws.phase));
+        let live = shows_log.is_some_and(|ws| setup_log::busy(&ws.phase));
+        let reusable = self.log.as_ref().is_some_and(|(path, view)| Some(path) == wanted.as_ref() && (!live || view.read(cx).live));
+        if !reusable {
             self.log = wanted.map(|path| (path.clone(), cx.new(|cx| LogView::new(path, live, cx))));
         }
-        if let (Some((_, view)), Some(ws)) = (&self.log, shows_log) {
-            let live = setup_log::busy(&ws.phase);
+        if let Some((_, view)) = &self.log {
             view.update(cx, |view, _| view.live = live);
         }
         let setup_log_button = current
@@ -296,6 +296,30 @@ mod tests {
         assert!(lines(cx, &shell).is_empty());
         cx.run_until_parked();
         assert!(view.upgrade().is_none());
+    }
+
+    #[gpui_kit::test]
+    fn a_retry_on_the_same_log_polls_again_and_starts_from_the_new_content(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |log| Phase::RemoveFailed { log }, Some("old failure\n"));
+        shown(cx, handle);
+        cx.run_until_parked();
+        assert_eq!(lines(cx, &shell), ["old failure"]);
+        let path = pulpo_server::scripts::log_path("setup", "shop-fix");
+        std::fs::write(&path, "retrying\n").unwrap();
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.workspaces[0].phase = Phase::Removing { pid: 1, log: path.clone() };
+                cx.notify();
+            })
+        });
+        shown(cx, handle);
+        cx.run_until_parked();
+        assert_eq!(lines(cx, &shell), ["retrying"]);
+        std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(b"still going\n").unwrap();
+        cx.executor().advance_clock(Duration::from_millis(400));
+        cx.run_until_parked();
+        assert_eq!(lines(cx, &shell), ["retrying", "still going"]);
     }
 
     #[gpui_kit::test]

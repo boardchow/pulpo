@@ -49,15 +49,17 @@ impl Parser {
         }
         self.inode = meta.ino();
         let from = self.offset.max(meta.len().saturating_sub(MAX_READ));
+        let skipping = from > self.offset;
+        let start = if skipping { from - 1 } else { from };
         let mut bytes = Vec::new();
-        file.seek(SeekFrom::Start(from)).ok()?;
+        file.seek(SeekFrom::Start(start)).ok()?;
         file.read_to_end(&mut bytes).ok()?;
-        if from > self.offset {
+        self.offset = start + bytes.len() as u64;
+        if skipping {
             self.pending.clear();
             let first_line = bytes.iter().position(|&b| b == b'\n').map_or(bytes.len(), |end| end + 1);
             bytes.drain(..first_line);
         }
-        self.offset = from + bytes.len() as u64;
         self.pending.extend(bytes);
 
         let (mut ends, mut done) = (Vec::new(), 0);
@@ -230,6 +232,15 @@ mod tests {
     #[test]
     fn a_missing_file_changes_nothing() {
         assert!(Parser::default().read(Path::new("/nowhere/setup.log")).is_none());
+    }
+
+    #[test]
+    fn skipping_ahead_keeps_the_first_line_when_it_starts_exactly_there() {
+        let path = temp("snap");
+        let line = |n: usize| format!("{n:04}{}\n", "x".repeat(2043));
+        std::fs::write(&path, (0..600).map(line).collect::<String>()).unwrap();
+        let (lines, _, _) = read(&mut Parser::default(), &path);
+        assert_eq!((lines.len(), &lines[0][..4]), (512, "0088"));
     }
 
     #[test]
