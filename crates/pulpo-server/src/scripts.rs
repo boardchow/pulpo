@@ -18,8 +18,7 @@ pub fn log_path(kind: &str, project: &str) -> PathBuf {
     paths::state_dir().join("logs").join(format!("{kind}-{project}.log"))
 }
 
-/// Opened from Finder, the app (and the server it starts) only has launchd's bare PATH: scripts
-/// and git get the login shell's environment instead, as a terminal would.
+/// Opened from Finder, the server only has launchd's bare PATH; a terminal has the login shell's.
 pub fn capture_login_env() {
     LOGIN.get_or_init(|| {
         let shell = std::env::var_os("SHELL").unwrap_or_else(|| "/bin/zsh".into());
@@ -72,8 +71,7 @@ fn login_env(shell: &Path, limit: Duration) -> Option<Vec<(String, String)>> {
     env.iter().any(|(k, _)| k == "PATH").then_some(env)
 }
 
-/// Launched from a Pulpo workspace's terminal, the app has that workspace's variables: never
-/// another's for this one.
+/// Started from a workspace's terminal, the app has that workspace's variables.
 fn layer(login: impl IntoIterator<Item = (String, String)>, workspace: Vec<(String, String)>) -> Vec<(String, String)> {
     let mut env: Vec<(String, String)> = login
         .into_iter()

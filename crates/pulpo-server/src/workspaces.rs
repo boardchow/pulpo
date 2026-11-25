@@ -103,8 +103,7 @@ pub fn add_folder(repo: &Path) -> Result<Workspace> {
     })
 }
 
-/// Listed at once, `reserved` told; git then makes it outside the registry's lock, which every
-/// change takes (a hook can hang).
+/// Listed at once; git makes it outside the registry's lock, as a hook can hang.
 pub fn add_isolated(repo: &Path, label: &str, branch: Option<&str>, config: &Config, reserved: impl FnOnce(u64)) -> Result<(Workspace, Vec<String>)> {
     let name = worktree::slug(label);
     if name.is_empty() {

@@ -500,7 +500,7 @@ fn alive(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
-/// Whether it succeeded, once it has ended. A previous server's script isn't a child to wait for.
+/// Whether it succeeded, once it has ended; a previous server's script isn't a child to wait for.
 fn exited(pid: i32) -> Option<bool> {
     let mut status = 0;
     match unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } {
