@@ -112,9 +112,7 @@ pub fn delete(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mu
         };
         let mut lines = lost;
         lines.extend(kept.map(|branch| format!("The branch {branch} is kept.")));
-        if folder {
-            lines.push("Its folder stays.".into());
-        }
+        lines.push(if folder { "Its folder stays." } else { "Its containers and database are removed." }.into());
         cx.update(|window, cx| open_delete_dialog(id, label, lines, model, window, cx)).ok();
     })
     .detach();
@@ -249,7 +247,8 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.find("delete-body").label().unwrap().contains("1 uncommitted change"));
+            let body = window.find("delete-body").label().unwrap().to_string();
+            assert!(body.contains("1 uncommitted change") && body.ends_with("\nIts containers and database are removed."), "{body}");
             window.click("confirm-delete", cx);
         })
         .unwrap();
