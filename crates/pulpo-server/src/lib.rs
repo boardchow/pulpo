@@ -1,8 +1,11 @@
+pub mod client;
 pub mod git;
 pub mod paths;
 pub mod procs;
+pub mod proto;
 pub mod projects;
 pub mod repos;
+pub mod server;
 pub mod workspaces;
 pub mod worktree;
 
