@@ -9,6 +9,7 @@ use gpui_kit::{App, Entity, ParentElement as _, SharedString, Styled as _, div};
 use pulpo_server::workspaces::{Kind, Phase};
 
 use crate::model::Model;
+use crate::new_workspace;
 
 pub fn repo_name(repo: &Path) -> SharedString {
     repo.file_name().map_or_else(|| repo.display().to_string(), |n| n.to_string_lossy().into_owned()).into()
@@ -18,7 +19,10 @@ pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<SidebarGroup<SidebarMe
     let m = model.read(cx);
     Sidebar::new("sidebar")
         .w_full()
-        .header(SidebarHeader::new().w_full().child(Button::new("sidebar-new-workspace").outline().small().w_full().icon(IconName::Plus).label("New workspace")))
+        .header(SidebarHeader::new().w_full().child(Button::new("sidebar-new-workspace").outline().small().w_full().icon(IconName::Plus).label("New workspace").on_click({
+            let model = model.clone();
+            move |_, window, cx| new_workspace::open(model.clone(), window, cx)
+        })))
         .children(m.groups().into_iter().map(|(repo, list)| {
             SidebarGroup::new(repo_name(&repo)).child(SidebarMenu::new().children(list.into_iter().map(|ws| {
                 let (id, folder) = (ws.id, ws.kind == Kind::Folder);

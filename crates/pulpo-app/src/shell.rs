@@ -5,6 +5,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px, rgb, svg};
 
 use crate::model::Model;
+use crate::new_workspace;
 use crate::sidebar::{self, repo_name};
 
 const TABS: [(&str, &str); 3] = [("Changes", "Arrives in slice 4"), ("Files", "Arrives in slice 5"), ("Terminal", "Arrives in slice 2")];
@@ -48,7 +49,7 @@ impl Render for Shell {
                 .gap_4()
                 .child(svg().path("pulpo.svg").w(px(96.)).h(px(60.)).text_color(rgb(0x8FA4FF)))
                 .child(div().text_color(muted).child("No workspaces"))
-                .child(Button::new("new-workspace").primary().label("New workspace"))
+                .child(Button::new("new-workspace").primary().label("New workspace").on_click(cx.listener(|this, _, window, cx| new_workspace::open(this.model.clone(), window, cx))))
                 .into_any_element()
         } else {
             let panel = v_flex()

@@ -1,4 +1,5 @@
 mod model;
+mod new_workspace;
 mod shell;
 mod sidebar;
 mod theme;
