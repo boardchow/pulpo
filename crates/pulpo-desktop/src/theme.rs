@@ -1,7 +1,9 @@
+use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, hsla, px, rgb};
 
 pub fn apply(cx: &mut App) {
+    set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx);
     Theme::change(ThemeMode::Dark, None, cx);
     Theme::update(cx, |theme| {
         theme.radius = px(8.);
@@ -47,6 +49,16 @@ mod tests {
             assert_eq!(cx.theme().background, gpui_kit::rgb(0x090909).into());
             assert_eq!(cx.theme().primary, gpui_kit::rgb(0x5E6AD2).into());
             assert_eq!(cx.theme().overlay, gpui_kit::hsla(0., 0., 0., 0.6));
+        });
+    }
+
+    #[gpui_kit::test]
+    fn turns_motion_off_so_dialogs_and_toasts_appear_instantly(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            cx.set_reduce_motion(false);
+            apply(cx);
+            assert!(cx.reduce_motion());
         });
     }
 }
