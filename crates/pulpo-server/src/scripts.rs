@@ -26,6 +26,11 @@ pub fn capture_login_env() {
     });
 }
 
+#[cfg(test)]
+pub(crate) fn use_login_shell(shell: &Path) {
+    LOGIN.get_or_init(|| login_env(shell, Duration::from_secs(5)).expect("the stand-in shell prints its environment"));
+}
+
 fn current_env() -> Vec<(String, String)> {
     std::env::vars_os().filter_map(|(k, v)| Some((k.into_string().ok()?, v.into_string().ok()?))).collect()
 }

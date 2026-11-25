@@ -109,6 +109,10 @@ mod tests {
     #[test]
     fn says_hello_and_hears_the_workspaces() {
         let root = crate::scratch("client");
+        let shell = root.join("login-shell");
+        fs::write(&shell, "#!/bin/sh\nexec /bin/sh -c \"$4\"\n").unwrap();
+        fs::set_permissions(&shell, std::os::unix::fs::PermissionsExt::from_mode(0o755)).unwrap();
+        crate::scripts::use_login_shell(&shell);
         let server_root = root.clone();
         std::thread::spawn(move || {
             paths::use_test_root(&server_root);
