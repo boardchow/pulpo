@@ -254,20 +254,23 @@ fn settles_a_setup_that_ended_while_no_server_ran() {
 }
 
 #[test]
-fn a_setup_ending_after_a_removal_started_leaves_the_removal_its_say() {
+fn deleting_a_workspace_stops_its_setup_first() {
     let state = common::state();
     let repo = common::repo_with_origin(&state.join("code"));
-    settings(&state, "setup = \"sleep 2\"\nteardown = \"exit 4\"\n");
+    let marker = state.join("woke");
+    settings(&state, &format!("setup = \"sleep 3; touch {}\"\n", marker.display()));
     let server = common::serve(&state);
     let mut conn = common::Conn::open(&common::sock(&state));
     create(&mut conn, &repo, "one");
     let ws = wait_for(&mut conn, |w| matches!(w.phase, Phase::SettingUp { .. }));
+    let started = Instant::now();
     conn.send(&ToServer::ResetDatabase { id: ws.id });
     let ToClient::Error { message } = conn.until(|m| matches!(m, ToClient::Error { .. })) else { unreachable!() };
     assert!(message.contains("busy"), "{message}");
     conn.send(&ToServer::Delete { id: ws.id });
-    wait_for(&mut conn, |w| matches!(w.phase, Phase::RemoveFailed { .. }));
-    let ToClient::Workspaces { list } = conn.until(|m| matches!(m, ToClient::Workspaces { .. })) else { unreachable!() };
-    assert!(matches!(list[0].phase, Phase::RemoveFailed { .. }), "{:?}", list[0].phase);
+    wait_for_none(&mut conn);
+    assert!(!ws.root.exists());
+    std::thread::sleep(Duration::from_secs(6).saturating_sub(started.elapsed()));
+    assert!(!marker.exists(), "the setup kept running after the delete");
     stop(server, conn, &state);
 }

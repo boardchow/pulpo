@@ -33,6 +33,7 @@ enum Event {
     Request(u64, Frame),
     Disconnected(u64),
     Made(u64, Result<Box<(Workspace, Vec<String>)>, String>),
+    Stopped(u64, u64),
 }
 
 struct Client {
@@ -49,6 +50,7 @@ struct Server {
     idle: Duration,
     scripts: Vec<(u64, Child)>,
     creating: usize,
+    stopping: Vec<u64>,
     /// Its own build, from when it started (the file may since be newer).
     built: u64,
 }
@@ -105,6 +107,7 @@ impl Server {
             idle,
             scripts: Vec::new(),
             creating: 0,
+            stopping: Vec::new(),
             built: built(&std::env::current_exe().unwrap_or_default()),
         };
         (server, rx)
@@ -124,7 +127,7 @@ impl Server {
                 Err(RecvTimeoutError::Disconnected) => return,
             }
             self.reap();
-            if !self.clients.is_empty() || !self.scripts.is_empty() || self.creating > 0 {
+            if !self.clients.is_empty() || !self.scripts.is_empty() || self.creating > 0 || !self.stopping.is_empty() {
                 self.idle_since = Instant::now();
             } else if self.idle_since.elapsed() >= self.idle {
                 return;
@@ -157,6 +160,10 @@ impl Server {
                     Err(message) => self.send(client, &ToClient::Error { message }),
                 }
             }
+            Event::Stopped(client, id) => {
+                self.stopping.retain(|&s| s != id);
+                self.request(client, ToServer::Delete { id });
+            }
         }
     }
 
@@ -183,14 +190,14 @@ impl Server {
                     let _ = tx.send(Event::Made(client, made.map(Box::new).map_err(|e| format!("{e:#}"))));
                 });
             }
-            other => match self.change(other) {
+            other => match self.change(client, other) {
                 Ok(()) => self.broadcast(),
                 Err(e) => self.send(client, &ToClient::Error { message: format!("{e:#}") }),
             },
         }
     }
 
-    fn change(&mut self, request: ToServer) -> Result<()> {
+    fn change(&mut self, client: u64, request: ToServer) -> Result<()> {
         let find = |id| workspaces::all().into_iter().find(|w| w.id == id).with_context(|| format!("no workspace {id}"));
         match request {
             ToServer::Create { repo, .. } => {
@@ -200,8 +207,19 @@ impl Server {
             ToServer::Rename { id, label } => workspaces::rename(id, &label)?,
             ToServer::Delete { id } => {
                 let ws = find(id)?;
+                let running = self.scripts.iter().position(|(s, _)| *s == id);
                 match (&ws.worktree, &ws.phase) {
                     (_, Phase::Removing { .. }) => {}
+                    _ if self.stopping.contains(&id) => {}
+                    _ if let Some(i) = running => {
+                        let (_, child) = self.scripts.remove(i);
+                        self.stopping.push(id);
+                        let tx = self.events.clone();
+                        std::thread::spawn(move || {
+                            stop(child);
+                            let _ = tx.send(Event::Stopped(client, id));
+                        });
+                    }
                     (Some(wt), _) => {
                         let script = worktree::removal_script(wt, &std::env::current_exe()?);
                         self.start(id, wt, &script, &wt.repo, fresh_log("remove", wt, "")?, |pid, log| Phase::Removing { pid, log })?;
@@ -312,6 +330,18 @@ impl Server {
             let _ = client.stream.shutdown(std::net::Shutdown::Both);
         }
     }
+}
+
+/// The whole group, TERM first so Compose and git can clean up, then KILL for what's left.
+fn stop(mut child: Child) {
+    let group = -(child.id() as i32);
+    unsafe { libc::kill(group, libc::SIGTERM) };
+    let grace = Instant::now() + Duration::from_secs(2);
+    while matches!(child.try_wait(), Ok(None)) && Instant::now() < grace {
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    unsafe { libc::kill(group, libc::SIGKILL) };
+    let _ = child.wait();
 }
 
 fn fresh_log(kind: &str, wt: &Worktree, text: &str) -> std::io::Result<PathBuf> {
