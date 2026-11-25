@@ -3,6 +3,7 @@ pub mod paths;
 pub mod procs;
 pub mod projects;
 pub mod repos;
+pub mod worktree;
 
 #[cfg(test)]
 pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
