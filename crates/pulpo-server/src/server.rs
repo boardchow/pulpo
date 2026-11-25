@@ -102,7 +102,7 @@ pub fn serve(args: &[String]) -> Result<()> {
         [flag, file] if flag == "--check-resume" => read_resume(Path::new(file)).map(drop),
         [flag, file] if flag == "--resume" => resume(Path::new(file)),
         [] => start(),
-        _ => bail!("usage: pulpo-app serve"),
+        _ => bail!("usage: pulpo-desktop serve"),
     }
 }
 
@@ -126,7 +126,7 @@ fn start() -> Result<()> {
     let listener = UnixListener::bind(&path).with_context(|| format!("listening on {}", path.display()))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     scripts::capture_login_env();
-    eprintln!("pulpo-app server started, pid {}", std::process::id());
+    eprintln!("pulpo-desktop server started, pid {}", std::process::id());
     let (mut server, rx) = Server::new(lock, listener);
     server.serve(&rx);
     Ok(())
@@ -146,7 +146,7 @@ fn resume(file: &Path) -> Result<()> {
     scripts::capture_login_env();
     let (mut server, rx) = Server::new(lock, listener);
     server.scripts = saved.scripts;
-    eprintln!("pulpo-app server upgraded, pid {}, {} script(s) kept", std::process::id(), server.scripts.len());
+    eprintln!("pulpo-desktop server upgraded, pid {}, {} script(s) kept", std::process::id(), server.scripts.len());
     server.serve(&rx);
     Ok(())
 }
@@ -171,7 +171,7 @@ impl Server {
                 }
             }
         });
-        let idle = std::env::var("PULPO_APP_SERVER_IDLE_SECS").ok().and_then(|s| s.parse().ok()).map_or(IDLE, Duration::from_secs);
+        let idle = std::env::var("PULPO_DESKTOP_SERVER_IDLE_SECS").ok().and_then(|s| s.parse().ok()).map_or(IDLE, Duration::from_secs);
         let server = Server {
             clients: Vec::new(),
             next_client: 1,
@@ -193,7 +193,7 @@ impl Server {
     fn serve(&mut self, rx: &Receiver<Event>) {
         self.run(rx);
         let _ = fs::remove_file(socket());
-        eprintln!("pulpo-app server stopped: idle");
+        eprintln!("pulpo-desktop server stopped: idle");
     }
 
     fn run(&mut self, rx: &Receiver<Event>) {

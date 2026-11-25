@@ -66,12 +66,12 @@ pub fn serve_with_path(state: &Path, path: &str) -> Child {
     let log = File::options().create(true).append(true).open(state.join("server.log")).unwrap();
     let shell = state.join("login-shell");
     tool(state, "login-shell", &format!("PATH=\"{}:$PATH\" exec /bin/sh -c \"$4\"", state.join("login-bin").display()));
-    Command::new(env!("CARGO_BIN_EXE_pulpo-app"))
+    Command::new(env!("CARGO_BIN_EXE_pulpo-desktop"))
         .arg("serve")
         .env("HOME", state.join("home"))
         .env("XDG_STATE_HOME", state.join("state"))
         .env("XDG_CONFIG_HOME", state.join("config"))
-        .env("PULPO_APP_SERVER_IDLE_SECS", "1")
+        .env("PULPO_DESKTOP_SERVER_IDLE_SECS", "1")
         .env("SHELL", shell)
         .env("PATH", path)
         .stdout(log.try_clone().unwrap())
@@ -87,7 +87,7 @@ pub fn tool(dir: &Path, name: &str, body: &str) {
 }
 
 pub fn sock(state: &Path) -> PathBuf {
-    state.join("state/pulpo-app/server/sock")
+    state.join("state/pulpo-desktop/server/sock")
 }
 
 pub fn repo_with_origin(dir: &Path) -> PathBuf {

@@ -26,6 +26,6 @@ mod tests {
         assert!(should_upgrade(&me, 10, 1, &me, 20));
         assert!(!should_upgrade(&me, 20, 1, &me, 20));
         assert!(should_upgrade(&me, 20, 0, &me, 20));
-        assert!(!should_upgrade(Path::new("/elsewhere/pulpo-app"), 10, 1, &me, 20));
+        assert!(!should_upgrade(Path::new("/elsewhere/pulpo-desktop"), 10, 1, &me, 20));
     }
 }

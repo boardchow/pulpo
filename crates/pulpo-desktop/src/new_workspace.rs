@@ -186,7 +186,7 @@ mod tests {
 
     fn open_dialog(cx: &mut TestAppContext, repos: &[&str], connected: bool) -> (gpui_kit::AnyWindowHandle, Arc<Mutex<Vec<ToServer>>>, Entity<Model>) {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
-        let root = std::env::temp_dir().join(format!("pulpo-app-new-workspace-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+        let root = std::env::temp_dir().join(format!("pulpo-desktop-new-workspace-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&root);
         std::fs::create_dir_all(&root).unwrap();
         pulpo_server::paths::use_test_root(&root);

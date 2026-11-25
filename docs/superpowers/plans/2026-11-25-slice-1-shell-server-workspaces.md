@@ -15,8 +15,8 @@ folder), in Pulpo Dark.
   - a workspace registry;
   - the wire protocol;
   - the server (`serve`) and the client side of the socket.
-- `pulpo-app` (binary, GPUI and gpui-kit) is the window. It is also the server's executable: `pulpo-app serve`
-  runs the server, and `pulpo-app forget-workspace <root>` is the subcommand the teardown script calls.
+- `pulpo-desktop` (binary, GPUI and gpui-kit) is the window. It is also the server's executable: `pulpo-desktop serve`
+  runs the server, and `pulpo-desktop forget-workspace <root>` is the subcommand the teardown script calls.
 
 The app talks to the server over a Unix socket using Pulpo's framing. It calls pure-read library functions
 (repository discovery, the deletion warning) directly.
@@ -28,7 +28,7 @@ The app talks to the server over a Unix socket using Pulpo's framing. It calls p
 - `smol` for the channel into GPUI.
 - From Pulpo's `Cargo.toml`: `anyhow`, `serde`, `serde_json`, `toml`, `libc`, `ignore`.
 
-**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-app-design.md`. Read its sections "Architecture",
+**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md`. Read its sections "Architecture",
 "Coexistence with the Pulpo TUI", "Workspaces", "The screen", "Keys", "Look" and "Persistence" before starting.
 
 **Source being ported:** `/Users/valentin.karkouz/Documents/code/pulpo` (read-only; never modify it). File
@@ -43,12 +43,12 @@ command palette, the agent picker in the New workspace dialog, nested servers.
 - Depend on `gpui-kit = "0.11.0"` only. Never depend on `gpui-pre` or the crates.io `gpui` directly. Never
   override GPUI versions.
 - License MIT. Never copy code from Zed's GPL crates (`terminal`, `terminal_view`, `agent_ui`).
-- State folder `~/.local/state/pulpo-app/` (`$XDG_STATE_HOME/pulpo-app`).
-- Config folder `~/.config/pulpo-app/` (`$XDG_CONFIG_HOME/pulpo-app`).
-- Workspaces folder `~/.pulpo-app/workspaces/<repo>/<name>`.
+- State folder `~/.local/state/pulpo-desktop/` (`$XDG_STATE_HOME/pulpo-desktop`).
+- Config folder `~/.config/pulpo-desktop/` (`$XDG_CONFIG_HOME/pulpo-desktop`).
+- Workspaces folder `~/.pulpo-desktop/workspaces/<repo>/<name>`.
 - Ports: blocks of `10` from `30000`.
 - Pulpo's per-repository settings `~/.config/pulpo/repos/<repo>.toml` are read only when
-  `~/.config/pulpo-app/repos/<repo>.toml` doesn't exist.
+  `~/.config/pulpo-desktop/repos/<repo>.toml` doesn't exist.
 - Every git call runs with `GIT_TERMINAL_PROMPT=0` in its own session (`setsid`), as Pulpo does.
 - Server socket `<state>/server/sock`: mode 0600 in a 0700 folder. Socket paths are limited to 104 bytes, so
   tests use a short `/tmp/pa-<pid>` state root.
@@ -88,7 +88,7 @@ command palette, the agent picker in the New workspace dialog, nested servers.
 ## File structure
 
 ```
-pulpo-app/
+pulpo-desktop/
 ├── Cargo.toml                     workspace: members, shared deps, dev profile opt-levels
 ├── Makefile                       test, run, bundle, install, docker
 ├── AGENTS.md                      coding rules (from Pulpo's)
@@ -110,7 +110,7 @@ pulpo-app/
 │       ├── scripts.rs             running setup/removal/reset in their own process group
 │       ├── server.rs              serve(): socket, handshake, requests, idle exit, upgrade
 │       └── client.rs              connect(), Link, detached start
-└── crates/pulpo-app/
+└── crates/pulpo-desktop/
     ├── Cargo.toml
     ├── src/
     │   ├── main.rs                dispatch: serve | forget-workspace | GUI
@@ -125,7 +125,7 @@ pulpo-app/
     │   └── upgrade.rs             should_upgrade()
     └── tests/
         ├── common/mod.rs          wire-protocol client, temp state, temp repos
-        └── server.rs              end-to-end server tests (spawn `pulpo-app serve`)
+        └── server.rs              end-to-end server tests (spawn `pulpo-desktop serve`)
 ```
 
 ---
@@ -135,7 +135,7 @@ pulpo-app/
 **Files:**
 - Create: `Cargo.toml`, `Makefile`, `AGENTS.md`, `LICENSE`, `.gitignore`
 - Create: `crates/pulpo-server/Cargo.toml`, `crates/pulpo-server/src/lib.rs`, `crates/pulpo-server/src/paths.rs`
-- Create: `crates/pulpo-app/Cargo.toml`, `crates/pulpo-app/src/main.rs` (prints nothing yet, `fn main() {}`)
+- Create: `crates/pulpo-desktop/Cargo.toml`, `crates/pulpo-desktop/src/main.rs` (prints nothing yet, `fn main() {}`)
 
 **Interfaces:**
 - Produces, in `pulpo_server::paths`:
@@ -164,7 +164,7 @@ pulpo-app/
     - drop the release and `web/` sections.
   - `Makefile` targets:
     - `test` = `cargo test`;
-    - `run` = `cargo run -p pulpo-app`;
+    - `run` = `cargo run -p pulpo-desktop`;
     - `docker` = `cargo test -p pulpo-server sets_up_any_compose_project -- --ignored`.
 
 - [ ] **Step 2: Write the failing test** in `paths.rs`:
@@ -181,10 +181,10 @@ fn folders_live_under_the_test_root() {
 }
 
 #[test]
-fn folders_default_to_pulpo_apps_own() {
-    assert!(workspaces_dir().ends_with(".pulpo-app/workspaces"));
-    assert!(state_dir().ends_with("pulpo-app"));
-    assert!(config_dir().ends_with("pulpo-app"));
+fn folders_default_to_pulpo_desktops_own() {
+    assert!(workspaces_dir().ends_with(".pulpo-desktop/workspaces"));
+    assert!(state_dir().ends_with("pulpo-desktop"));
+    assert!(config_dir().ends_with("pulpo-desktop"));
     assert!(pulpo_config_dir().ends_with("pulpo"));
 }
 ```
@@ -193,7 +193,7 @@ fn folders_default_to_pulpo_apps_own() {
 - [ ] **Step 4: Implement `paths.rs`.**
   - Env first: `XDG_STATE_HOME` / `XDG_CONFIG_HOME`, then `HOME`.
   - The test-root override is a `thread_local!`, as in `pulpo:src/agents.rs:17`.
-- [ ] **Step 5: Run it.** `make test`. Expected: PASS. `cargo build -p pulpo-app` also builds (it pulls
+- [ ] **Step 5: Run it.** `make test`. Expected: PASS. `cargo build -p pulpo-desktop` also builds (it pulls
   gpui-kit, so the first build takes minutes).
 - [ ] **Step 6: Commit.** `git add -A && git commit -m "Start the repository: two crates and their folders"`
 
@@ -487,9 +487,9 @@ fn reset_script_copies_the_database_like_setup() {
 **Files:**
 - Create: `crates/pulpo-server/src/proto.rs` (framing from `pulpo:src/proto.rs`)
 - Create: `crates/pulpo-server/src/server.rs`, `crates/pulpo-server/src/client.rs`
-- Modify: `crates/pulpo-app/src/main.rs`. `serve` dispatches to `pulpo_server::server::serve(&args[2..])`.
+- Modify: `crates/pulpo-desktop/src/main.rs`. `serve` dispatches to `pulpo_server::server::serve(&args[2..])`.
   `forget-workspace <root>` calls `workspaces::forget_root`.
-- Create: `crates/pulpo-app/tests/common/mod.rs`, `crates/pulpo-app/tests/server.rs`
+- Create: `crates/pulpo-desktop/tests/common/mod.rs`, `crates/pulpo-desktop/tests/server.rs`
 
 **Interfaces:**
 - Produces, in `proto`:
@@ -525,7 +525,7 @@ pub enum ToClient {
   - Behavior:
     - Answer `Hello` with `ToClient::Hello`, then a `Workspaces` message with the full list.
     - Broadcast the full list to every client after every change.
-    - Idle exit after `PULPO_APP_SERVER_IDLE_SECS` (default 60) with no client and no running script.
+    - Idle exit after `PULPO_DESKTOP_SERVER_IDLE_SECS` (default 60) with no client and no running script.
 - Produces, in `client`:
   - `pub enum Event { Message(ToClient), Gone }`
   - `#[derive(Clone)] pub struct Link`, with `pub fn send(&self, msg: &ToServer)`.
@@ -537,12 +537,12 @@ pub enum ToClient {
 - Produces, in `tests/common`:
   - `Conn::open(sock) -> Conn` (sends Hello), `Conn::send(&ToServer)`, `Conn::until(pred) -> ToClient`.
   - `fn state() -> PathBuf`: `/tmp/pa-<pid>-<n>`.
-  - `fn serve(state) -> Child`: `CARGO_BIN_EXE_pulpo-app serve` with these environment variables:
+  - `fn serve(state) -> Child`: `CARGO_BIN_EXE_pulpo-desktop serve` with these environment variables:
     - `HOME=<state>/home`
     - `XDG_STATE_HOME=<state>/state`
     - `XDG_CONFIG_HOME=<state>/config`
-    - `PULPO_APP_SERVER_IDLE_SECS=1`
-  - `fn sock(state) -> PathBuf` = `<state>/state/pulpo-app/server/sock`.
+    - `PULPO_DESKTOP_SERVER_IDLE_SECS=1`
+  - `fn sock(state) -> PathBuf` = `<state>/state/pulpo-desktop/server/sock`.
   - `fn repo_with_origin(dir) -> PathBuf`: makes `dir/origin.git` (bare) and `dir/shop` (one commit, pushed,
     `origin/HEAD` set), and returns `dir/shop`.
   - `fn git(dir, args)` panics on failure; `fn git_out(dir, args) -> String`. Both pass
@@ -588,7 +588,7 @@ fn two_launches_share_one_server() {                       // Review Focus 2
 }
 ```
 
-- [ ] **Step 3: Run them.** `cargo test -p pulpo-app --test server` and `cargo test -p pulpo-server proto`.
+- [ ] **Step 3: Run them.** `cargo test -p pulpo-desktop --test server` and `cargo test -p pulpo-server proto`.
   Expected: FAIL.
 - [ ] **Step 4: Implement `proto.rs`, `server.rs` (lifecycle only), `client.rs` and the `main.rs` dispatch.**
   - The server's start, `flock`, socket permissions, per-client reader and writer threads, the 4096-frame
@@ -605,7 +605,7 @@ fn two_launches_share_one_server() {                       // Review Focus 2
 **Files:**
 - Create: `crates/pulpo-server/src/scripts.rs`
 - Modify: `crates/pulpo-server/src/server.rs` (handle the four requests, call `workspaces::settle` at start)
-- Modify: `crates/pulpo-app/tests/server.rs`
+- Modify: `crates/pulpo-desktop/tests/server.rs`
 
 **Interfaces:**
 - Consumes: `workspaces::*`, `worktree::{config, setup_script, removal_script, reset_db_script, env}`,
@@ -641,14 +641,14 @@ fn two_launches_share_one_server() {                       // Review Focus 2
 #[test]
 fn creates_sets_up_and_removes_an_isolated_workspace() {
     let state = common::state(); let repo = common::repo_with_origin(&state.join("code"));
-    std::fs::create_dir_all(state.join("config/pulpo-app/repos")).unwrap();
-    std::fs::write(state.join("config/pulpo-app/repos/shop.toml"), "setup = \"echo seeded\"\n").unwrap();
+    std::fs::create_dir_all(state.join("config/pulpo-desktop/repos")).unwrap();
+    std::fs::write(state.join("config/pulpo-desktop/repos/shop.toml"), "setup = \"echo seeded\"\n").unwrap();
     let _server = common::serve(&state);
     let mut conn = common::Conn::open(&common::sock(&state));
     conn.send(&ToServer::Create { repo: repo.clone(), name: "one".into(), branch: None, isolated: true });
     let list = conn.until(|m| matches!(m, ToClient::Workspaces { list } if list.iter().any(|w| w.phase == Phase::Ready && w.kind == Kind::Isolated)));
     let ws = /* that workspace */;
-    assert!(ws.root.starts_with(state.join("home/.pulpo-app/workspaces/shop")));
+    assert!(ws.root.starts_with(state.join("home/.pulpo-desktop/workspaces/shop")));
     assert!(ws.root.is_dir());
     conn.send(&ToServer::Delete { id: ws.id });
     conn.until(|m| matches!(m, ToClient::Workspaces { list } if list.is_empty()));
@@ -693,7 +693,7 @@ fn folder_workspaces_come_and_go_without_touching_the_repo() {
 }
 ```
 
-- [ ] **Step 2: Run them.** `cargo test -p pulpo-app --test server`. Expected: the new tests FAIL.
+- [ ] **Step 2: Run them.** `cargo test -p pulpo-desktop --test server`. Expected: the new tests FAIL.
 - [ ] **Step 3: Implement `scripts.rs` and the request handling.**
   - Reap script children from the event loop (`try_wait` each tick).
   - The removal script must cope with a missing folder. If Pulpo's guard refuses it, prune
@@ -707,7 +707,7 @@ fn folder_workspaces_come_and_go_without_touching_the_repo() {
 
 **Files:**
 - Modify: `crates/pulpo-server/src/server.rs`
-- Modify: `crates/pulpo-app/tests/server.rs`
+- Modify: `crates/pulpo-desktop/tests/server.rs`
 
 **Interfaces:**
 - Consumes: `ToServer::Upgrade`.
@@ -739,7 +739,7 @@ fn an_upgrade_keeps_the_server_and_a_running_setup() {
 }
 ```
 
-- [ ] **Step 2: Run it.** `cargo test -p pulpo-app --test server an_upgrade`. Expected: FAIL.
+- [ ] **Step 2: Run it.** `cargo test -p pulpo-desktop --test server an_upgrade`. Expected: FAIL.
 - [ ] **Step 3: Implement the upgrade**, following `pulpo:src/server.rs:627-720`.
 - [ ] **Step 4: Run it.** `make test`. Expected: PASS.
 - [ ] **Step 5: Commit.** `git commit -am "Upgrade the server in place, keeping running scripts"`
@@ -749,8 +749,8 @@ fn an_upgrade_keeps_the_server_and_a_running_setup() {
 ### Task 8: App shell: theme, model and the window
 
 **Files:**
-- Create: `crates/pulpo-app/src/theme.rs`, `model.rs`, `shell.rs`, `sidebar.rs`
-- Modify: `crates/pulpo-app/src/main.rs` (the GUI path), `crates/pulpo-app/Cargo.toml` (`gpui-kit`, `smol`;
+- Create: `crates/pulpo-desktop/src/theme.rs`, `model.rs`, `shell.rs`, `sidebar.rs`
+- Modify: `crates/pulpo-desktop/src/main.rs` (the GUI path), `crates/pulpo-desktop/Cargo.toml` (`gpui-kit`, `smol`;
   dev: `gpui-kit` with `test-support`, `pulpo-server` with `test-support`)
 
 **Interfaces:**
@@ -792,7 +792,7 @@ fn an_upgrade_keeps_the_server_and_a_running_setup() {
     - the suffix shows "setting up" (muted), "setup failed" (red), "removing" (muted), "remove failed" (red)
       by phase, and a "folder" tag for `Kind::Folder`.
   - main: `application().with_assets(assets::Assets).run(...)`:
-    1. `init(cx)`, `cx.set_app_identity("sh.pulpo.app", "Pulpo")`, `theme::apply(cx)`;
+    1. `init(cx)`, `cx.set_app_identity("sh.pulpo.desktop", "Pulpo")`, `theme::apply(cx)`;
     2. `open_window(WindowOptions { window_bounds: centered 1280x800, window_min_size: 900x560, ..TitleBar::window_options() }, ...)`;
     3. `client::connect` with a closure that sends into a `smol::channel::unbounded`, drained by a
        `cx.spawn` task calling `Model::apply`.
@@ -825,7 +825,7 @@ fn shows_the_empty_state_without_workspaces(cx: &mut TestAppContext) {
 }
 ```
 
-- [ ] **Step 2: Run them.** `cargo test -p pulpo-app`. Expected: FAIL to compile.
+- [ ] **Step 2: Run them.** `cargo test -p pulpo-desktop`. Expected: FAIL to compile.
 - [ ] **Step 3: Implement `theme.rs`, `model.rs`, `sidebar.rs`, `shell.rs`, and the GUI path of `main.rs`.**
 - [ ] **Step 4: Run them.** `make test`. Expected: PASS.
 - [ ] **Step 5: Look at it.** `make run`. A dark window with the empty state appears. A workspace made via a
@@ -837,8 +837,8 @@ fn shows_the_empty_state_without_workspaces(cx: &mut TestAppContext) {
 ### Task 9: The New workspace dialog
 
 **Files:**
-- Create: `crates/pulpo-app/src/new_workspace.rs`
-- Modify: `crates/pulpo-app/src/shell.rs`, `sidebar.rs` (both "New workspace" buttons open it)
+- Create: `crates/pulpo-desktop/src/new_workspace.rs`
+- Modify: `crates/pulpo-desktop/src/shell.rs`, `sidebar.rs` (both "New workspace" buttons open it)
 
 **Interfaces:**
 - Consumes: `projects::registered`, `repos::discover`, `Link::send`, `ToServer::Create`.
@@ -878,7 +878,7 @@ fn refuses_an_isolated_workspace_without_a_name(cx: &mut TestAppContext) {
 }
 ```
 
-- [ ] **Step 2: Run them.** `cargo test -p pulpo-app new_workspace`. Expected: FAIL.
+- [ ] **Step 2: Run them.** `cargo test -p pulpo-desktop new_workspace`. Expected: FAIL.
 - [ ] **Step 3: Implement `new_workspace.rs`.** Create the `InputState` and `SelectState` entities before
   `open_dialog`, and capture them in the builder (it re-runs).
 - [ ] **Step 4: Run them.** `make test`. Expected: PASS.
@@ -891,8 +891,8 @@ fn refuses_an_isolated_workspace_without_a_name(cx: &mut TestAppContext) {
 ### Task 10: Workspace actions: rename, reset database, open in Finder, delete, setup log
 
 **Files:**
-- Create: `crates/pulpo-app/src/actions.rs`
-- Modify: `crates/pulpo-app/src/sidebar.rs` (`.context_menu` on each row; a click on "setup failed" opens the
+- Create: `crates/pulpo-desktop/src/actions.rs`
+- Modify: `crates/pulpo-desktop/src/sidebar.rs` (`.context_menu` on each row; a click on "setup failed" opens the
   log)
 
 **Interfaces:**
@@ -931,7 +931,7 @@ fn renaming_sends_the_new_label(cx: &mut TestAppContext) {
 }
 ```
 
-- [ ] **Step 2: Run them.** `cargo test -p pulpo-app actions`. Expected: FAIL.
+- [ ] **Step 2: Run them.** `cargo test -p pulpo-desktop actions`. Expected: FAIL.
 - [ ] **Step 3: Implement `actions.rs` and the context menu.**
 - [ ] **Step 4: Run them.** `make test`. Expected: PASS.
 - [ ] **Step 5: Commit.** `git commit -am "Rename, reset, reveal and delete workspaces from the sidebar"`
@@ -941,8 +941,8 @@ fn renaming_sends_the_new_label(cx: &mut TestAppContext) {
 ### Task 11: Keys, menus and where you were
 
 **Files:**
-- Create: `crates/pulpo-app/src/keys.rs`, `crates/pulpo-app/src/layout.rs`
-- Modify: `crates/pulpo-app/src/main.rs`, `shell.rs`
+- Create: `crates/pulpo-desktop/src/keys.rs`, `crates/pulpo-desktop/src/layout.rs`
+- Modify: `crates/pulpo-desktop/src/main.rs`, `shell.rs`
 
 **Interfaces:**
 - Produces:
@@ -977,7 +977,7 @@ fn layout_round_trips() {
 }
 ```
 
-- [ ] **Step 2: Run them.** `cargo test -p pulpo-app keys layout`. Expected: FAIL.
+- [ ] **Step 2: Run them.** `cargo test -p pulpo-desktop keys layout`. Expected: FAIL.
 - [ ] **Step 3: Implement `keys.rs` and `layout.rs`, and wire them.**
 - [ ] **Step 4: Run them.** `make test`. Expected: PASS.
 - [ ] **Step 5: Commit.** `git commit -am "Switch workspaces from the keyboard and reopen where you were"`
@@ -987,8 +987,8 @@ fn layout_round_trips() {
 ### Task 12: Pulpo.app bundle and server upgrades from the app
 
 **Files:**
-- Create: `packaging/Info.plist`, `crates/pulpo-app/src/upgrade.rs`
-- Modify: `Makefile` (`bundle`, `install`), `crates/pulpo-app/src/model.rs` (check on `Hello`)
+- Create: `packaging/Info.plist`, `crates/pulpo-desktop/src/upgrade.rs`
+- Modify: `Makefile` (`bundle`, `install`), `crates/pulpo-desktop/src/model.rs` (check on `Hello`)
 
 **Interfaces:**
 - Consumes: `ToClient::Hello { protocol, exe, built, .. }`, `server::built`, `ToServer::Upgrade`.
@@ -1001,14 +1001,14 @@ fn layout_round_trips() {
     running the server. Quit it to use this one."
   - `Info.plist`:
     - `CFBundleName` and `CFBundleDisplayName` = `Pulpo`;
-    - `CFBundleIdentifier` = `sh.pulpo.app`;
-    - `CFBundleExecutable` = `pulpo-app`;
+    - `CFBundleIdentifier` = `sh.pulpo.desktop`;
+    - `CFBundleExecutable` = `pulpo-desktop`;
     - `CFBundlePackageType` = `APPL`;
     - `CFBundleShortVersionString` and `CFBundleVersion` from the crate version (substituted by the Makefile);
     - `LSMinimumSystemVersion` = `15.0`.
   - `make bundle`:
-    1. `cargo build --release -p pulpo-app`;
-    2. assemble `target/Pulpo.app/Contents/{MacOS/pulpo-app,Info.plist}`;
+    1. `cargo build --release -p pulpo-desktop`;
+    2. assemble `target/Pulpo.app/Contents/{MacOS/pulpo-desktop,Info.plist}`;
     3. `codesign --force --sign - target/Pulpo.app`.
   - `make install`: `bundle`, then copy to `/Applications/Pulpo.app.new` and `mv` it over
     `/Applications/Pulpo.app`. Replace by rename, never by overwriting in place: macOS kills a binary
@@ -1023,11 +1023,11 @@ fn upgrades_only_its_own_older_server() {
     assert!(should_upgrade(&me, 10, 1, &me, 20));
     assert!(!should_upgrade(&me, 20, 1, &me, 20));
     assert!(should_upgrade(&me, 20, 0, &me, 20));
-    assert!(!should_upgrade(Path::new("/elsewhere/pulpo-app"), 10, 1, &me, 20));
+    assert!(!should_upgrade(Path::new("/elsewhere/pulpo-desktop"), 10, 1, &me, 20));
 }
 ```
 
-- [ ] **Step 2: Run it.** `cargo test -p pulpo-app upgrade`. Expected: FAIL.
+- [ ] **Step 2: Run it.** `cargo test -p pulpo-desktop upgrade`. Expected: FAIL.
 - [ ] **Step 3: Implement `upgrade.rs`, the `Hello` check, `Info.plist` and the Makefile targets.**
 - [ ] **Step 4: Run it.** `make test`. Expected: PASS.
 - [ ] **Step 5: Verify by hand.**

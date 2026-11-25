@@ -28,7 +28,7 @@ pub fn state_dir() -> PathBuf {
     if let Some(dir) = test_dir("state") {
         return dir;
     }
-    xdg("XDG_STATE_HOME", ".local/state").join("pulpo-app")
+    xdg("XDG_STATE_HOME", ".local/state").join("pulpo-desktop")
 }
 
 pub fn config_dir() -> PathBuf {
@@ -36,7 +36,7 @@ pub fn config_dir() -> PathBuf {
     if let Some(dir) = test_dir("config") {
         return dir;
     }
-    xdg("XDG_CONFIG_HOME", ".config").join("pulpo-app")
+    xdg("XDG_CONFIG_HOME", ".config").join("pulpo-desktop")
 }
 
 pub fn workspaces_dir() -> PathBuf {
@@ -44,7 +44,7 @@ pub fn workspaces_dir() -> PathBuf {
     if let Some(dir) = test_dir("workspaces") {
         return dir;
     }
-    home().join(".pulpo-app/workspaces")
+    home().join(".pulpo-desktop/workspaces")
 }
 
 pub fn pulpo_config_dir() -> PathBuf {
@@ -70,10 +70,10 @@ mod tests {
     }
 
     #[test]
-    fn folders_default_to_pulpo_apps_own() {
-        assert!(workspaces_dir().ends_with(".pulpo-app/workspaces"));
-        assert!(state_dir().ends_with("pulpo-app"));
-        assert!(config_dir().ends_with("pulpo-app"));
+    fn folders_default_to_pulpo_desktops_own() {
+        assert!(workspaces_dir().ends_with(".pulpo-desktop/workspaces"));
+        assert!(state_dir().ends_with("pulpo-desktop"));
+        assert!(config_dir().ends_with("pulpo-desktop"));
         assert!(pulpo_config_dir().ends_with("pulpo"));
     }
 }

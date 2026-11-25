@@ -897,7 +897,7 @@ pub fn removal_script(wt: &Worktree, exe: &Path) -> String {
 
 pub fn teardown_script(wt: &Worktree, config: &Config, exe: &Path) -> String {
     let repo_gone = !wt.repo.is_dir();
-    // Only ever what Pulpo made: one of the repository's worktrees in `~/.pulpo-app/workspaces/<repo>`,
+    // Only ever what Pulpo made: one of the repository's worktrees in `~/.pulpo-desktop/workspaces/<repo>`,
     // its folder deleted by hand (the worktree's record left in main's `.git`), or its repository gone.
     let ours = || wt.root.canonicalize().is_ok_and(|root| in_workspaces_folder(&root));
     let safe = is_our_worktree(&wt.repo, &wt.root) || (in_workspaces_folder(&wt.root) && (!wt.root.exists() || (repo_gone && ours())));

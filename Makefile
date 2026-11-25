@@ -1,22 +1,22 @@
 .PHONY: test run docker bundle install
 
 APPS ?= /Applications
-VERSION = $(shell sed -n 's/^version = "\(.*\)"/\1/p' crates/pulpo-app/Cargo.toml | head -1)
+VERSION = $(shell sed -n 's/^version = "\(.*\)"/\1/p' crates/pulpo-desktop/Cargo.toml | head -1)
 
 test:
 	cargo test
 
 run:
-	cargo run -p pulpo-app
+	cargo run -p pulpo-desktop
 
 docker:
 	cargo test -p pulpo-server sets_up_any_compose_project -- --ignored
 
 bundle:
-	cargo build --release -p pulpo-app
+	cargo build --release -p pulpo-desktop
 	rm -rf target/Pulpo.app
 	mkdir -p target/Pulpo.app/Contents/MacOS
-	cp target/release/pulpo-app target/Pulpo.app/Contents/MacOS/pulpo-app
+	cp target/release/pulpo-desktop target/Pulpo.app/Contents/MacOS/pulpo-desktop
 	sed 's/@VERSION@/$(VERSION)/g' packaging/Info.plist > target/Pulpo.app/Contents/Info.plist
 	codesign --force --sign - target/Pulpo.app
 

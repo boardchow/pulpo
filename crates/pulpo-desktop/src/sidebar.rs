@@ -113,7 +113,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn a_click_on_setup_failed_opens_the_log(cx: &mut TestAppContext) {
-        let log = std::env::temp_dir().join(format!("pulpo-app-sidebar-{}.log", std::process::id()));
+        let log = std::env::temp_dir().join(format!("pulpo-desktop-sidebar-{}.log", std::process::id()));
         std::fs::write(&log, "npm ERR! boom\n").unwrap();
         let handle = open(cx, Phase::SetupFailed { log });
         cx.update_window(handle, |_, window, cx| {

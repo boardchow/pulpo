@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 
 use crate::paths;
 
-const MARKER: &str = "_PULPO_APP_ENV_";
+const MARKER: &str = "_PULPO_DESKTOP_ENV_";
 const LEAKED: [&str; 4] = ["COMPOSE_FILE", "COMPOSE_PROJECT_NAME", "COMPOSE_PATH_SEPARATOR", "PORT"];
 
 static LOGIN: OnceLock<Vec<(String, String)>> = OnceLock::new();
@@ -44,7 +44,7 @@ pub fn path() -> OsString {
 
 /// Into a file, not a pipe: a daemon the shell's profile starts can keep a pipe open forever.
 fn login_env(shell: &Path, limit: Duration) -> Option<Vec<(String, String)>> {
-    let file = std::env::temp_dir().join(format!("pulpo-app-env-{}-{:?}", std::process::id(), std::thread::current().id()));
+    let file = std::env::temp_dir().join(format!("pulpo-desktop-env-{}-{:?}", std::process::id(), std::thread::current().id()));
     let mut out = File::options().read(true).write(true).create(true).truncate(true).open(&file).ok()?;
     let _ = fs::remove_file(&file);
     let mut command = Command::new(shell);

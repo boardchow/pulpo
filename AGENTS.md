@@ -1,6 +1,6 @@
-# Pulpo app
+# Pulpo Desktop
 
-Pulpo app is a Mac app (GPUI), written in Rust, that runs coding agents side by side, each in its own workspace. [docs/superpowers/specs/2026-11-25-pulpo-app-design.md](docs/superpowers/specs/2026-11-25-pulpo-app-design.md) explains how it's built.
+Pulpo Desktop is a Mac app (GPUI), written in Rust, that runs coding agents side by side, each in its own workspace. [docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md](docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md) explains how it's built.
 
 ## Writing code
 

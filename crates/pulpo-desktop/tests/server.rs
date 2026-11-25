@@ -44,8 +44,8 @@ fn two_launches_share_one_server() {
 }
 
 fn settings(state: &Path, text: &str) {
-    std::fs::create_dir_all(state.join("config/pulpo-app/repos")).unwrap();
-    std::fs::write(state.join("config/pulpo-app/repos/shop.toml"), text).unwrap();
+    std::fs::create_dir_all(state.join("config/pulpo-desktop/repos")).unwrap();
+    std::fs::write(state.join("config/pulpo-desktop/repos/shop.toml"), text).unwrap();
 }
 
 fn wait_for(conn: &mut common::Conn, pred: impl Fn(&Workspace) -> bool) -> Workspace {
@@ -76,9 +76,9 @@ fn creates_sets_up_and_removes_an_isolated_workspace() {
     let mut conn = common::Conn::open(&common::sock(&state));
     create(&mut conn, &repo, "one");
     let ws = wait_for(&mut conn, |w| w.phase == Phase::Ready && w.kind == Kind::Isolated);
-    assert!(ws.root.starts_with(state.join("home/.pulpo-app/workspaces/shop")));
+    assert!(ws.root.starts_with(state.join("home/.pulpo-desktop/workspaces/shop")));
     assert!(ws.root.is_dir());
-    let log = state.join(format!("state/pulpo-app/logs/setup-{}.log", ws.worktree.as_ref().unwrap().project));
+    let log = state.join(format!("state/pulpo-desktop/logs/setup-{}.log", ws.worktree.as_ref().unwrap().project));
     assert!(std::fs::read_to_string(log).unwrap().contains("seeded"));
     conn.send(&ToServer::Delete { id: ws.id });
     wait_for_none(&mut conn);
@@ -114,7 +114,7 @@ fn refuses_a_repository_without_commits() {
     assert!(message.contains("no commit yet"), "{message}");
     let mut other = common::Conn::open(&common::sock(&state));
     assert_eq!(other.until(|m| matches!(m, ToClient::Workspaces { .. })), ToClient::Workspaces { list: vec![] });
-    assert!(!state.join("config/pulpo-app/projects").exists());
+    assert!(!state.join("config/pulpo-desktop/projects").exists());
     drop(other);
     stop(server, conn, &state);
 }
@@ -232,7 +232,7 @@ fn waits_for_its_scripts_before_exiting_when_idle() {
     drop(conn);
     assert!(server.wait().unwrap().success());
     assert!(started.elapsed() >= Duration::from_secs(2));
-    let list: Vec<Workspace> = serde_json::from_slice(&std::fs::read(state.join("state/pulpo-app/workspaces.json")).unwrap()).unwrap();
+    let list: Vec<Workspace> = serde_json::from_slice(&std::fs::read(state.join("state/pulpo-desktop/workspaces.json")).unwrap()).unwrap();
     assert_eq!(list[0].phase, Phase::Ready);
     let _ = std::fs::remove_dir_all(&state);
 }
@@ -243,8 +243,8 @@ fn settles_a_setup_that_ended_while_no_server_ran() {
     let log = state.join("setup.log");
     std::fs::write(&log, "\u{1b}[1;32m✓ Workspace one is ready\u{1b}[0m\n").unwrap();
     let ws = Workspace { id: 1, label: "one".into(), repo: state.clone(), root: state.clone(), kind: Kind::Folder, phase: Phase::SettingUp { pid: 999_999, log }, worktree: None };
-    std::fs::create_dir_all(state.join("state/pulpo-app")).unwrap();
-    std::fs::write(state.join("state/pulpo-app/workspaces.json"), serde_json::to_vec(&[ws]).unwrap()).unwrap();
+    std::fs::create_dir_all(state.join("state/pulpo-desktop")).unwrap();
+    std::fs::write(state.join("state/pulpo-desktop/workspaces.json"), serde_json::to_vec(&[ws]).unwrap()).unwrap();
     let server = common::serve(&state);
     let mut conn = common::Conn::open(&common::sock(&state));
     let ToClient::Workspaces { list } = conn.until(|m| matches!(m, ToClient::Workspaces { .. })) else { unreachable!() };
@@ -288,7 +288,7 @@ fn an_upgrade_keeps_the_server_and_a_running_setup() {
     conn.hung_up();
     let mut again = common::Conn::open(&common::sock(&state));
     assert!(matches!(again.until(|m| matches!(m, ToClient::Hello { .. })), ToClient::Hello { pid: p, .. } if p == pid));
-    assert!(!state.join("state/pulpo-app/server/upgrade.json").exists());
+    assert!(!state.join("state/pulpo-desktop/server/upgrade.json").exists());
     assert!(std::fs::read_to_string(state.join("server.log")).unwrap().contains("1 script(s) kept"));
     wait_for(&mut again, |w| w.phase == Phase::Ready);
     stop(server, again, &state);
@@ -307,7 +307,7 @@ fn a_failing_upgrade_says_so_and_carries_on() {
     let ToClient::Error { message } = conn.until(|m| matches!(m, ToClient::Error { .. })) else { unreachable!() };
     assert!(message.contains("could not upgrade"), "{message}");
     assert!(server.try_wait().unwrap().is_none());
-    assert!(!state.join("state/pulpo-app/server/upgrade.json").exists());
+    assert!(!state.join("state/pulpo-desktop/server/upgrade.json").exists());
     conn.send(&ToServer::Hello { protocol: 1 });
     assert!(matches!(conn.until(|m| matches!(m, ToClient::Hello { .. })), ToClient::Hello { pid, .. } if pid == server.id()));
     wait_for(&mut conn, |w| w.phase == Phase::Ready);
@@ -324,7 +324,7 @@ fn scripts_find_the_login_shells_tools_when_the_server_has_a_bare_path() {
     let mut conn = common::Conn::open(&common::sock(&state));
     create(&mut conn, &repo, "one");
     let ws = wait_for(&mut conn, |w| matches!(w.phase, Phase::Ready | Phase::SetupFailed { .. }));
-    let log = state.join(format!("state/pulpo-app/logs/setup-{}.log", ws.worktree.as_ref().unwrap().project));
+    let log = state.join(format!("state/pulpo-desktop/logs/setup-{}.log", ws.worktree.as_ref().unwrap().project));
     let text = std::fs::read_to_string(log).unwrap();
     assert_eq!(ws.phase, Phase::Ready, "{text}");
     assert!(text.contains("fake docker 1.0"), "{text}");
@@ -410,6 +410,6 @@ fn deletes_a_workspace_whose_repository_is_gone() {
     conn.send(&ToServer::Delete { id: ws.id });
     wait_for_none(&mut conn);
     assert!(!ws.root.exists());
-    assert!(state.join("home/.pulpo-app/workspaces/shop").is_dir());
+    assert!(state.join("home/.pulpo-desktop/workspaces/shop").is_dir());
     stop(server, conn, &state);
 }

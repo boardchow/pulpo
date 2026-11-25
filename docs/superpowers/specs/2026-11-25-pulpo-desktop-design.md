@@ -1,4 +1,4 @@
-# Pulpo app: design
+# Pulpo Desktop: design
 
 Date: 2026-11-25. Status: reviewed, waiting for the owner's approval.
 
@@ -16,7 +16,7 @@ they can:
 - add their own integrations later (Linear first);
 - keep only what they use, without the rest.
 
-The app is a native macOS GUI in Rust with GPUI and gpui-kit, in a new repository (`pulpo-app`). It replaces
+The app is a native macOS GUI in Rust with GPUI and gpui-kit, in a new repository (`pulpo-desktop`). It replaces
 the Pulpo TUI over time. The TUI stays as it is until the app covers the owner's day.
 
 ### The day it serves
@@ -158,14 +158,14 @@ Pulpo.app
 
 *(My call, so the two never collide while both exist.)*
 
-- Own state folder: `~/.local/state/pulpo-app/` (server socket, registry, transcripts, layout, logs).
-- Own config folder: `~/.config/pulpo-app/` (agents, projects).
-- Own workspaces folder: `~/.pulpo-app/workspaces/<repo>/<name>`.
+- Own state folder: `~/.local/state/pulpo-desktop/` (server socket, registry, transcripts, layout, logs).
+- Own config folder: `~/.config/pulpo-desktop/` (agents, projects).
+- Own workspaces folder: `~/.pulpo-desktop/workspaces/<repo>/<name>`.
 - Own port range: blocks of ten from 30000 (Pulpo uses 20000).
 - Shared on purpose:
   - `.worktreeinclude` in the repository;
   - Pulpo's per-repository settings `~/.config/pulpo/repos/<repo>.toml`, read when the app's own
-    `~/.config/pulpo-app/repos/<repo>.toml` doesn't exist yet, so existing setups carry over.
+    `~/.config/pulpo-desktop/repos/<repo>.toml` doesn't exist yet, so existing setups carry over.
 
 ### Workspaces
 
@@ -222,7 +222,7 @@ folder" workspace only ends its chat and terminals.
 
 ### Agents
 
-Agents are entries in `~/.config/pulpo-app/agents.toml`, written on first run with Claude, Codex and Gemini:
+Agents are entries in `~/.config/pulpo-desktop/agents.toml`, written on first run with Claude, Codex and Gemini:
 
 ```toml
 [[agent]]

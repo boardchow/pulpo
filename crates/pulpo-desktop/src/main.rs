@@ -54,7 +54,7 @@ impl AssetSource for Assets {
 fn gui() {
     gpui_kit::application().with_assets(Assets).run(|cx| {
         gpui_kit::init(cx);
-        cx.set_app_identity("sh.pulpo.app", "Pulpo");
+        cx.set_app_identity("sh.pulpo.desktop", "Pulpo");
         // One window, no way to reopen it: closing it quits (the server keeps running).
         cx.set_quit_mode(QuitMode::LastWindowClosed);
         theme::apply(cx);
