@@ -1,20 +1,20 @@
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::tab::{Tab, TabBar};
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _, Window, div, px, rgb, svg};
+use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, rgb, svg};
 use pulpo_server::workspaces::Phase;
 
 use crate::keys::{NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace};
-use crate::layout::{self, Layout};
+use crate::layout::{self, Layout, Panel};
 use crate::model::Model;
 use crate::new_workspace;
 use crate::setup_log::{self, LogView};
 use crate::sidebar::{self, repo_name};
 
-const TABS: [(&str, &str); 3] = [("Changes", "Arrives in slice 4"), ("Files", "Arrives in slice 5"), ("Terminal", "Arrives in slice 2")];
+const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, "Arrives in slice 4"), ("Files", LucideIcon::Folder, "Arrives in slice 5"), ("Terminal", LucideIcon::SquareTerminal, "Arrives in slice 2")];
 
 pub struct Shell {
     model: Entity<Model>,
@@ -76,6 +76,12 @@ impl Shell {
         cx.notify();
     }
 
+    fn set_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
+        self.layout.panel = panel;
+        layout::save(&self.layout);
+        cx.notify();
+    }
+
     fn change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Model)) {
         self.model.update(cx, |m, cx| {
             f(m);
@@ -112,7 +118,7 @@ impl Render for Shell {
         let setup_log_button = current
             .as_ref()
             .filter(|ws| ws.phase == Phase::Ready && !self.log_open && self.has_log)
-            .map(|_| Button::new("setup-log").ghost().small().label("Setup log").mr_3().on_click(cx.listener(|this, _, _, cx| {
+            .map(|_| Button::new("setup-log").ghost().small().label("Setup log").on_click(cx.listener(|this, _, _, cx| {
                 this.log_open = true;
                 cx.notify();
             })));
@@ -151,38 +157,76 @@ impl Render for Shell {
                 .child(Button::new("new-workspace").primary().label("New workspace").on_click(cx.listener(|this, _, window, cx| new_workspace::open(this.model.clone(), window, cx))))
                 .into_any_element()
         } else {
+            let theme = cx.theme();
+            let tabs = TABS.iter().enumerate().map(|(ix, (label, icon, _))| {
+                let active = ix == self.tab;
+                h_flex()
+                    .id(format!("tab-{}", label.to_lowercase()))
+                    .test_support()
+                    .role(Role::Tab)
+                    .aria_label(*label)
+                    .aria_selected(active)
+                    .h(px(26.))
+                    .px_2()
+                    .gap_1p5()
+                    .rounded(px(6.))
+                    .text_size(crate::theme::small_text())
+                    .map(|el| if active { el.bg(theme.accent).text_color(theme.foreground) } else { el.text_color(theme.muted_foreground).hover(|el| el.text_color(theme.foreground)) })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.tab = ix;
+                        cx.notify();
+                    }))
+                    .child(Icon::new(*icon).size(px(14.)))
+                    .child(*label)
+            });
+            let expanded = self.layout.panel == Panel::Expanded;
             let panel = v_flex()
                 .size_full()
-                .bg(cx.theme().title_bar)
+                .bg(theme.title_bar)
                 .child(
-                    h_flex().id("panel-header").test_support().px_2().h(crate::theme::pane_header()).flex_shrink_0().border_b_1().border_color(cx.theme().border).child(
-                        TabBar::new("panel-tabs")
-                            .segmented()
-                            .small()
-                            .selected_index(self.tab)
-                            .on_click(cx.listener(|this, ix: &usize, _, cx| {
-                                this.tab = *ix;
-                                cx.notify();
-                            }))
-                            .children(TABS.map(|(label, _)| Tab::new().label(label)))
-                            .suffix(Button::new("new-terminal").ghost().small().icon(IconName::Plus).disabled(true)),
-                    ),
+                    h_flex()
+                        .id("panel-header")
+                        .test_support()
+                        .px_2()
+                        .gap_0p5()
+                        .h(crate::theme::pane_header())
+                        .flex_shrink_0()
+                        .border_b_1()
+                        .border_color(theme.border)
+                        .children(tabs)
+                        .child(Button::new("new-terminal").ghost().xsmall().ml_1().icon(Icon::new(IconName::Plus).size(px(14.))).disabled(true))
+                        .child(div().flex_1())
+                        .child(
+                            Button::new("expand-panel")
+                                .ghost()
+                                .xsmall()
+                                .icon(Icon::new(if expanded { LucideIcon::Minimize2 } else { LucideIcon::Maximize2 }).size(px(14.)).text_color(muted))
+                                .tooltip(if expanded { "Restore" } else { "Expand" })
+                                .on_click(cx.listener(move |this, _, _, cx| this.set_panel(if expanded { Panel::Shown } else { Panel::Expanded }, cx))),
+                        )
+                        .child(Button::new("hide-panel").ghost().xsmall().icon(Icon::new(IconName::PanelRightClose).size(px(14.)).text_color(muted)).tooltip("Hide panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Hidden, cx)))),
                 )
-                .child(div().flex_1().child(placeholder(TABS[self.tab].1, cx)));
+                .child(div().flex_1().child(placeholder(TABS[self.tab].2, cx)));
             let size = |ix: usize| self.layout.divider.get(ix).copied().filter(|_| self.layout.divider.len() == 3).map(px);
             let shell = cx.entity();
-            h_resizable("main")
-                .on_resize(move |state, _, cx| {
-                    let divider = state.read(cx).sizes().iter().map(|size| size.as_f32()).collect();
-                    shell.update(cx, |this, _| {
-                        this.layout.divider = divider;
-                        layout::save(&this.layout);
-                    });
-                })
-                .child(resizable_panel().size(size(0).unwrap_or(px(220.))).fixed().child(sidebar::render(&self.model, &self.layout.collapsed, cx)))
-                .child(resizable_panel().when_some(size(1), |panel, size| panel.size(size)).child(chat))
-                .child(resizable_panel().when_some(size(2), |panel, size| panel.size(size)).child(panel))
-                .into_any_element()
+            if expanded {
+                panel.into_any_element()
+            } else {
+                h_resizable("main")
+                    .on_resize(move |state, _, cx| {
+                        let divider = state.read(cx).sizes().iter().map(|size| size.as_f32()).collect();
+                        shell.update(cx, |this, _| {
+                            if this.layout.panel == Panel::Shown {
+                                this.layout.divider = divider;
+                                layout::save(&this.layout);
+                            }
+                        });
+                    })
+                    .child(resizable_panel().size(size(0).unwrap_or(px(220.))).fixed().child(sidebar::render(&self.model, &self.layout.collapsed, cx)))
+                    .child(resizable_panel().when_some(size(1), |panel, size| panel.size(size)).child(chat))
+                    .child(resizable_panel().visible(self.layout.panel == Panel::Shown).when_some(size(2), |panel, size| panel.size(size)).child(panel))
+                    .into_any_element()
+            }
         };
         v_flex()
             .key_context("Shell")
@@ -194,7 +238,13 @@ impl Render for Shell {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(TitleBar::new().child(title).children(setup_log_button))
+            .child(
+                TitleBar::new().child(title).child(
+                    h_flex().mr_2().gap_1().children(setup_log_button).when(self.layout.panel == Panel::Hidden && !m.workspaces.is_empty(), |el| {
+                        el.child(Button::new("show-panel").ghost().xsmall().icon(Icon::new(IconName::PanelRightOpen).size(px(14.)).text_color(muted)).tooltip("Show panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Shown, cx))))
+                    }),
+                ),
+            )
             .child(div().flex_1().min_h_0().child(body))
     }
 }
@@ -370,6 +420,50 @@ mod tests {
         assert_eq!(lines(cx, &shell), ["npm install"]);
         cx.update_window(handle, |_, window, cx| window.click("close-log", cx)).unwrap();
         assert_eq!(shown(cx, handle), (None, true, false));
+    }
+
+    #[gpui_kit::test]
+    fn a_tab_click_shows_that_tab(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("tab-changes").selected(), Some(true));
+            window.click("tab-terminal", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("tab-terminal").selected(), Some(true));
+            assert_eq!(window.find("tab-changes").selected(), Some(false));
+        })
+        .unwrap();
+        assert_eq!(shell.read_with(cx, |shell, _| TABS[shell.tab].2), "Arrives in slice 2");
+    }
+
+    #[gpui_kit::test]
+    fn the_panel_hides_and_expands_and_stays_so_across_restarts(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        let seen = |cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                (window.try_find("panel-header").is_some(), window.try_find("sidebar-new-workspace").is_some(), window.try_find("show-panel").is_some())
+            })
+            .unwrap()
+        };
+        let click = |cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle, id: &'static str| cx.update_window(handle, |_, window, cx| window.click(id, cx)).unwrap();
+        assert_eq!(seen(cx, handle), (true, true, false));
+        click(cx, handle, "hide-panel");
+        assert_eq!(seen(cx, handle), (false, true, true));
+        assert_eq!(layout::load().panel, Panel::Hidden);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) })), ..Default::default() };
+        let restarted = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| Shell::new(model, cx))).unwrap()).0;
+        assert_eq!(seen(cx, restarted), (false, true, true));
+        click(cx, handle, "show-panel");
+        assert_eq!(seen(cx, handle), (true, true, false));
+        click(cx, handle, "expand-panel");
+        assert_eq!(seen(cx, handle), (true, false, false));
+        assert_eq!(layout::load().panel, Panel::Expanded);
+        click(cx, handle, "expand-panel");
+        assert_eq!(seen(cx, handle), (true, true, false));
+        assert_eq!(layout::load().panel, Panel::Shown);
     }
 
     #[gpui_kit::test]

@@ -4,12 +4,21 @@ use std::path::PathBuf;
 use pulpo_server::paths::state_dir;
 use serde::{Deserialize, Serialize};
 
+#[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
+pub enum Panel {
+    #[default]
+    Shown,
+    Hidden,
+    Expanded,
+}
+
 #[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Layout {
     pub current: Option<u64>,
     pub divider: Vec<f32>,
     pub collapsed: Vec<PathBuf>,
+    pub panel: Panel,
 }
 
 pub fn load() -> Layout {
@@ -39,7 +48,7 @@ mod tests {
     #[test]
     fn layout_round_trips() {
         pulpo_server::paths::use_test_root(&scratch("layout"));
-        let layout = Layout { current: Some(4), divider: vec![220., 640., 420.], collapsed: vec!["/code/shop".into()] };
+        let layout = Layout { current: Some(4), divider: vec![220., 640., 420.], collapsed: vec!["/code/shop".into()], panel: Panel::Expanded };
         save(&layout);
         assert_eq!(load(), layout);
     }

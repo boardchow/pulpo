@@ -3,7 +3,7 @@ use gpui_kit::component::{Theme, ThemeMode};
 use gpui_kit::{App, Pixels, hsla, px, rgb};
 
 pub fn pane_header() -> Pixels {
-    px(44.)
+    px(34.)
 }
 
 pub fn text() -> Pixels {

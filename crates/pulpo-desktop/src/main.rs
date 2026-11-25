@@ -14,6 +14,7 @@ use std::borrow::Cow;
 use std::path::Path;
 use std::process::ExitCode;
 
+use gpui_kit::assets::icon_assets;
 use gpui_kit::component::TitleBar;
 use gpui_kit::{AppContext as _, AssetSource, Focusable as _, Bounds, QuitMode, SharedString, Size, WindowBounds, WindowOptions, px, size};
 use pulpo_server::{server, workspaces};
@@ -40,13 +41,18 @@ fn main() -> ExitCode {
 
 struct Assets;
 
+icon_assets!(Icons, [FileDiff, Maximize2, Minimize2]);
+
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         match path {
             "pulpo.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/pulpo.svg")))),
             "worktree.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/worktree.svg")))),
             "folder.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/folder.svg")))),
-            _ => gpui_kit::assets::Assets.load(path),
+            _ => match Icons.load(path)? {
+                Some(icon) => Ok(Some(icon)),
+                None => gpui_kit::assets::Assets.load(path),
+            },
         }
     }
 
