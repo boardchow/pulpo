@@ -13,7 +13,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use gpui_kit::component::TitleBar;
-use gpui_kit::{AppContext as _, AssetSource, Focusable as _, Bounds, SharedString, Size, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AppContext as _, AssetSource, Focusable as _, Bounds, QuitMode, SharedString, Size, WindowBounds, WindowOptions, px, size};
 use pulpo_server::{server, workspaces};
 
 use crate::model::Model;
@@ -55,6 +55,8 @@ fn gui() {
     gpui_kit::application().with_assets(Assets).run(|cx| {
         gpui_kit::init(cx);
         cx.set_app_identity("sh.pulpo.app", "Pulpo");
+        // One window, no way to reopen it: closing it quits (the server keeps running).
+        cx.set_quit_mode(QuitMode::LastWindowClosed);
         theme::apply(cx);
         keys::bind(cx);
         let options = WindowOptions {
