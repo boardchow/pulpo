@@ -37,8 +37,9 @@ fn console_command(log: &Path) -> Command {
 }
 
 fn last_lines(log: &Path) -> String {
-    match std::fs::read_to_string(log) {
-        Ok(text) => {
+    match std::fs::read(log) {
+        Ok(bytes) => {
+            let text = String::from_utf8_lossy(&bytes);
             let lines: Vec<&str> = text.lines().collect();
             lines[lines.len().saturating_sub(LOG_LINES)..].join("\n")
         }
@@ -129,13 +130,34 @@ fn open_delete_dialog(id: u64, label: String, lines: Vec<String>, model: Entity<
     });
 }
 
+fn log_title(log: &Path) -> &'static str {
+    let name = log.file_name().unwrap_or_default().to_string_lossy();
+    if name.starts_with("remove-") {
+        "Removal log"
+    } else if name.starts_with("reset-") {
+        "Reset log"
+    } else {
+        "Setup log"
+    }
+}
+
 pub fn show_log(path: &Path, window: &mut Window, cx: &mut App) {
     let path: PathBuf = path.to_path_buf();
-    let text: SharedString = last_lines(&path).into();
+    window
+        .spawn(cx, async move |cx| {
+            let read = path.clone();
+            let text = cx.background_spawn(async move { last_lines(&read) }).await;
+            cx.update(|window, cx| open_log(path, text.into(), window, cx)).ok();
+        })
+        .detach();
+}
+
+fn open_log(path: PathBuf, text: SharedString, window: &mut Window, cx: &mut App) {
+    let title = log_title(&path);
     window.open_dialog(cx, move |dialog, _, cx| {
         let console = path.clone();
         dialog
-            .title("Setup log")
+            .title(div().id("log-title").test_support().aria_label(title).child(title))
             .w(px(760.))
             .child(
                 div()
@@ -276,13 +298,31 @@ mod tests {
     #[gpui_kit::test]
     fn the_log_dialog_says_when_the_file_is_gone(cx: &mut TestAppContext) {
         let (handle, _, _) = open(cx);
+        cx.update_window(handle, |_, window, cx| show_log(Path::new("/nowhere/setup-shop-a.log"), window, cx)).unwrap();
+        cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
-            show_log(Path::new("/nowhere/setup.log"), window, cx);
             window.render_frame(cx);
             assert!(window.try_find("open-console").is_some());
+            assert_eq!(window.find("log-title").label(), Some("Setup log"));
             assert_eq!(window.find("log").label(), Some("The log isn't there anymore."));
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn the_log_dialog_is_titled_by_its_kind(cx: &mut TestAppContext) {
+        let (handle, _, _) = open(cx);
+        let log = temp_dir("removal").join("remove-shop-a.log");
+        std::fs::write(&log, b"Removing\n\xff\xfe\n").unwrap();
+        cx.update_window(handle, |_, window, cx| show_log(&log, window, cx)).unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("log-title").label(), Some("Removal log"));
+            assert_eq!(window.find("log").label(), Some("Removing\n\u{fffd}\u{fffd}"));
+        })
+        .unwrap();
+        assert_eq!(log_title(Path::new("/l/reset-shop-a.log")), "Reset log");
     }
 
     #[test]

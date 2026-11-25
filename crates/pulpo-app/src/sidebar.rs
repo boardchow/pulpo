@@ -119,6 +119,10 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("status-1", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("log").label(), Some("npm ERR! boom"));
         })
