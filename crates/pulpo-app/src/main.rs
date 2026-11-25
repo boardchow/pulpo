@@ -1,3 +1,4 @@
+mod actions;
 mod model;
 mod new_workspace;
 mod shell;
