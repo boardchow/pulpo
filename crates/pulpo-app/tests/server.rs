@@ -274,3 +274,43 @@ fn deleting_a_workspace_stops_its_setup_first() {
     assert!(!marker.exists(), "the setup kept running after the delete");
     stop(server, conn, &state);
 }
+
+#[test]
+fn an_upgrade_keeps_the_server_and_a_running_setup() {
+    let state = common::state();
+    let repo = common::repo_with_origin(&state.join("code"));
+    settings(&state, "setup = \"sleep 2; echo done\"\n");
+    let server = common::serve(&state);
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ToClient::Hello { pid, exe, .. } = conn.until(|m| matches!(m, ToClient::Hello { .. })) else { unreachable!() };
+    create(&mut conn, &repo, "one");
+    wait_for(&mut conn, |w| matches!(w.phase, Phase::SettingUp { .. }));
+    conn.send(&ToServer::Upgrade { exe });
+    conn.hung_up();
+    let mut again = common::Conn::open(&common::sock(&state));
+    assert!(matches!(again.until(|m| matches!(m, ToClient::Hello { .. })), ToClient::Hello { pid: p, .. } if p == pid));
+    assert!(!state.join("state/pulpo-app/server/upgrade.json").exists());
+    assert!(std::fs::read_to_string(state.join("server.log")).unwrap().contains("1 script(s) kept"));
+    wait_for(&mut again, |w| w.phase == Phase::Ready);
+    stop(server, again, &state);
+}
+
+#[test]
+fn a_failing_upgrade_says_so_and_carries_on() {
+    let state = common::state();
+    let repo = common::repo_with_origin(&state.join("code"));
+    settings(&state, "setup = \"sleep 1\"\n");
+    let mut server = common::serve(&state);
+    let mut conn = common::Conn::open(&common::sock(&state));
+    create(&mut conn, &repo, "one");
+    wait_for(&mut conn, |w| matches!(w.phase, Phase::SettingUp { .. }));
+    conn.send(&ToServer::Upgrade { exe: state.join("missing") });
+    let ToClient::Error { message } = conn.until(|m| matches!(m, ToClient::Error { .. })) else { unreachable!() };
+    assert!(message.contains("could not upgrade"), "{message}");
+    assert!(server.try_wait().unwrap().is_none());
+    assert!(!state.join("state/pulpo-app/server/upgrade.json").exists());
+    conn.send(&ToServer::Hello { protocol: 1 });
+    assert!(matches!(conn.until(|m| matches!(m, ToClient::Hello { .. })), ToClient::Hello { pid, .. } if pid == server.id()));
+    wait_for(&mut conn, |w| w.phase == Phase::Ready);
+    stop(server, conn, &state);
+}

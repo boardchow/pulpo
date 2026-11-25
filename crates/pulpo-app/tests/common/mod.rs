@@ -32,6 +32,10 @@ impl Conn {
         self.0.write_all(&proto::encode(message)).unwrap();
     }
 
+    pub fn hung_up(&mut self) {
+        while proto::read_frame(&mut self.0).is_ok() {}
+    }
+
     pub fn until(&mut self, pred: impl Fn(&ToClient) -> bool) -> ToClient {
         loop {
             if let Frame::Json(json) = proto::read_frame(&mut self.0).expect("the server hung up") {

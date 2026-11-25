@@ -1,19 +1,25 @@
+use std::convert::Infallible;
 use std::fs::{self, File};
-use std::io::Write;
-use std::os::fd::AsRawFd;
+use std::io::{self, Write};
+use std::os::fd::{AsRawFd, FromRawFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
-use std::process::Child;
+use std::process::Command;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
+use serde::{Deserialize, Serialize};
 
 use crate::proto::{self, Frame, ToClient, ToServer};
 use crate::workspaces::{self, Phase, Workspace};
 use crate::worktree::{self, Worktree};
 use crate::{paths, projects, scripts};
+
+/// Bumped when `Resume` changes so that an older server can't read it.
+const RESUME: u32 = 1;
 
 const IDLE: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_millis(250);
@@ -48,15 +54,29 @@ struct Server {
     events: Sender<Event>,
     idle_since: Instant,
     idle: Duration,
-    scripts: Vec<(u64, Child)>,
+    /// Workspace id and pid: still children after an upgrade, so reaped with `waitpid`.
+    scripts: Vec<(u64, i32)>,
     creating: usize,
     stopping: Vec<u64>,
     /// Its own build, from when it started (the file may since be newer).
     built: u64,
+    lock: File,
+    listener: RawFd,
+    upgrade: Option<(u64, PathBuf)>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct Resume {
+    version: u32,
+    lock: RawFd,
+    listener: RawFd,
+    scripts: Vec<(u64, i32)>,
 }
 
 pub fn serve(args: &[String]) -> Result<()> {
     match args {
+        [flag, file] if flag == "--check-resume" => read_resume(Path::new(file)).map(drop),
+        [flag, file] if flag == "--resume" => resume(Path::new(file)),
         [] => start(),
         _ => bail!("usage: pulpo-app serve"),
     }
@@ -82,14 +102,36 @@ fn start() -> Result<()> {
     let listener = UnixListener::bind(&path).with_context(|| format!("listening on {}", path.display()))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     eprintln!("pulpo-app server started, pid {}", std::process::id());
-    let (mut server, rx) = Server::new(listener);
+    let (mut server, rx) = Server::new(lock, listener);
     server.serve(&rx);
     Ok(())
 }
 
+fn resume(file: &Path) -> Result<()> {
+    let saved = read_resume(file)?;
+    let _ = fs::remove_file(file);
+    let (lock, listener) = unsafe { (File::from_raw_fd(saved.lock), UnixListener::from_raw_fd(saved.listener)) };
+    set_cloexec(lock.as_raw_fd(), true)?;
+    set_cloexec(listener.as_raw_fd(), true)?;
+    let (mut server, rx) = Server::new(lock, listener);
+    server.scripts = saved.scripts;
+    eprintln!("pulpo-app server upgraded, pid {}, {} script(s) kept", std::process::id(), server.scripts.len());
+    server.serve(&rx);
+    Ok(())
+}
+
+fn read_resume(file: &Path) -> Result<Resume> {
+    let saved: Resume = serde_json::from_slice(&fs::read(file)?).context("reading the upgrade state")?;
+    if saved.version > RESUME {
+        bail!("upgrade state version {} is newer than {RESUME}", saved.version);
+    }
+    Ok(saved)
+}
+
 impl Server {
-    fn new(listener: UnixListener) -> (Server, Receiver<Event>) {
+    fn new(lock: File, listener: UnixListener) -> (Server, Receiver<Event>) {
         let (tx, rx) = mpsc::channel();
+        let fd = listener.as_raw_fd();
         let accept_tx = tx.clone();
         std::thread::spawn(move || {
             for stream in listener.incoming().flatten() {
@@ -109,6 +151,9 @@ impl Server {
             creating: 0,
             stopping: Vec::new(),
             built: built(&std::env::current_exe().unwrap_or_default()),
+            lock,
+            listener: fd,
+            upgrade: None,
         };
         (server, rx)
     }
@@ -125,6 +170,19 @@ impl Server {
                 Ok(event) => self.handle(event),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
+            }
+            for event in rx.try_iter().collect::<Vec<_>>() {
+                self.handle(event);
+            }
+            // Threads creating or stopping can't be handed over: wait for them.
+            if self.creating == 0
+                && self.stopping.is_empty()
+                && let Some((client, exe)) = self.upgrade.take()
+            {
+                let Err(error) = self.hand_over(&exe);
+                let _ = fs::remove_file(dir().join("upgrade.json"));
+                eprintln!("upgrade to {} failed: {error:#}", exe.display());
+                self.send(client, &ToClient::Error { message: format!("the Pulpo app server could not upgrade: {error:#}") });
             }
             self.reap();
             if !self.clients.is_empty() || !self.scripts.is_empty() || self.creating > 0 || !self.stopping.is_empty() {
@@ -178,7 +236,7 @@ impl Server {
                     self.send(client, &ToClient::Workspaces { list: workspaces::all() });
                 }
             }
-            ToServer::Upgrade { .. } => eprintln!("not handled yet: {request:?}"),
+            ToServer::Upgrade { exe } => self.upgrade = Some((client, exe)),
             ToServer::Create { repo, name, branch, isolated: true } => {
                 self.creating += 1;
                 let tx = self.events.clone();
@@ -212,11 +270,11 @@ impl Server {
                     (_, Phase::Removing { .. }) => {}
                     _ if self.stopping.contains(&id) => {}
                     _ if let Some(i) = running => {
-                        let (_, child) = self.scripts.remove(i);
+                        let (_, pid) = self.scripts.remove(i);
                         self.stopping.push(id);
                         let tx = self.events.clone();
                         std::thread::spawn(move || {
-                            stop(child);
+                            stop(pid);
                             let _ = tx.send(Event::Stopped(client, id));
                         });
                     }
@@ -252,19 +310,18 @@ impl Server {
     }
 
     fn start(&mut self, id: u64, wt: &Worktree, script: &str, dir: &Path, log: PathBuf, phase: fn(i32, PathBuf) -> Phase) -> Result<()> {
-        let child = scripts::run(script, dir, &worktree::env(wt), &log)?;
-        let pid = child.id() as i32;
-        self.scripts.push((id, child));
+        let pid = scripts::run(script, dir, &worktree::env(wt), &log)?.id() as i32;
+        self.scripts.push((id, pid));
         workspaces::set_phase(id, phase(pid, log))
     }
 
     /// Only the phase its own script set: a removal started meanwhile keeps its own.
     fn reap(&mut self) {
         let mut ended = Vec::new();
-        self.scripts.retain_mut(|(id, child)| match child.try_wait() {
-            Ok(None) => true,
-            status => {
-                ended.push((*id, child.id() as i32, status.ok().flatten().is_some_and(|s| s.success())));
+        self.scripts.retain(|&(id, pid)| match exited(pid) {
+            None => true,
+            Some(ok) => {
+                ended.push((id, pid, ok));
                 false
             }
         });
@@ -284,6 +341,39 @@ impl Server {
             }
         }
         self.broadcast();
+    }
+
+    fn hand_over(&self, exe: &Path) -> Result<Infallible> {
+        let saved = Resume { version: RESUME, lock: self.lock.as_raw_fd(), listener: self.listener, scripts: self.scripts.clone() };
+        let file = dir().join("upgrade.json");
+        fs::write(&file, serde_json::to_vec(&saved)?)?;
+        fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
+        // A build that can't read it would lose track of the running scripts: check first.
+        let mut check = Command::new(exe).args(["serve", "--check-resume"]).arg(&file).spawn()?;
+        let started = Instant::now();
+        let status = loop {
+            if let Some(status) = check.try_wait()? {
+                break status;
+            }
+            if started.elapsed() > Duration::from_secs(5) {
+                let _ = check.kill();
+                let _ = check.wait();
+                bail!("{} did not answer", exe.display());
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
+        if !status.success() {
+            bail!("{} can't take over these scripts ({status})", exe.display());
+        }
+        // Clients' sockets close with the exec, so they reconnect to the new build.
+        let handed = [saved.lock, saved.listener];
+        eprintln!("upgrading to {}", exe.display());
+        let result = handed.iter().try_for_each(|&fd| set_cloexec(fd, false)).map(|()| Command::new(exe).args(["serve", "--resume"]).arg(&file).exec());
+        for fd in handed {
+            let _ = set_cloexec(fd, true);
+        }
+        let (Ok(error) | Err(error)) = result;
+        Err(error.into())
     }
 
     fn broadcast(&mut self) {
@@ -333,15 +423,33 @@ impl Server {
 }
 
 /// The whole group, TERM first so Compose and git can clean up, then KILL for what's left.
-fn stop(mut child: Child) {
-    let group = -(child.id() as i32);
-    unsafe { libc::kill(group, libc::SIGTERM) };
+fn stop(pid: i32) {
+    unsafe { libc::kill(-pid, libc::SIGTERM) };
     let grace = Instant::now() + Duration::from_secs(2);
-    while matches!(child.try_wait(), Ok(None)) && Instant::now() < grace {
+    while exited(pid).is_none() && Instant::now() < grace {
         std::thread::sleep(Duration::from_millis(50));
     }
-    unsafe { libc::kill(group, libc::SIGKILL) };
-    let _ = child.wait();
+    unsafe { libc::kill(-pid, libc::SIGKILL) };
+    unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+}
+
+/// Whether it succeeded, once it has ended.
+fn exited(pid: i32) -> Option<bool> {
+    let mut status = 0;
+    match unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } {
+        0 => None,
+        p if p == pid => Some(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0),
+        _ => Some(false),
+    }
+}
+
+fn set_cloexec(fd: RawFd, on: bool) -> io::Result<()> {
+    let flags = unsafe { libc::fcntl(fd, libc::F_GETFD) };
+    let flags = if on { flags | libc::FD_CLOEXEC } else { flags & !libc::FD_CLOEXEC };
+    if flags < 0 || unsafe { libc::fcntl(fd, libc::F_SETFD, flags) } < 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(())
 }
 
 fn fresh_log(kind: &str, wt: &Worktree, text: &str) -> std::io::Result<PathBuf> {
@@ -368,5 +476,17 @@ mod tests {
         paths::use_test_root(&crate::scratch("long-socket").join("a".repeat(100)));
         let error = format!("{:#}", serve(&[]).unwrap_err());
         assert!(error.contains("too long"), "{error}");
+    }
+
+    #[test]
+    fn checks_a_resume_it_can_read() {
+        let file = crate::scratch("check-resume").join("upgrade.json");
+        let check = |text: &str| {
+            fs::write(&file, text).unwrap();
+            serve(&["--check-resume".into(), file.display().to_string()])
+        };
+        check(r#"{"version":1,"lock":3,"listener":4,"scripts":[[1,42]]}"#).unwrap();
+        assert!(format!("{:#}", check(r#"{"version":2,"lock":3,"listener":4,"scripts":[]}"#).unwrap_err()).contains("newer"));
+        assert!(check("{").is_err());
     }
 }
