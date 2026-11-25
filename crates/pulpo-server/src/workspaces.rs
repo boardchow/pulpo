@@ -185,21 +185,22 @@ fn succeeded(log: &Path) -> bool {
     verdict.is_some_and(|l| l.trim_start().starts_with('✓'))
 }
 
-pub fn settle(alive: impl Fn(i32) -> bool) -> Result<()> {
+/// `alive` gets the log of a script, none for a creation.
+pub fn settle(alive: impl Fn(i32, Option<&Path>) -> bool) -> Result<()> {
     update(|list| {
         list.retain_mut(|ws| {
             match ws.phase.clone() {
-                Phase::Creating { pid } if !alive(pid) => {
+                Phase::Creating { pid } if !alive(pid, None) => {
                     let Some(wt) = ws.worktree.as_ref().filter(|_| ws.root.exists()) else { return false };
                     let log = crate::scripts::log_path("setup", &wt.project);
                     let _ = fs::create_dir_all(log.parent().expect("in the logs folder"));
                     let _ = fs::write(&log, "✗ The server stopped while it created this workspace: delete it and create it again.\n");
                     ws.phase = Phase::SetupFailed { log };
                 }
-                Phase::SettingUp { pid, log } if !alive(pid) => {
+                Phase::SettingUp { pid, log } if !alive(pid, Some(&log)) => {
                     ws.phase = if succeeded(&log) { Phase::Ready } else { Phase::SetupFailed { log } };
                 }
-                Phase::Removing { pid, log } if !alive(pid) => {
+                Phase::Removing { pid, log } if !alive(pid, Some(&log)) => {
                     if !ws.root.exists() {
                         return false;
                     }
@@ -331,7 +332,7 @@ mod tests {
         set_phase(a, Phase::SettingUp { pid: 999_999, log: ok_log.clone() }).unwrap();
         set_phase(b, Phase::SettingUp { pid: 999_999, log: bad_log.clone() }).unwrap();
         set_phase(c, Phase::SettingUp { pid: 1, log: bad_log.clone() }).unwrap();
-        settle(|pid| pid == 1).unwrap();
+        settle(|pid, _| pid == 1).unwrap();
         assert_eq!(phase_of(a), Phase::Ready);
         assert_eq!(phase_of(b), Phase::SetupFailed { log: bad_log.clone() });
         assert_eq!(phase_of(c), Phase::SettingUp { pid: 1, log: bad_log });
@@ -347,7 +348,7 @@ mod tests {
         fs::remove_dir_all(&b.root).unwrap();
         set_phase(a.id, Phase::Removing { pid: 999_999, log: log.clone() }).unwrap();
         set_phase(b.id, Phase::Removing { pid: 999_999, log: log.clone() }).unwrap();
-        settle(|_| false).unwrap();
+        settle(|_, _| false).unwrap();
         assert_eq!(phase_of(a.id), Phase::RemoveFailed { log });
         assert_eq!(all().len(), 1);
     }
@@ -373,7 +374,7 @@ mod tests {
         let (a, b) = (add_folder(&repo).unwrap().id, add_folder(&repo).unwrap().id);
         set_phase(a, Phase::SettingUp { pid: 999_999, log: ok }).unwrap();
         set_phase(b, Phase::SettingUp { pid: 999_999, log: bad.clone() }).unwrap();
-        settle(|_| false).unwrap();
+        settle(|_, _| false).unwrap();
         assert_eq!(phase_of(a), Phase::Ready);
         assert_eq!(phase_of(b), Phase::SetupFailed { log: bad });
     }
@@ -429,7 +430,7 @@ mod tests {
             Ok(())
         })
         .unwrap();
-        settle(|pid| pid != std::process::id() as i32).unwrap();
+        settle(|pid, _| pid != std::process::id() as i32).unwrap();
         let list = all();
         assert_eq!(list.len(), 1);
         let Phase::SetupFailed { log } = &list[0].phase else { panic!("{:?}", list[0].phase) };
@@ -446,7 +447,7 @@ mod tests {
         assert!(add_folder(&repo).is_err());
         assert!(add_isolated(&repo, "one", None, &Config::default(), |_| {}).is_err());
         assert!(set_phase(1, Phase::Ready).is_err() && rename(1, "x").is_err() && forget(1).is_err());
-        assert!(forget_root(&repo).is_err() && settle(|_| false).is_err());
+        assert!(forget_root(&repo).is_err() && settle(|_, _| false).is_err());
         assert_eq!(fs::read_to_string(&path).unwrap(), "not json");
         assert!(all().is_empty());
         assert!(!paths::workspaces_dir().join("shop/one").exists());

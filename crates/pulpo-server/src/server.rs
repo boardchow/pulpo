@@ -8,7 +8,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
@@ -119,7 +119,7 @@ fn start() -> Result<()> {
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Ok(());
     }
-    if let Err(e) = workspaces::settle(alive) {
+    if let Err(e) = settle_at_start() {
         eprintln!("{e:#}");
     }
     let _ = fs::remove_file(&path);
@@ -130,6 +130,11 @@ fn start() -> Result<()> {
     let (mut server, rx) = Server::new(lock, listener);
     server.serve(&rx);
     Ok(())
+}
+
+/// Holding the lock, no creation can still be running: creations never outlive their server.
+fn settle_at_start() -> Result<()> {
+    workspaces::settle(|pid, log| log.is_some_and(|log| running(pid, log)))
 }
 
 fn resume(file: &Path) -> Result<()> {
@@ -300,16 +305,16 @@ impl Server {
             ToServer::Rename { id, label } => workspaces::rename(id, &label)?,
             ToServer::Delete { id } => {
                 let ws = find(id)?;
-                let running = self.scripts.iter().position(|(s, _)| *s == id);
+                let tracked = self.scripts.iter().position(|(s, _)| *s == id);
                 match (&ws.worktree, &ws.phase) {
                     (_, Phase::Creating { .. }) => bail!("Workspace {} is still being created: wait for it to finish.", ws.label),
                     (_, Phase::Removing { .. }) => {}
                     _ if self.stopping.iter().any(|&(s, _)| s == id) => {}
-                    _ if let Some(i) = running => {
+                    _ if let Some(i) = tracked => {
                         let (_, pid) = self.scripts.remove(i);
                         self.stop(client, id, pid);
                     }
-                    (_, &Phase::SettingUp { pid, .. }) if alive(pid) => self.stop(client, id, pid),
+                    (_, Phase::SettingUp { pid, log }) if running(*pid, log) => self.stop(client, id, *pid),
                     (Some(wt), _) => {
                         let script = worktree::removal_script(wt, &std::env::current_exe()?);
                         self.start(id, wt, &script, Path::new("/"), fresh_log("remove", wt, "")?, |pid, log| Phase::Removing { pid, log })?;
@@ -360,22 +365,22 @@ impl Server {
     fn watch(&mut self) {
         let me = std::process::id() as i32;
         let ours = |pid: i32| pid == me || self.scripts.iter().chain(&self.stopping).any(|&(_, p)| p == pid);
-        let orphans: Vec<i32> = workspaces::all()
+        let orphans: Vec<(i32, PathBuf)> = workspaces::all()
             .into_iter()
             .filter_map(|w| match w.phase {
-                Phase::SettingUp { pid, .. } | Phase::Removing { pid, .. } if !ours(pid) => Some(pid),
+                Phase::SettingUp { pid, log } | Phase::Removing { pid, log } if !ours(pid) => Some((pid, log)),
                 _ => None,
             })
             .collect();
-        let running = orphans.iter().filter(|&&pid| alive(pid)).count();
-        if running < orphans.len() {
-            match workspaces::settle(|pid| ours(pid) || alive(pid)) {
-                Ok(()) => eprintln!("decided {} script(s) a previous server started", orphans.len() - running),
+        let left = orphans.iter().filter(|(pid, log)| running(*pid, log)).count();
+        if left < orphans.len() {
+            match workspaces::settle(|pid, log| ours(pid) || log.is_some_and(|log| running(pid, log))) {
+                Ok(()) => eprintln!("decided {} script(s) a previous server started", orphans.len() - left),
                 Err(e) => eprintln!("{e:#}"),
             }
             self.broadcast();
         }
-        self.orphans = running;
+        self.orphans = left;
     }
 
     /// Only the phase its own script set: a removal started meanwhile keeps its own.
@@ -500,6 +505,19 @@ fn alive(pid: i32) -> bool {
     unsafe { libc::kill(pid, 0) == 0 }
 }
 
+/// Pids get reused: only a group leader that started by the time its log was last written is the script.
+fn running(pid: i32, log: &Path) -> bool {
+    let Ok(written) = fs::metadata(log).and_then(|m| m.modified()) else { return false };
+    pid == unsafe { libc::getpgid(pid) } && started(pid).is_some_and(|t| t <= written + Duration::from_secs(2))
+}
+
+fn started(pid: i32) -> Option<SystemTime> {
+    let mut info: libc::proc_bsdinfo = unsafe { std::mem::zeroed() };
+    let size = size_of::<libc::proc_bsdinfo>() as i32;
+    let n = unsafe { libc::proc_pidinfo(pid, libc::PROC_PIDTBSDINFO, 0, (&raw mut info).cast(), size) };
+    (n == size).then(|| UNIX_EPOCH + Duration::from_secs(info.pbi_start_tvsec) + Duration::from_micros(info.pbi_start_tvusec))
+}
+
 /// Whether it succeeded, once it has ended; a previous server's script isn't a child to wait for.
 fn exited(pid: i32) -> Option<bool> {
     let mut status = 0;
@@ -531,7 +549,7 @@ pub fn built(exe: &Path) -> u64 {
     fs::metadata(exe)
         .and_then(|m| m.modified())
         .ok()
-        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
         .map_or(0, |d| d.as_secs())
 }
 
@@ -560,6 +578,52 @@ mod tests {
         assert!(caught.is_err());
         assert!(matches!(rx.try_recv(), Ok(Event::Made(7, Err(message))) if message.contains("stopped")));
         assert!(workspaces::all().is_empty());
+    }
+
+    fn sleep(leader: bool) -> std::process::Child {
+        let mut sleep = Command::new("sleep");
+        sleep.arg("30");
+        if leader {
+            sleep.process_group(0);
+        }
+        sleep.spawn().unwrap()
+    }
+
+    fn end(mut child: std::process::Child) {
+        let _ = child.kill();
+        let _ = child.wait();
+    }
+
+    #[test]
+    fn takes_a_pid_for_its_script_only_while_it_leads_a_group_that_started_by_the_log() {
+        let log = crate::scratch("running").join("setup.log");
+        fs::write(&log, "").unwrap();
+        let (script, stranger) = (sleep(true), sleep(false));
+        let (pid, other) = (script.id() as i32, stranger.id() as i32);
+        let fresh = (running(pid, &log), running(other, &log));
+        File::options().write(true).open(&log).unwrap().set_modified(SystemTime::now() - Duration::from_secs(3600)).unwrap();
+        let older = running(pid, &log);
+        end(script);
+        end(stranger);
+        assert_eq!((fresh, older), ((true, false), false));
+        assert!(!running(pid, &log));
+    }
+
+    #[test]
+    fn at_start_a_creation_or_a_reused_pid_has_ended() {
+        let s = crate::worktree::tests::Scratch::new("settle-at-start");
+        let repo = s.join("shop");
+        let log = s.join("ok.log");
+        fs::write(&log, "✓ shop-one is ready\n").unwrap();
+        let stranger = sleep(false);
+        let (creating, reused) = (workspaces::add_folder(&repo).unwrap().id, workspaces::add_folder(&repo).unwrap().id);
+        workspaces::set_phase(creating, Phase::Creating { pid: std::process::id() as i32 }).unwrap();
+        workspaces::set_phase(reused, Phase::SettingUp { pid: stranger.id() as i32, log }).unwrap();
+        let settled = settle_at_start();
+        end(stranger);
+        settled.unwrap();
+        let list: Vec<(u64, Phase)> = workspaces::all().into_iter().map(|w| (w.id, w.phase)).collect();
+        assert_eq!(list, [(reused, Phase::Ready)]);
     }
 
     #[test]
