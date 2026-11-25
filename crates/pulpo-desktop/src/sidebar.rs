@@ -1,19 +1,18 @@
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
-use gpui_kit::component::button::Button;
-use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarHeader, SidebarItem, SidebarMenu, SidebarMenuItem};
-use gpui_kit::component::Collapsible;
 use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::Collapsible;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::sidebar::{Sidebar, SidebarItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div};
+use gpui_kit::{App, Div, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px};
 use pulpo_server::workspaces::{Kind, Phase, Workspace};
 
 use crate::model::Model;
 use crate::spin::Spin;
-use crate::{actions, new_workspace};
+use crate::{actions, new_workspace, theme};
 
 pub fn repo_name(repo: &Path) -> SharedString {
     repo.file_name().map_or_else(|| repo.display().to_string(), |n| n.to_string_lossy().into_owned()).into()
@@ -25,102 +24,109 @@ enum Status {
     Failed(&'static str),
 }
 
-fn badge(id: String, tooltip: &'static str, icon: impl IntoElement, select: Option<(u64, Entity<Model>)>) -> impl IntoElement {
+fn select(model: &Entity<Model>, id: u64, cx: &mut App) {
+    model.update(cx, |m, cx| {
+        m.current = Some(id);
+        cx.notify();
+    })
+}
+
+fn badge(id: String, tooltip: &'static str, icon: impl IntoElement, select_on_click: Option<(u64, Entity<Model>)>) -> impl IntoElement {
     div()
         .id(id)
         .test_support()
         .aria_label(tooltip)
         .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
-        .when_some(select, |el, (id, model)| {
-            el.cursor_pointer().on_click(move |_, _, cx| {
-                model.update(cx, |m, cx| {
-                    m.current = Some(id);
-                    cx.notify();
-                })
-            })
-        })
+        .when_some(select_on_click, |el, (id, model)| el.cursor_pointer().on_click(move |_, _, cx| select(&model, id, cx)))
         .child(icon)
 }
 
-// The kit's sidebar lists its groups with no gap between them.
+fn row(id: impl Into<ElementId>, active: bool, cx: &App) -> Stateful<Div> {
+    let hover = cx.theme().sidebar_accent;
+    h_flex().id(id).w_full().h(px(28.)).px_2().gap_2().rounded(px(6.)).text_size(theme::text()).map(|el| if active { el.bg(hover) } else { el.hover(move |el| el.bg(hover)) })
+}
+
+fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, cx: &App) -> impl IntoElement {
+    let (id, isolated) = (ws.id, ws.kind == Kind::Isolated);
+    let status = match &ws.phase {
+        Phase::Ready => None,
+        Phase::Creating { .. } => Some(Status::Busy("Creating")),
+        Phase::SettingUp { .. } => Some(Status::Busy("Setting up")),
+        Phase::SetupFailed { .. } => Some(Status::Failed("Setup failed: click for the log")),
+        Phase::Removing { .. } => Some(Status::Busy("Removing")),
+        Phase::RemoveFailed { .. } => Some(Status::Failed("Removal failed: click for the log")),
+    };
+    let muted = cx.theme().muted_foreground;
+    let (menu_ws, menu_model, row_model) = (ws.clone(), model.clone(), model.clone());
+    row(format!("workspace-{id}"), active, cx)
+        .role(Role::TreeItem)
+        .aria_label(ws.label.clone())
+        .aria_selected(active)
+        .on_click(move |_, _, cx| select(&row_model, id, cx))
+        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ws.label.clone()))
+        .when(isolated, |el| el.child(badge(format!("worktree-{id}"), "Isolated workspace", Icon::new(LucideIcon::GitBranch).xsmall().text_color(muted), None)))
+        .when_some(status, |el, status| {
+            el.child(match status {
+                Status::Busy(text) => badge(format!("status-{id}"), text, Spin::new(format!("spin-{id}"), Size::XSmall, muted), None).into_any_element(),
+                Status::Failed(text) => badge(format!("status-{id}"), text, Icon::new(IconName::TriangleAlert).xsmall().text_color(cx.theme().danger), Some((id, model.clone()))).into_any_element(),
+            })
+        })
+        .context_menu(move |menu, _, _| {
+            let item = |label: &'static str, run: fn(&Workspace, Entity<Model>, &mut Window, &mut App)| {
+                let (ws, model) = (menu_ws.clone(), menu_model.clone());
+                PopupMenuItem::new(label).on_click(move |_, window, cx| run(&ws, model.clone(), window, cx))
+            };
+            menu.item(item("Rename", actions::rename)).item(item("Open in Finder", |ws, _, _, _| actions::open_in_finder(ws))).separator().item(item("Delete", actions::delete))
+        })
+}
+
 #[derive(Clone)]
-pub struct Spaced {
-    group: SidebarGroup<SidebarMenu>,
+pub struct Group {
+    repo: PathBuf,
+    workspaces: Vec<Workspace>,
+    current: Option<u64>,
+    model: Entity<Model>,
     first: bool,
 }
 
-impl Collapsible for Spaced {
+// The sidebar never shrinks to icons.
+impl Collapsible for Group {
     fn is_collapsed(&self) -> bool {
-        self.group.is_collapsed()
+        false
     }
 
-    fn collapsed(mut self, collapsed: bool) -> Self {
-        self.group = self.group.collapsed(collapsed);
+    fn collapsed(self, _: bool) -> Self {
         self
     }
 }
 
-impl SidebarItem for Spaced {
-    fn render(self, id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        div().when(!self.first, |el| el.pt_5()).child(self.group.render(id, window, cx))
+impl SidebarItem for Group {
+    fn render(self, _: impl Into<ElementId>, _: &mut Window, cx: &mut App) -> impl IntoElement {
+        let header = h_flex().h(px(28.)).px_2().text_size(theme::small_text()).text_color(cx.theme().muted_foreground).child(repo_name(&self.repo));
+        v_flex()
+            .gap_px()
+            .when(!self.first, |el| el.pt_4())
+            .child(header)
+            .children(self.workspaces.iter().map(|ws| workspace_row(ws, self.current == Some(ws.id), &self.model, cx)))
     }
 }
 
-pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<Spaced> {
+pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<Group> {
     let m = model.read(cx);
-    Sidebar::new("sidebar")
-        .w_full()
-        .header(SidebarHeader::new().w_full().child(Button::new("sidebar-new-workspace").outline().small().w_full().icon(IconName::Plus).label("New workspace").on_click({
-            let model = model.clone();
-            move |_, window, cx| new_workspace::open(model.clone(), window, cx)
-        })))
-        .children(m.groups().into_iter().enumerate().map(|(ix, (repo, list))| {
-            let group = SidebarGroup::new(repo_name(&repo)).child(SidebarMenu::new().children(list.into_iter().map(|ws| {
-                let (id, isolated) = (ws.id, ws.kind == Kind::Isolated);
-                let status = match &ws.phase {
-                    Phase::Ready => None,
-                    Phase::Creating { .. } => Some(Status::Busy("Creating")),
-                    Phase::SettingUp { .. } => Some(Status::Busy("Setting up")),
-                    Phase::SetupFailed { .. } => Some(Status::Failed("Setup failed: click for the log")),
-                    Phase::Removing { .. } => Some(Status::Busy("Removing")),
-                    Phase::RemoveFailed { .. } => Some(Status::Failed("Removal failed: click for the log")),
-                };
-                let badge_model = model.clone();
-                let menu_ws = ws.clone();
-                let menu_model = model.clone();
-                let model = model.clone();
-                SidebarMenuItem::new(ws.label.clone())
-                    .active(m.current == Some(id))
-                    .on_click(move |_, _, cx| {
-                        model.update(cx, |m, cx| {
-                            m.current = Some(id);
-                            cx.notify();
-                        })
-                    })
-                    .context_menu(move |menu, _, _| {
-                        let item = |label: &'static str, run: fn(&Workspace, Entity<Model>, &mut Window, &mut App)| {
-                            let (ws, model) = (menu_ws.clone(), menu_model.clone());
-                            PopupMenuItem::new(label).on_click(move |_, window, cx| run(&ws, model.clone(), window, cx))
-                        };
-                        menu.item(item("Rename", actions::rename))
-                            .item(item("Open in Finder", |ws, _, _, _| actions::open_in_finder(ws)))
-                            .separator()
-                            .item(item("Delete", actions::delete))
-                    })
-                    .suffix(move |_, cx| {
-                        h_flex()
-                            .gap_1()
-                            .when(isolated, |el| el.child(badge(format!("worktree-{id}"), "Isolated workspace", Icon::new(LucideIcon::GitBranch).xsmall().text_color(cx.theme().muted_foreground), None)))
-                            .when_some(status, |el, status| {
-                                el.child(match status {
-                                    Status::Busy(text) => badge(format!("status-{id}"), text, Spin::new(format!("spin-{id}"), Size::XSmall, cx.theme().muted_foreground), None).into_any_element(),
-                                    Status::Failed(text) => badge(format!("status-{id}"), text, Icon::new(IconName::TriangleAlert).xsmall().text_color(cx.theme().danger), Some((id, badge_model.clone()))).into_any_element(),
-                                })
-                            })
-                    })
-            })));
-            Spaced { group, first: ix == 0 }
-        }))
+    let new = model.clone();
+    let new_row = row("sidebar-new-workspace", false, cx)
+        .test_support()
+        .aria_label("New workspace")
+        .on_click(move |_, window, cx| new_workspace::open(new.clone(), window, cx))
+        .child(Icon::new(IconName::Plus).size(px(14.)).text_color(cx.theme().muted_foreground))
+        .child("New workspace");
+    Sidebar::new("sidebar").w_full().border_0().header(new_row).children(m.groups().into_iter().enumerate().map(|(ix, (repo, list))| Group {
+        repo,
+        workspaces: list.into_iter().cloned().collect(),
+        current: m.current,
+        model: model.clone(),
+        first: ix == 0,
+    }))
 }
 
 #[cfg(test)]

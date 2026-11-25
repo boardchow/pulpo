@@ -6,6 +6,14 @@ pub fn pane_header() -> Pixels {
     px(44.)
 }
 
+pub fn text() -> Pixels {
+    px(13.)
+}
+
+pub fn small_text() -> Pixels {
+    px(12.)
+}
+
 pub fn apply(cx: &mut App) {
     set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx);
     Theme::change(ThemeMode::Dark, None, cx);

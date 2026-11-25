@@ -82,7 +82,7 @@ impl Focusable for Shell {
 }
 
 fn placeholder(text: impl Into<SharedString>, cx: &Context<Shell>) -> impl IntoElement {
-    v_flex().size_full().items_center().justify_center().text_sm().text_color(cx.theme().muted_foreground).child(text.into())
+    v_flex().size_full().items_center().justify_center().text_size(crate::theme::text()).text_color(cx.theme().muted_foreground).child(text.into())
 }
 
 impl Render for Shell {
