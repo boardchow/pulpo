@@ -1,0 +1,17 @@
+[package]
+name = "pulpo-server"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+
+[features]
+test-support = []
+
+[dependencies]
+anyhow.workspace = true
+ignore.workspace = true
+libc.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
