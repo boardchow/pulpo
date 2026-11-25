@@ -5,6 +5,7 @@ pub mod procs;
 pub mod proto;
 pub mod projects;
 pub mod repos;
+pub mod scripts;
 pub mod server;
 pub mod workspaces;
 pub mod worktree;

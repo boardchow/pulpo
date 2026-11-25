@@ -61,6 +61,7 @@ pub fn serve(state: &Path) -> Child {
         .env("XDG_STATE_HOME", state.join("state"))
         .env("XDG_CONFIG_HOME", state.join("config"))
         .env("PULPO_APP_SERVER_IDLE_SECS", "1")
+        .env("PATH", format!("{}:{}", state.join("bin").display(), std::env::var("PATH").unwrap_or_default()))
         .stdout(log.try_clone().unwrap())
         .stderr(log)
         .spawn()

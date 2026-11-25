@@ -4,14 +4,16 @@ use std::os::fd::AsRawFd;
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::path::{Path, PathBuf};
+use std::process::Child;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, bail};
 
-use crate::paths;
 use crate::proto::{self, Frame, ToClient, ToServer};
-use crate::workspaces;
+use crate::workspaces::{self, Phase, Workspace};
+use crate::worktree::{self, Worktree};
+use crate::{paths, projects, scripts};
 
 const IDLE: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_millis(250);
@@ -30,6 +32,7 @@ enum Event {
     Connected(UnixStream),
     Request(u64, Frame),
     Disconnected(u64),
+    Made(u64, Result<Box<(Workspace, Vec<String>)>, String>),
 }
 
 struct Client {
@@ -44,6 +47,8 @@ struct Server {
     events: Sender<Event>,
     idle_since: Instant,
     idle: Duration,
+    scripts: Vec<(u64, Child)>,
+    creating: usize,
     /// Its own build, from when it started (the file may since be newer).
     built: u64,
 }
@@ -67,6 +72,9 @@ fn start() -> Result<()> {
     let lock = File::create(dir.join("lock"))?;
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Ok(());
+    }
+    if let Err(e) = workspaces::settle(|pid| unsafe { libc::kill(pid, 0) } == 0) {
+        eprintln!("{e:#}");
     }
     let _ = fs::remove_file(&path);
     let listener = UnixListener::bind(&path).with_context(|| format!("listening on {}", path.display()))?;
@@ -95,6 +103,8 @@ impl Server {
             events: tx,
             idle_since: Instant::now(),
             idle,
+            scripts: Vec::new(),
+            creating: 0,
             built: built(&std::env::current_exe().unwrap_or_default()),
         };
         (server, rx)
@@ -113,7 +123,8 @@ impl Server {
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
             }
-            if !self.clients.is_empty() {
+            self.reap();
+            if !self.clients.is_empty() || !self.scripts.is_empty() || self.creating > 0 {
                 self.idle_since = Instant::now();
             } else if self.idle_since.elapsed() >= self.idle {
                 return;
@@ -130,6 +141,22 @@ impl Server {
                 Err(e) => self.send(client, &ToClient::Error { message: format!("bad request: {e}") }),
             },
             Event::Request(_, Frame::Output(..) | Frame::Input(..)) => {}
+            Event::Made(client, made) => {
+                self.creating -= 1;
+                match made {
+                    Ok(made) => {
+                        let (ws, notes) = *made;
+                        if let Err(e) = self.set_up(&ws, notes) {
+                            let wt = ws.worktree.as_ref().expect("isolated");
+                            if let Ok(log) = fresh_log("setup", wt, &format!("{e:#}\n")) {
+                                let _ = workspaces::set_phase(ws.id, Phase::SetupFailed { log });
+                            }
+                        }
+                        self.broadcast();
+                    }
+                    Err(message) => self.send(client, &ToClient::Error { message }),
+                }
+            }
         }
     }
 
@@ -144,7 +171,107 @@ impl Server {
                     self.send(client, &ToClient::Workspaces { list: workspaces::all() });
                 }
             }
-            other => eprintln!("not handled yet: {other:?}"),
+            ToServer::Upgrade { .. } => eprintln!("not handled yet: {request:?}"),
+            ToServer::Create { repo, name, branch, isolated: true } => {
+                self.creating += 1;
+                let tx = self.events.clone();
+                std::thread::spawn(move || {
+                    let made = worktree::config(&repo, &repo).and_then(|(config, _)| workspaces::add_isolated(&repo, &name, branch.as_deref(), &config));
+                    if made.is_ok() {
+                        projects::register(&repo);
+                    }
+                    let _ = tx.send(Event::Made(client, made.map(Box::new).map_err(|e| format!("{e:#}"))));
+                });
+            }
+            other => match self.change(other) {
+                Ok(()) => self.broadcast(),
+                Err(e) => self.send(client, &ToClient::Error { message: format!("{e:#}") }),
+            },
+        }
+    }
+
+    fn change(&mut self, request: ToServer) -> Result<()> {
+        let find = |id| workspaces::all().into_iter().find(|w| w.id == id).with_context(|| format!("no workspace {id}"));
+        match request {
+            ToServer::Create { repo, .. } => {
+                workspaces::add_folder(&repo)?;
+                projects::register(&repo);
+            }
+            ToServer::Rename { id, label } => workspaces::rename(id, &label)?,
+            ToServer::Delete { id } => {
+                let ws = find(id)?;
+                match (&ws.worktree, &ws.phase) {
+                    (_, Phase::Removing { .. }) => {}
+                    (Some(wt), _) => {
+                        let script = worktree::removal_script(wt, &std::env::current_exe()?);
+                        self.start(id, wt, &script, &wt.repo, fresh_log("remove", wt, "")?, |pid, log| Phase::Removing { pid, log })?;
+                    }
+                    (None, _) => workspaces::forget(id)?,
+                }
+            }
+            ToServer::ResetDatabase { id } => {
+                let ws = find(id)?;
+                let no_database = || anyhow::anyhow!("This workspace has no database to reset.");
+                let wt = ws.worktree.as_ref().ok_or_else(no_database)?;
+                if !matches!(ws.phase, Phase::Ready | Phase::SetupFailed { .. }) {
+                    bail!("Workspace {} is busy: wait for it to finish.", ws.label);
+                }
+                let (config, _) = worktree::config(&ws.repo, &ws.root)?;
+                let script = worktree::reset_db_script(wt, &config).ok_or_else(no_database)?;
+                self.start(id, wt, &script, &ws.root, fresh_log("reset", wt, "")?, |pid, log| Phase::SettingUp { pid, log })?;
+            }
+            ToServer::Hello { .. } | ToServer::Upgrade { .. } => {}
+        }
+        Ok(())
+    }
+
+    fn set_up(&mut self, ws: &Workspace, mut notes: Vec<String>) -> Result<()> {
+        let wt = ws.worktree.as_ref().expect("isolated");
+        let (config, warnings) = worktree::config(&ws.repo, &ws.root)?;
+        notes.extend(warnings.iter().map(|w| format!("! {w}")));
+        let script = worktree::setup_script(wt, &config, &notes);
+        self.start(ws.id, wt, &script, &ws.root, fresh_log("setup", wt, "")?, |pid, log| Phase::SettingUp { pid, log })
+    }
+
+    fn start(&mut self, id: u64, wt: &Worktree, script: &str, dir: &Path, log: PathBuf, phase: fn(i32, PathBuf) -> Phase) -> Result<()> {
+        let child = scripts::run(script, dir, &worktree::env(wt), &log)?;
+        let pid = child.id() as i32;
+        self.scripts.push((id, child));
+        workspaces::set_phase(id, phase(pid, log))
+    }
+
+    /// Only the phase its own script set: a removal started meanwhile keeps its own.
+    fn reap(&mut self) {
+        let mut ended = Vec::new();
+        self.scripts.retain_mut(|(id, child)| match child.try_wait() {
+            Ok(None) => true,
+            status => {
+                ended.push((*id, child.id() as i32, status.ok().flatten().is_some_and(|s| s.success())));
+                false
+            }
+        });
+        if ended.is_empty() {
+            return;
+        }
+        let list = workspaces::all();
+        for (id, pid, ok) in ended {
+            let phase = match list.iter().find(|w| w.id == id).map(|w| w.phase.clone()) {
+                Some(Phase::SettingUp { pid: p, .. }) if p == pid && ok => Phase::Ready,
+                Some(Phase::SettingUp { pid: p, log }) if p == pid => Phase::SetupFailed { log },
+                Some(Phase::Removing { pid: p, log }) if p == pid && !ok => Phase::RemoveFailed { log },
+                _ => continue,
+            };
+            if let Err(e) = workspaces::set_phase(id, phase) {
+                eprintln!("{e:#}");
+            }
+        }
+        self.broadcast();
+    }
+
+    fn broadcast(&mut self) {
+        let frame = proto::encode(&ToClient::Workspaces { list: workspaces::all() });
+        for i in (0..self.clients.len()).rev() {
+            self.deliver(i, frame.clone());
         }
     }
 
@@ -185,6 +312,13 @@ impl Server {
             let _ = client.stream.shutdown(std::net::Shutdown::Both);
         }
     }
+}
+
+fn fresh_log(kind: &str, wt: &Worktree, text: &str) -> std::io::Result<PathBuf> {
+    let log = scripts::log_path(kind, &wt.project);
+    fs::create_dir_all(log.parent().expect("in the logs folder"))?;
+    fs::write(&log, text)?;
+    Ok(log)
 }
 
 pub fn built(exe: &Path) -> u64 {
