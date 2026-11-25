@@ -835,6 +835,12 @@ pub fn reset_db_script(wt: &Worktree, config: &Config) -> Option<String> {
     s += &format!("cid=$(docker compose -p {project} ps -aq {db} 2>/dev/null)\n");
     s += "if [ -n \"$cid\" ]; then\nimage=$(docker inspect -f '{{.Image}}' \"$cid\")\n";
     s += "named=$(docker inspect -f '{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}}{{\"\\n\"}}{{end}}{{end}}' \"$cid\")\nfi\n";
+    // A volume the compose file names or marks external is main's too: not ours to empty.
+    s += "for v in $named; do\nprintf '%s' \"$v\" | grep -Eq '^[0-9a-f]{64}$' && continue\n";
+    s += &format!(
+        "[ \"$(docker volume inspect -f '{{{{index .Labels \"com.docker.compose.project\"}}}}' \"$v\")\" = {} ] || {{ echo \"  ✗ the volume $v is shared with another project: nothing was reset\"; exit 1; }}\ndone\n",
+        quote(&wt.project)
+    );
     s += &format!("docker compose -p {project} rm -s -f -v {db}\n");
     // Anonymous volumes went with the container: only the named ones are left.
     s += "for v in $named; do\ndocker volume inspect \"$v\" >/dev/null 2>&1 || continue\n";
@@ -1036,6 +1042,8 @@ pub(crate) mod tests {
         assert!(script.contains("rm -s -f -v db"));
         assert!(script.contains(&copy_db(&wt, &config)));
         assert!(script.contains("up -d db"));
+        assert!(script.contains(r#"docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}'"#));
+        assert!(script.find("com.docker.compose.project").unwrap() < script.find("rm -s -f -v db").unwrap());
         assert!(script.contains("✓ database reset") && script.contains("✗ database reset failed"));
         assert!(reset_db_script(&wt, &Config { db: String::new(), ..config }).is_none());
     }

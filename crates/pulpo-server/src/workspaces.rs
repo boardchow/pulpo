@@ -4,7 +4,7 @@ use std::io;
 use std::os::fd::AsRawFd;
 use std::path::{Path, PathBuf};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::paths;
@@ -44,6 +44,15 @@ pub fn all() -> Vec<Workspace> {
     fs::read(registry_path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
+fn load() -> Result<Vec<Workspace>> {
+    let path = registry_path();
+    match fs::read(&path) {
+        Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("{} can't be read: fix or remove it", path.display())),
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        Err(e) => Err(anyhow::Error::from(e).context(format!("{} can't be read", path.display()))),
+    }
+}
+
 fn save(list: &[Workspace]) -> Result<()> {
     let tmp = registry_path().with_extension("json.tmp");
     fs::write(&tmp, serde_json::to_vec_pretty(list)?)?;
@@ -63,7 +72,7 @@ fn locked<T>(run: impl FnOnce() -> Result<T>) -> Result<T> {
 
 fn update<T>(change: impl FnOnce(&mut Vec<Workspace>) -> Result<T>) -> Result<T> {
     locked(|| {
-        let mut list = all();
+        let mut list = load()?;
         let result = change(&mut list)?;
         save(&list)?;
         Ok(result)
@@ -98,7 +107,7 @@ pub fn add_isolated(repo: &Path, label: &str, branch: Option<&str>, config: &Con
         bail!("Name the workspace with at least one letter or digit.");
     }
     locked(|| {
-        let mut list = all();
+        let mut list = load()?;
         let (wt, notes) = worktree::create(repo, &name, branch, config, &taken_ports(&list))?;
         let ws = Workspace { id: next_id(&list), label: label.to_string(), repo: repo.to_path_buf(), root: wt.root.clone(), kind: Kind::Isolated, phase: Phase::Ready, worktree: Some(wt) };
         list.push(ws.clone());
@@ -139,15 +148,24 @@ pub fn forget_root(root: &Path) -> Result<()> {
     })
 }
 
+fn without_escapes(line: &str) -> String {
+    let mut out = String::new();
+    let mut chars = line.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c != '\u{1b}' {
+            out.push(c);
+        } else if chars.next_if_eq(&'[').is_some() {
+            while chars.next().is_some_and(|c| !('@'..='~').contains(&c)) {}
+        }
+    }
+    out
+}
+
+/// The script ends with port lines and a cursor escape: the verdict is the last line that is one.
 fn succeeded(log: &Path) -> bool {
     let text = fs::read_to_string(log).unwrap_or_default();
-    let line = text.lines().rev().find(|l| !l.trim().is_empty()).unwrap_or_default();
-    let mut line = line.trim_start();
-    // The script colors its verdict.
-    while let Some(rest) = line.strip_prefix("\u{1b}[") {
-        line = rest.split_once('m').map_or("", |(_, rest)| rest);
-    }
-    line.starts_with('✓')
+    let verdict = text.lines().rev().map(without_escapes).find(|l| l.trim_start().starts_with(['✓', '✗']));
+    verdict.is_some_and(|l| l.trim_start().starts_with('✓'))
 }
 
 pub fn settle(alive: impl Fn(i32) -> bool) -> Result<()> {
@@ -308,5 +326,47 @@ mod tests {
         settle(|_| false).unwrap();
         assert_eq!(phase_of(a.id), Phase::RemoveFailed { log });
         assert_eq!(all().len(), 1);
+    }
+
+    #[test]
+    fn a_log_written_by_the_real_script_is_decided_by_its_verdict() {
+        let s = Scratch::new("settle-real");
+        let repo = repo(&s, "shop");
+        let root = s.join("w");
+        fs::create_dir_all(&root).unwrap();
+        let wt = crate::worktree::Worktree { name: "one".into(), repo: repo.clone(), root: root.clone(), ports: vec![("APP_PORT".into(), 30011)], port: Some(30000), ..Default::default() };
+        let log_of = |config: &Config, name: &str| {
+            let script = crate::worktree::setup_script(&wt, config, &[]);
+            let out = std::process::Command::new("sh").args(["-c", &script]).output().unwrap();
+            let log = s.join(name);
+            fs::write(&log, out.stdout).unwrap();
+            log
+        };
+        let ok = log_of(&Config::default(), "ok.log");
+        let bad = log_of(&Config { setup: "false".into(), ..Config::default() }, "bad.log");
+        let text = fs::read_to_string(&ok).unwrap();
+        assert!(text.contains("APP_PORT: localhost:30011") && text.ends_with("\u{1b}[?25l"), "{text:?}");
+        let (a, b) = (add_folder(&repo).unwrap().id, add_folder(&repo).unwrap().id);
+        set_phase(a, Phase::SettingUp { pid: 999_999, log: ok }).unwrap();
+        set_phase(b, Phase::SettingUp { pid: 999_999, log: bad.clone() }).unwrap();
+        settle(|_| false).unwrap();
+        assert_eq!(phase_of(a), Phase::Ready);
+        assert_eq!(phase_of(b), Phase::SetupFailed { log: bad });
+    }
+
+    #[test]
+    fn an_unreadable_registry_is_left_alone() {
+        let s = Scratch::new("garbage");
+        let repo = repo(&s, "shop");
+        let path = paths::state_dir().join("workspaces.json");
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(&path, "not json").unwrap();
+        assert!(add_folder(&repo).is_err());
+        assert!(add_isolated(&repo, "one", None, &Config::default()).is_err());
+        assert!(set_phase(1, Phase::Ready).is_err() && rename(1, "x").is_err() && forget(1).is_err());
+        assert!(forget_root(&repo).is_err() && settle(|_| false).is_err());
+        assert_eq!(fs::read_to_string(&path).unwrap(), "not json");
+        assert!(all().is_empty());
+        assert!(!paths::workspaces_dir().join("shop/one").exists());
     }
 }
