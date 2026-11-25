@@ -809,7 +809,7 @@ fn copy_db(wt: &Worktree, config: &Config) -> String {
     s += &format!("from=$(docker compose -p {main} ps -aq {db} 2>/dev/null)\n");
     s += "if [ -n \"$from\" ] && [ -n \"$(docker inspect -f \"$volumes\" \"$from\")\" ]; then\n";
     s += "step \"Copying main's database\"\n";
-    s += &format!("docker compose create {db}\ncopy_volumes \"$from\" \"$(docker compose ps -aq {db})\"\n");
+    s += &format!("docker compose create {db}\ncopy_volumes \"$from\" \"$(docker compose ps -aq {db})\" {}\n", quote(&wt.project));
     if let Some((dump, restore)) = copy {
         s += &format!("elif [ -n \"$(docker compose -p {main} ps -q --status running {db} 2>/dev/null)\" ]; then\n");
         s += &format!("step \"Copying main's database\"\ndocker compose up -d --wait {db}\n");
@@ -857,10 +857,19 @@ pub fn reset_db_script(wt: &Worktree, config: &Config) -> Option<String> {
 
 /// Copies container $1's volumes into $2's, with reflinks where the disk has them. A running $1
 /// is paused meanwhile: its files are then as after a crash, which a database recovers from.
+/// Only into volumes of project $3: one the compose file names or marks external is main's too.
 const COPY_VOLUMES: &str = r#"volumes='{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{.Destination}}{{"\n"}}{{end}}{{end}}'
 copy_volumes() (
 image=$(docker inspect -f '{{.Image}}' "$1")
+sources=$(docker inspect -f "$volumes" "$1" | awk '{ print $1 }')
 targets=$(docker inspect -f "$volumes" "$2")
+for target in $(printf '%s\n' "$targets" | awk '{ print $1 }'); do
+if printf '%s\n' "$sources" | grep -qxF "$target" || { ! printf '%s' "$target" | grep -Eq '^[0-9a-f]{64}$' \
+  && [ "$(docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}' "$target")" != "$3" ]; }; then
+echo "  ✗ the volume $target is shared with main: nothing was copied"
+exit 1
+fi
+done
 if [ "$(docker inspect -f '{{.State.Running}}' "$1")" = true ]; then
 trap 'docker unpause "$1" >/dev/null' EXIT
 trap 'exit 1' INT TERM HUP
@@ -1197,6 +1206,52 @@ pub(crate) mod tests {
             assert!(ok, "{out}");
         }
         sh(&repo, "docker compose down -v", vec![]);
+    }
+
+    #[test]
+    fn never_empties_a_volume_the_workspace_shares() {
+        let _t = Scratch::new("shared-guard");
+        let wt = Worktree { name: "a".into(), repo: "/code/shop".into(), project: "shop-a".into(), main_project: "shop".into(), ..Worktree::default() };
+        let config = Config { db: "postgres".into(), db_service: "db".into(), ..Config::default() };
+        assert!(copy_db(&wt, &config).contains("copy_volumes \"$from\" \"$(docker compose ps -aq 'db')\" 'shop-a'\n"));
+        let guard = COPY_VOLUMES.find(r#"{{index .Labels "com.docker.compose.project"}}"#).expect("the guard");
+        assert!(COPY_VOLUMES.contains("is shared with main: nothing was copied"));
+        assert!(guard < COPY_VOLUMES.find("docker pause").unwrap() && guard < COPY_VOLUMES.find("rm -rf /to/*").unwrap());
+    }
+
+    /// Needs Docker: `make docker`.
+    #[test]
+    #[ignore]
+    fn sets_up_any_compose_project_but_never_empties_a_shared_volume() {
+        let tag = format!("pa-shared-{}", std::process::id());
+        let sh = |script: &str| {
+            let out = Command::new("sh").args(["-c", script]).output().unwrap();
+            (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
+        };
+        let clean = format!("docker rm -f {tag}-from {tag}-to >/dev/null 2>&1; docker volume rm {tag} {tag}-main {tag}-mine >/dev/null 2>&1");
+        sh(&clean);
+        let made = sh(&format!(
+            "set -e\ndocker volume create {tag}\ndocker volume create --label com.docker.compose.project=shop {tag}-main\n\
+             docker volume create --label com.docker.compose.project=shop-a {tag}-mine\n\
+             docker run --rm -v {tag}:/data alpine:3.20 sh -c 'echo kept > /data/f; cp /data/f /data/g'\n\
+             docker run --rm -v {tag}-main:/data alpine:3.20 sh -c 'echo main > /data/f'\n\
+             docker create --name {tag}-from -v {tag}:/data alpine:3.20"
+        ));
+        assert!(made.0, "{}", made.1);
+        let copy_into = |volume: &str| {
+            sh(&format!("docker rm -f {tag}-to >/dev/null 2>&1; docker create --name {tag}-to -v {volume}:/data alpine:3.20 >/dev/null"));
+            sh(&format!("{COPY_VOLUMES}copy_volumes {tag}-from {tag}-to shop-a"))
+        };
+        let read = |volume: &str| sh(&format!("docker run --rm -v {volume}:/data alpine:3.20 cat /data/f")).1.trim().to_string();
+        for (volume, kept) in [(tag.clone(), "kept"), (format!("{tag}-main"), "main")] {
+            let (ok, out) = copy_into(&volume);
+            assert!(!ok && out.contains(&format!("✗ the volume {volume} is shared with main: nothing was copied")), "{out}");
+            assert_eq!(read(&volume), kept);
+        }
+        let (ok, out) = copy_into(&format!("{tag}-mine"));
+        assert!(ok && out.contains("/data"), "{out}");
+        assert_eq!(read(&format!("{tag}-mine")), "kept");
+        sh(&clean);
     }
 
     pub(crate) fn run_git(dir: &Path, args: &[&str]) -> String {
