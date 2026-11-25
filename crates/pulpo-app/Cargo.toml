@@ -8,9 +8,10 @@ license = "MIT"
 [dependencies]
 gpui-kit.workspace = true
 pulpo-server = { path = "../pulpo-server" }
+serde.workspace = true
+serde_json.workspace = true
 smol.workspace = true
 
 [dev-dependencies]
 gpui-kit = { workspace = true, features = ["test-support"] }
 pulpo-server = { path = "../pulpo-server", features = ["test-support"] }
-serde_json.workspace = true

@@ -89,6 +89,7 @@ mod tests {
     fn a_click_on_setup_failed_opens_the_log(cx: &mut TestAppContext) {
         let log = std::env::temp_dir().join(format!("pulpo-app-sidebar-{}.log", std::process::id()));
         std::fs::write(&log, "npm ERR! boom\n").unwrap();
+        pulpo_server::paths::use_test_root(&crate::layout::scratch("sidebar"));
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);

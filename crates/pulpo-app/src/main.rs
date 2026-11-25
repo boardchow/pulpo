@@ -1,4 +1,6 @@
 mod actions;
+mod keys;
+mod layout;
 mod model;
 mod new_workspace;
 mod shell;
@@ -10,7 +12,7 @@ use std::path::Path;
 use std::process::ExitCode;
 
 use gpui_kit::component::TitleBar;
-use gpui_kit::{AppContext as _, AssetSource, Bounds, SharedString, Size, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AppContext as _, AssetSource, Focusable as _, Bounds, SharedString, Size, WindowBounds, WindowOptions, px, size};
 use pulpo_server::{server, workspaces};
 
 use crate::model::Model;
@@ -53,6 +55,7 @@ fn gui() {
         gpui_kit::init(cx);
         cx.set_app_identity("sh.pulpo.app", "Pulpo");
         theme::apply(cx);
+        keys::bind(cx);
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(800.)), cx))),
             window_min_size: Some(Size { width: px(900.), height: px(560.) }),
@@ -60,11 +63,13 @@ fn gui() {
         };
         gpui_kit::open_window(options, cx, |window, cx| {
             let model = cx.new(|cx| {
-                let mut model = Model { workspaces: vec![], current: None, link: None, connected: false };
+                let mut model = Model { workspaces: vec![], current: layout::load().current, link: None, connected: false };
                 model.connect(window, cx);
                 model
             });
-            cx.new(|cx| Shell::new(model, cx))
+            let shell = cx.new(|cx| Shell::new(model, cx));
+            window.focus(&shell.focus_handle(cx), cx);
+            shell
         })
         .expect("the window opens");
     });

@@ -1,0 +1,52 @@
+use std::fs;
+
+use pulpo_server::paths::state_dir;
+use serde::{Deserialize, Serialize};
+
+#[derive(Debug, Default, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Layout {
+    pub current: Option<u64>,
+    pub divider: Vec<f32>,
+}
+
+pub fn load() -> Layout {
+    fs::read(state_dir().join("layout.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+}
+
+pub fn save(layout: &Layout) {
+    let dir = state_dir();
+    let tmp = dir.join("layout.json.tmp");
+    let _ = fs::create_dir_all(&dir).and_then(|()| fs::write(&tmp, serde_json::to_vec(layout).expect("a layout serializes"))).and_then(|()| fs::rename(&tmp, dir.join("layout.json")));
+}
+
+#[cfg(test)]
+pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    static NEXT: AtomicUsize = AtomicUsize::new(0);
+    let dir = std::env::temp_dir().join(format!("pulpo-app-{name}-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
+    let _ = fs::remove_dir_all(&dir);
+    fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layout_round_trips() {
+        pulpo_server::paths::use_test_root(&scratch("layout"));
+        save(&Layout { current: Some(4), divider: vec![220., 640., 420.] });
+        assert_eq!(load(), Layout { current: Some(4), divider: vec![220., 640., 420.] });
+    }
+
+    #[test]
+    fn a_missing_or_broken_file_gives_the_default() {
+        pulpo_server::paths::use_test_root(&scratch("layout-broken"));
+        assert_eq!(load(), Layout::default());
+        std::fs::create_dir_all(state_dir()).unwrap();
+        std::fs::write(state_dir().join("layout.json"), "{nope").unwrap();
+        assert_eq!(load(), Layout::default());
+    }
+}

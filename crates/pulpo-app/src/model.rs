@@ -84,7 +84,7 @@ impl Model {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use pulpo_server::workspaces::{Kind, Phase};

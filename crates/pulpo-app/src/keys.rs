@@ -1,0 +1,118 @@
+use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, actions};
+
+use crate::model::Model;
+
+actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit]);
+
+#[derive(Action, Clone, PartialEq)]
+#[action(namespace = pulpo, no_json)]
+pub struct SelectWorkspace(pub usize);
+
+const DIGITS: [&str; 9] = ["cmd-1", "cmd-2", "cmd-3", "cmd-4", "cmd-5", "cmd-6", "cmd-7", "cmd-8", "cmd-9"];
+
+pub fn bind(cx: &mut App) {
+    cx.bind_keys([
+        KeyBinding::new("cmd-n", NewWorkspace, None),
+        KeyBinding::new("cmd-shift-down", NextWorkspace, None),
+        KeyBinding::new("cmd-shift-up", PreviousWorkspace, None),
+        KeyBinding::new("cmd-q", Quit, None),
+    ]);
+    cx.bind_keys(DIGITS.iter().enumerate().map(|(n, key)| KeyBinding::new(key, SelectWorkspace(n), None)));
+    cx.on_action(|_: &Quit, cx| cx.quit());
+    cx.set_menus(vec![
+        Menu { name: "Pulpo".into(), items: vec![MenuItem::action("Quit", Quit)], disabled: false },
+        Menu { name: "Workspace".into(), items: vec![MenuItem::action("New workspace", NewWorkspace), MenuItem::action("Next workspace", NextWorkspace), MenuItem::action("Previous workspace", PreviousWorkspace)], disabled: false },
+    ]);
+}
+
+impl Model {
+    fn order(&self) -> Vec<u64> {
+        self.groups().into_iter().flat_map(|(_, list)| list.into_iter().map(|w| w.id)).collect()
+    }
+
+    pub fn select_nth(&mut self, n: usize) {
+        if let Some(id) = self.order().get(n) {
+            self.current = Some(*id);
+        }
+    }
+
+    pub fn step(&mut self, by: isize) {
+        let order = self.order();
+        if order.is_empty() {
+            return;
+        }
+        let at = order.iter().position(|id| Some(*id) == self.current).map_or(0, |i| i as isize + by);
+        self.current = Some(order[at.rem_euclid(order.len() as isize) as usize]);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::layout::{self, Layout};
+    use crate::shell::Shell;
+    use crate::model::tests::ws;
+    use gpui_kit::{AppContext as _, Bounds, Entity, Focusable as _, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+
+    fn open(cx: &mut TestAppContext, ids: &[(u64, &str)], current: Option<u64>) -> (gpui_kit::AnyWindowHandle, Entity<Model>) {
+        pulpo_server::paths::use_test_root(&layout::scratch("keys"));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let workspaces = ids.iter().map(|(id, repo)| ws(*id, repo)).collect();
+        let model = cx.update(|cx| cx.new(|_| Model { workspaces, current, link: None, connected: true }));
+        let bounds = Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) };
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
+        let (handle, shell) = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| Shell::new(model.clone(), cx))).unwrap());
+        cx.update_window(handle, |_, window, cx| window.focus(&shell.focus_handle(cx), cx)).unwrap();
+        (handle, model)
+    }
+
+    fn dispatch(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle, action: impl Action) {
+        cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(action), cx)).unwrap();
+    }
+
+    fn current(cx: &TestAppContext, model: &Entity<Model>) -> Option<u64> {
+        model.read_with(cx, |m, _| m.current)
+    }
+
+    #[gpui_kit::test]
+    fn command_digits_pick_workspaces_in_sidebar_order(cx: &mut TestAppContext) {
+        let (handle, model) = open(cx, &[(1, "/a"), (2, "/b"), (3, "/a")], Some(1));
+        dispatch(cx, handle, SelectWorkspace(2));
+        assert_eq!(current(cx, &model), Some(2));
+        dispatch(cx, handle, NextWorkspace);
+        assert_eq!(current(cx, &model), Some(3));
+        dispatch(cx, handle, SelectWorkspace(8));
+        assert_eq!(current(cx, &model), Some(3));
+    }
+
+    #[gpui_kit::test]
+    fn stepping_wraps_around_both_ways(cx: &mut TestAppContext) {
+        let (handle, model) = open(cx, &[(1, "/a"), (2, "/b"), (3, "/a")], Some(2));
+        dispatch(cx, handle, NextWorkspace);
+        assert_eq!(current(cx, &model), Some(3));
+        dispatch(cx, handle, PreviousWorkspace);
+        assert_eq!(current(cx, &model), Some(2));
+        dispatch(cx, handle, PreviousWorkspace);
+        assert_eq!(current(cx, &model), Some(1));
+    }
+
+    #[gpui_kit::test]
+    fn stepping_without_workspaces_does_nothing(cx: &mut TestAppContext) {
+        let (handle, model) = open(cx, &[], None);
+        dispatch(cx, handle, NextWorkspace);
+        dispatch(cx, handle, PreviousWorkspace);
+        dispatch(cx, handle, SelectWorkspace(0));
+        assert_eq!(current(cx, &model), None);
+    }
+
+    #[gpui_kit::test]
+    fn the_current_workspace_is_saved_when_it_changes(cx: &mut TestAppContext) {
+        let (handle, _) = open(cx, &[(1, "/a"), (2, "/a")], Some(1));
+        assert_eq!(layout::load(), Layout::default());
+        dispatch(cx, handle, SelectWorkspace(0));
+        assert_eq!(layout::load().current, Some(2));
+    }
+}

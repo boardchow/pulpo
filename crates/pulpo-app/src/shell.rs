@@ -2,8 +2,10 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{Context, Entity, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px, rgb, svg};
+use gpui_kit::{App, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px, rgb, svg};
 
+use crate::keys::{NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace};
+use crate::layout::{self, Layout};
 use crate::model::Model;
 use crate::new_workspace;
 use crate::sidebar::{self, repo_name};
@@ -13,12 +15,35 @@ const TABS: [(&str, &str); 3] = [("Changes", "Arrives in slice 4"), ("Files", "A
 pub struct Shell {
     model: Entity<Model>,
     tab: usize,
+    layout: Layout,
+    focus: FocusHandle,
 }
 
 impl Shell {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        cx.observe(&model, |_, _, cx| cx.notify()).detach();
-        Self { model, tab: 0 }
+        cx.observe(&model, |this, model, cx| {
+            let current = model.read(cx).current;
+            if current != this.layout.current {
+                this.layout.current = current;
+                layout::save(&this.layout);
+            }
+            cx.notify();
+        })
+        .detach();
+        Self { model, tab: 0, layout: layout::load(), focus: cx.focus_handle() }
+    }
+
+    fn change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Model)) {
+        self.model.update(cx, |m, cx| {
+            f(m);
+            cx.notify();
+        });
+    }
+}
+
+impl Focusable for Shell {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
@@ -70,13 +95,28 @@ impl Render for Shell {
                     ),
                 )
                 .child(div().flex_1().child(placeholder(TABS[self.tab].1, cx)));
+            let size = |ix: usize| self.layout.divider.get(ix).copied().filter(|_| self.layout.divider.len() == 3).map(px);
+            let shell = cx.entity();
             h_resizable("main")
-                .child(resizable_panel().size(px(220.)).fixed().child(sidebar::render(&self.model, cx)))
-                .child(resizable_panel().child(placeholder("Chat arrives in slice 3", cx)))
-                .child(resizable_panel().child(panel))
+                .on_resize(move |state, _, cx| {
+                    let divider = state.read(cx).sizes().iter().map(|size| size.as_f32()).collect();
+                    shell.update(cx, |this, _| {
+                        this.layout.divider = divider;
+                        layout::save(&this.layout);
+                    });
+                })
+                .child(resizable_panel().size(size(0).unwrap_or(px(220.))).fixed().child(sidebar::render(&self.model, cx)))
+                .child(resizable_panel().when_some(size(1), |panel, size| panel.size(size)).child(placeholder("Chat arrives in slice 3", cx)))
+                .child(resizable_panel().when_some(size(2), |panel, size| panel.size(size)).child(panel))
                 .into_any_element()
         };
         v_flex()
+            .key_context("Shell")
+            .track_focus(&self.focus)
+            .on_action(cx.listener(|this, _: &NewWorkspace, window, cx| new_workspace::open(this.model.clone(), window, cx)))
+            .on_action(cx.listener(|this, _: &NextWorkspace, _, cx| this.change(cx, |m| m.step(1))))
+            .on_action(cx.listener(|this, _: &PreviousWorkspace, _, cx| this.change(cx, |m| m.step(-1))))
+            .on_action(cx.listener(|this, action: &SelectWorkspace, _, cx| this.change(cx, |m| m.select_nth(action.0))))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -93,6 +133,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn shows_the_empty_state_without_workspaces(cx: &mut TestAppContext) {
+        pulpo_server::paths::use_test_root(&layout::scratch("shell"));
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
