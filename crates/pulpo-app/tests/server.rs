@@ -190,7 +190,7 @@ fn every_app_sees_a_change_made_from_another() {
 fn resets_the_database_of_a_workspace_that_has_one() {
     let state = common::state();
     let repo = common::repo_with_origin(&state.join("code"));
-    settings(&state, "setup = \"echo seeded\"\ndb = \"postgres\"\ndb_service = \"db\"\n");
+    settings(&state, "setup = \"echo seeded\"\ndb = \"postgres\"\ndb_service = \"db\"\nfresh = \"echo fresh database made\"\n");
     common::tool(&state.join("bin"), "docker", "exit 0");
     let server = common::serve(&state);
     let mut conn = common::Conn::open(&common::sock(&state));
@@ -200,7 +200,8 @@ fn resets_the_database_of_a_workspace_that_has_one() {
     let resetting = wait_for(&mut conn, |w| matches!(&w.phase, Phase::SettingUp { log, .. } if log.file_name().unwrap().to_string_lossy().starts_with("reset-")));
     let Phase::SettingUp { log, .. } = resetting.phase else { unreachable!() };
     wait_for(&mut conn, |w| w.phase == Phase::Ready);
-    assert!(std::fs::read_to_string(log).unwrap().contains("database reset"));
+    let text = std::fs::read_to_string(log).unwrap();
+    assert!(text.contains("fresh database made") && text.contains("✓ database reset"), "{text}");
     stop(server, conn, &state);
 }
 

@@ -847,6 +847,9 @@ pub fn reset_db_script(wt: &Worktree, config: &Config) -> Option<String> {
     s += "docker run --rm --user 0 --entrypoint sh -v \"$v:/v\" \"$image\" -c 'rm -rf /v/* /v/.[!.]*'\ndone\n";
     s += &copy_db(wt, config);
     s += &format!("docker compose -p {project} up -d {db}\n");
+    if !config.fresh.is_empty() {
+        s += &format!("if [ -n \"$fresh\" ]; then step 'Preparing the fresh database'; {}; fi\n", config.fresh);
+    }
     s += ")\nreset\nstatus=$?\nif [ $status = 0 ]; then\n";
     s += &format!("printf '\\n\\033[1;32m%s\\033[0m\\n' {}\n", quote("✓ database reset"));
     s += "else\n";
@@ -1082,6 +1085,10 @@ pub(crate) mod tests {
         assert!(script.contains(r#"docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}'"#));
         assert!(script.find("com.docker.compose.project").unwrap() < script.find("rm -s -f -v db").unwrap());
         assert!(script.contains("✓ database reset") && script.contains("✗ database reset failed"));
+        assert!(!script.contains("fresh database"));
+        let fresh = reset_db_script(&wt, &Config { fresh: "make seed".into(), ..config.clone() }).unwrap();
+        let step = fresh.find("if [ -n \"$fresh\" ]; then step 'Preparing the fresh database'; make seed; fi\n").expect("the fresh step");
+        assert!(fresh.find("up -d db").unwrap() < step && step < fresh.find("✓ database reset").unwrap());
         assert!(reset_db_script(&wt, &Config { db: String::new(), ..config }).is_none());
     }
 
