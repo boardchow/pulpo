@@ -1,18 +1,69 @@
+mod model;
+mod shell;
+mod sidebar;
+mod theme;
+
+use std::borrow::Cow;
 use std::path::Path;
 use std::process::ExitCode;
 
+use gpui_kit::component::TitleBar;
+use gpui_kit::{AppContext as _, AssetSource, Bounds, SharedString, Size, WindowBounds, WindowOptions, px, size};
 use pulpo_server::{server, workspaces};
+
+use crate::model::Model;
+use crate::shell::Shell;
 
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let result = match args.as_slice() {
         [command, rest @ ..] if command == "serve" => server::serve(rest),
         [command, root] if command == "forget-workspace" => workspaces::forget_root(Path::new(root)),
-        _ => Ok(()),
+        _ => {
+            gui();
+            Ok(())
+        }
     };
     if let Err(e) = result {
         eprintln!("{e:#}");
         return ExitCode::FAILURE;
     }
     ExitCode::SUCCESS
+}
+
+struct Assets;
+
+impl AssetSource for Assets {
+    fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
+        match path {
+            "pulpo.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/pulpo.svg")))),
+            _ => gpui_kit::assets::Assets.load(path),
+        }
+    }
+
+    fn list(&self, path: &str) -> gpui_kit::Result<Vec<SharedString>> {
+        gpui_kit::assets::Assets.list(path)
+    }
+}
+
+fn gui() {
+    gpui_kit::application().with_assets(Assets).run(|cx| {
+        gpui_kit::init(cx);
+        cx.set_app_identity("sh.pulpo.app", "Pulpo");
+        theme::apply(cx);
+        let options = WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(800.)), cx))),
+            window_min_size: Some(Size { width: px(900.), height: px(560.) }),
+            ..TitleBar::window_options()
+        };
+        gpui_kit::open_window(options, cx, |window, cx| {
+            let model = cx.new(|cx| {
+                let mut model = Model { workspaces: vec![], current: None, link: None, connected: false };
+                model.connect(window, cx);
+                model
+            });
+            cx.new(|cx| Shell::new(model, cx))
+        })
+        .expect("the window opens");
+    });
 }

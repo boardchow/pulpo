@@ -1,0 +1,113 @@
+use std::path::PathBuf;
+use std::time::Duration;
+
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::notification::Notification;
+use gpui_kit::{AppContext as _, Context, Window};
+use pulpo_server::client::{self, Event, Link};
+use pulpo_server::proto::ToClient;
+use pulpo_server::workspaces::Workspace;
+
+pub struct Model {
+    pub workspaces: Vec<Workspace>,
+    pub current: Option<u64>,
+    pub link: Option<Link>,
+    pub connected: bool,
+}
+
+impl Model {
+    pub fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let (tx, rx) = smol::channel::unbounded();
+            let link = cx
+                .background_spawn(async move {
+                    client::connect(move |event| {
+                        let _ = tx.send_blocking(event);
+                    })
+                })
+                .await;
+            match link {
+                Ok(link) => this.update(cx, |m, _| m.link = Some(link)).ok()?,
+                Err(e) => {
+                    eprintln!("{e:#}");
+                    cx.update(|window, cx| this.update(cx, |m, cx| m.apply(Event::Gone, window, cx))).ok()?.ok()?;
+                }
+            }
+            while let Ok(event) = rx.recv().await {
+                cx.update(|window, cx| this.update(cx, |m, cx| m.apply(event, window, cx))).ok()?.ok()?;
+            }
+            Some(())
+        })
+        .detach();
+    }
+
+    pub fn apply(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
+        match event {
+            Event::Message(ToClient::Hello { .. }) => self.connected = true,
+            Event::Message(ToClient::Workspaces { list }) => {
+                self.workspaces = list;
+                if self.current().is_none() {
+                    self.current = self.workspaces.first().map(|w| w.id);
+                }
+            }
+            Event::Message(ToClient::Error { message }) => window.push_notification(Notification::error(message), cx),
+            Event::Gone => {
+                self.connected = false;
+                self.link = None;
+                cx.spawn_in(window, async move |this, cx| {
+                    cx.background_executor().timer(Duration::from_secs(1)).await;
+                    cx.update(|window, cx| this.update(cx, |m, cx| m.connect(window, cx)))
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    pub fn groups(&self) -> Vec<(PathBuf, Vec<&Workspace>)> {
+        let mut groups: Vec<(PathBuf, Vec<&Workspace>)> = Vec::new();
+        for ws in &self.workspaces {
+            match groups.iter_mut().find(|(repo, _)| *repo == ws.repo) {
+                Some((_, list)) => list.push(ws),
+                None => groups.push((ws.repo.clone(), vec![ws])),
+            }
+        }
+        for (_, list) in &mut groups {
+            list.sort_by_key(|w| std::cmp::Reverse(w.id));
+        }
+        groups
+    }
+
+    pub fn current(&self) -> Option<&Workspace> {
+        self.workspaces.iter().find(|w| Some(w.id) == self.current)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::{TestAppContext, VisualTestContext};
+    use pulpo_server::workspaces::{Kind, Phase};
+
+    pub(crate) fn ws(id: u64, repo: &str) -> Workspace {
+        Workspace { id, label: format!("ws-{id}"), repo: repo.into(), root: repo.into(), kind: Kind::Isolated, phase: Phase::Ready, worktree: None }
+    }
+
+    #[test]
+    fn groups_by_repo_newest_first() {
+        let m = Model { workspaces: vec![ws(1, "/a"), ws(2, "/b"), ws(3, "/a")], current: None, link: None, connected: true };
+        let g: Vec<(PathBuf, Vec<u64>)> = m.groups().into_iter().map(|(r, l)| (r, l.iter().map(|w| w.id).collect())).collect();
+        assert_eq!(g, vec![("/a".into(), vec![3, 1]), ("/b".into(), vec![2])]);
+    }
+
+    #[gpui_kit::test]
+    fn keeps_the_current_workspace_across_updates_and_falls_back(cx: &mut TestAppContext) {
+        let model = cx.new(|_| Model { workspaces: vec![ws(1, "/a"), ws(2, "/a")], current: Some(2), link: None, connected: true });
+        let cx = cx.add_empty_window();
+        let apply = |cx: &mut VisualTestContext, list| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(ToClient::Workspaces { list }), window, cx)));
+        apply(cx, vec![ws(1, "/a"), ws(2, "/a"), ws(3, "/a")]);
+        assert_eq!(model.read_with(cx, |m, _| m.current), Some(2));
+        apply(cx, vec![ws(1, "/a")]);
+        assert_eq!(model.read_with(cx, |m, _| m.current), Some(1));
+    }
+}

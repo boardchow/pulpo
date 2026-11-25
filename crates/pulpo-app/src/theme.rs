@@ -1,0 +1,50 @@
+use gpui_kit::component::{Theme, ThemeMode};
+use gpui_kit::{App, px, rgb};
+
+pub fn apply(cx: &mut App) {
+    Theme::change(ThemeMode::Dark, None, cx);
+    Theme::update(cx, |theme| {
+        theme.radius = px(8.);
+        let t = &mut theme.colors;
+        t.background = rgb(0x090909).into();
+        for c in [&mut t.sidebar, &mut t.popover, &mut t.title_bar, &mut t.tab_bar] {
+            *c = rgb(0x101012).into();
+        }
+        for c in [&mut t.border, &mut t.sidebar_border, &mut t.title_bar_border, &mut t.input] {
+            *c = rgb(0x232429).into();
+        }
+        for c in [&mut t.primary, &mut t.ring, &mut t.sidebar_primary, &mut t.button_primary] {
+            *c = rgb(0x5E6AD2).into();
+        }
+        t.button_primary_hover = rgb(0x6E79DA).into();
+        t.button_primary_active = rgb(0x5560C2).into();
+        t.button_primary_foreground = rgb(0xFFFFFF).into();
+        for c in [&mut t.foreground, &mut t.sidebar_foreground] {
+            *c = rgb(0xE3E4E7).into();
+        }
+        t.muted_foreground = rgb(0x97979A).into();
+        for c in [&mut t.accent, &mut t.sidebar_accent, &mut t.list_hover] {
+            *c = rgb(0x1E2025).into();
+        }
+        t.danger = rgb(0xEB5757).into();
+        t.success = rgb(0x4CB782).into();
+        t.warning = rgb(0xFCC581).into();
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gpui_kit::TestAppContext;
+    use gpui_kit::component::ActiveTheme as _;
+
+    #[gpui_kit::test]
+    fn applies_pulpo_dark(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            apply(cx);
+            assert_eq!(cx.theme().background, gpui_kit::rgb(0x090909).into());
+            assert_eq!(cx.theme().primary, gpui_kit::rgb(0x5E6AD2).into());
+        });
+    }
+}

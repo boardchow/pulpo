@@ -11,4 +11,6 @@ pulpo-server = { path = "../pulpo-server" }
 smol.workspace = true
 
 [dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+pulpo-server = { path = "../pulpo-server", features = ["test-support"] }
 serde_json.workspace = true
