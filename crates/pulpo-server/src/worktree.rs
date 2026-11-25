@@ -16,7 +16,7 @@ use serde::{Deserialize, Serialize};
 use crate::paths;
 
 const FIRST_PORT: u16 = 30000;
-const BLOCK: u16 = 10;
+pub(crate) const BLOCK: u16 = 10;
 const COMPOSE_FILES: [&str; 4] = ["compose.yaml", "compose.yml", "docker-compose.yaml", "docker-compose.yml"];
 const COMPOSE_OVERRIDES: [&str; 4] = ["compose.override.yaml", "compose.override.yml", "docker-compose.override.yaml", "docker-compose.override.yml"];
 const CLONE_NOFOLLOW: u32 = 1;
@@ -436,6 +436,19 @@ pub fn create(repo: &Path, name: &str, branch: Option<&str>, config: &Config, ta
     Ok((wt, notes))
 }
 
+pub(crate) fn undo(wt: &Worktree) {
+    let _ = git(&wt.repo, &["worktree", "remove", "--force", "--force", &wt.root.to_string_lossy()], None);
+    if let (true, Some(branch), Some(start)) = (wt.made_branch, &wt.branch, &wt.start) {
+        let tip = git(&wt.repo, &["rev-parse", "-q", "--verify", &format!("refs/heads/{branch}")], None).ok();
+        if tip.as_ref() == Some(start) {
+            let _ = git(&wt.repo, &["branch", "-q", "-D", branch], None);
+        }
+    }
+    if wt.compose_file.is_some() {
+        let _ = fs::remove_file(override_path(&wt.repo, &wt.project));
+    }
+}
+
 pub fn root_of(repo: &Path, name: &str) -> PathBuf {
     paths::workspaces_dir().join(repo.file_name().unwrap_or_default()).join(name)
 }
@@ -746,31 +759,8 @@ pub fn setup_script(wt: &Worktree, config: &Config, notes: &[String]) -> String 
                 s += &format!("if docker image inspect {from} >/dev/null 2>&1; then docker tag {from} {to}; echo \"  {image}\"; fi\n");
             }
         }
-        let db = quote(&config.db_service);
-        let copy = match config.db.as_str() {
-            "mysql" => Some((
-                "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysqldump -uroot --all-databases --single-transaction --routines --events --triggers --quick",
-                "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysql -uroot",
-            )),
-            "postgres" => Some(("exec pg_dumpall -U \"${POSTGRES_USER:-postgres}\"", "exec psql -q -U \"${POSTGRES_USER:-postgres}\" -d postgres")),
-            _ => None,
-        };
-        let mut fresh = false;
-        if !config.db.is_empty() && !config.db_service.is_empty() {
-            let main = quote(main);
-            s += COPY_VOLUMES;
-            s += &format!("from=$(docker compose -p {main} ps -aq {db} 2>/dev/null)\n");
-            s += "if [ -n \"$from\" ] && [ -n \"$(docker inspect -f \"$volumes\" \"$from\")\" ]; then\n";
-            s += "step \"Copying main's database\"\n";
-            s += &format!("docker compose create {db}\ncopy_volumes \"$from\" \"$(docker compose ps -aq {db})\"\n");
-            if let Some((dump, restore)) = copy {
-                s += &format!("elif [ -n \"$(docker compose -p {main} ps -q --status running {db} 2>/dev/null)\" ]; then\n");
-                s += &format!("step \"Copying main's database\"\ndocker compose up -d --wait {db}\n");
-                s += &format!("docker compose -p {main} exec -T {db} sh -c {} | docker compose exec -T {db} sh -c {}\n", quote(dump), quote(restore));
-            }
-            s += "else\nstep \"main has no database to copy: starting from a fresh one\"\nfresh=1\nfi\n";
-            fresh = !config.fresh.is_empty();
-        }
+        s += &copy_db(wt, config);
+        let fresh = !config.db.is_empty() && !config.db_service.is_empty() && !config.fresh.is_empty();
         // Built still: main's images can be older than the workspace's code.
         s += "step 'Starting its containers'\ndocker compose up -d --build\n";
         if fresh {
@@ -798,6 +788,65 @@ pub fn setup_script(wt: &Worktree, config: &Config, notes: &[String]) -> String 
     // Hides the cursor: the tab is done.
     s += "fi\nprintf '\\033[?25l'\nexit $status\n";
     s
+}
+
+fn copy_db(wt: &Worktree, config: &Config) -> String {
+    let mut s = String::new();
+    if config.db.is_empty() || config.db_service.is_empty() {
+        return s;
+    }
+    let db = quote(&config.db_service);
+    let copy = match config.db.as_str() {
+        "mysql" => Some((
+            "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysqldump -uroot --all-databases --single-transaction --routines --events --triggers --quick",
+            "MYSQL_PWD=\"$MYSQL_ROOT_PASSWORD\" exec mysql -uroot",
+        )),
+        "postgres" => Some(("exec pg_dumpall -U \"${POSTGRES_USER:-postgres}\"", "exec psql -q -U \"${POSTGRES_USER:-postgres}\" -d postgres")),
+        _ => None,
+    };
+    let main = quote(&wt.main_project);
+    s += COPY_VOLUMES;
+    s += &format!("from=$(docker compose -p {main} ps -aq {db} 2>/dev/null)\n");
+    s += "if [ -n \"$from\" ] && [ -n \"$(docker inspect -f \"$volumes\" \"$from\")\" ]; then\n";
+    s += "step \"Copying main's database\"\n";
+    s += &format!("docker compose create {db}\ncopy_volumes \"$from\" \"$(docker compose ps -aq {db})\"\n");
+    if let Some((dump, restore)) = copy {
+        s += &format!("elif [ -n \"$(docker compose -p {main} ps -q --status running {db} 2>/dev/null)\" ]; then\n");
+        s += &format!("step \"Copying main's database\"\ndocker compose up -d --wait {db}\n");
+        s += &format!("docker compose -p {main} exec -T {db} sh -c {} | docker compose exec -T {db} sh -c {}\n", quote(dump), quote(restore));
+    }
+    s += "else\nstep \"main has no database to copy: starting from a fresh one\"\nfresh=1\nfi\n";
+    s
+}
+
+fn word(text: &str) -> String {
+    if !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) { text.to_string() } else { quote(text) }
+}
+
+/// Run in the workspace's folder with its environment, like the setup.
+pub fn reset_db_script(wt: &Worktree, config: &Config) -> Option<String> {
+    if config.db.is_empty() || config.db_service.is_empty() {
+        return None;
+    }
+    let (project, db) = (word(&wt.project), word(&config.db_service));
+    let mut s = String::from("step() { printf '\\n\\033[1m%s\\033[0m\\n' \"$1\"; }\nreset() (\nset -e\nset -o pipefail\n");
+    s += &format!("cd {}\n", quote(&wt.root.to_string_lossy()));
+    s += "step 'Resetting the database'\n";
+    s += &format!("cid=$(docker compose -p {project} ps -aq {db} 2>/dev/null)\n");
+    s += "if [ -n \"$cid\" ]; then\nimage=$(docker inspect -f '{{.Image}}' \"$cid\")\n";
+    s += "named=$(docker inspect -f '{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}}{{\"\\n\"}}{{end}}{{end}}' \"$cid\")\nfi\n";
+    s += &format!("docker compose -p {project} rm -s -f -v {db}\n");
+    // Anonymous volumes went with the container: only the named ones are left.
+    s += "for v in $named; do\ndocker volume inspect \"$v\" >/dev/null 2>&1 || continue\n";
+    s += "docker run --rm --user 0 --entrypoint sh -v \"$v:/v\" \"$image\" -c 'rm -rf /v/* /v/.[!.]*'\ndone\n";
+    s += &copy_db(wt, config);
+    s += &format!("docker compose -p {project} up -d {db}\n");
+    s += ")\nreset\nstatus=$?\nif [ $status = 0 ]; then\n";
+    s += &format!("printf '\\n\\033[1;32m%s\\033[0m\\n' {}\n", quote("✓ database reset"));
+    s += "else\n";
+    s += &format!("printf '\\n\\033[1;31m%s\\033[0m\\n' {}\n", quote("✗ database reset failed"));
+    s += "fi\nexit $status\n";
+    Some(s)
 }
 
 /// Copies container $1's volumes into $2's, with reflinks where the disk has them. A running $1
@@ -869,7 +918,7 @@ pub fn teardown_script(wt: &Worktree, config: &Config, exe: &Path) -> String {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
     const RAILS_APP: &str = r#"services:
@@ -972,6 +1021,26 @@ mod tests {
     }
 
     #[test]
+    fn reset_script_copies_the_database_like_setup() {
+        let _t = Scratch::new("reset");
+        let wt = Worktree {
+            name: "a".into(),
+            repo: "/code/shop".into(),
+            root: paths::workspaces_dir().join("shop/a"),
+            project: "shop-a".into(),
+            main_project: "shop".into(),
+            ..Worktree::default()
+        };
+        let config = Config { db: "postgres".into(), db_service: "db".into(), ..Config::default() };
+        let script = reset_db_script(&wt, &config).unwrap();
+        assert!(script.contains("rm -s -f -v db"));
+        assert!(script.contains(&copy_db(&wt, &config)));
+        assert!(script.contains("up -d db"));
+        assert!(script.contains("✓ database reset") && script.contains("✗ database reset failed"));
+        assert!(reset_db_script(&wt, &Config { db: String::new(), ..config }).is_none());
+    }
+
+    #[test]
     fn removal_stops_when_a_step_fails() {
         let t = Scratch::new("teardown");
         let repo = t.join("r");
@@ -1039,7 +1108,7 @@ mod tests {
         for project in ["shop", "shop-a", "shop-b"] {
             sh(&repo, &format!("docker compose -p {project} down -v --remove-orphans"), vec![]);
         }
-        let (ok, out) = sh(&repo, "docker compose up -d --build --wait db web && docker compose exec -T db psql -U postgres -c 'create table kept (x int)'", vec![]);
+        let (ok, out) = sh(&repo, "docker compose up -d --build --wait db web && docker compose exec -T db psql -U postgres -c 'create table kept (x int)' -c 'insert into kept values (7)'", vec![]);
         assert!(ok, "{out}");
         fs::write(repo.join("version"), "new").unwrap();
         run_git(&repo, &["commit", "-qam", "2"]);
@@ -1062,6 +1131,21 @@ mod tests {
         let (_, tables) = sh(&a.root, "docker compose exec -T db psql -U postgres -tc '\\dt'", env(&a));
         assert!(tables.contains("kept"), "{tables}");
 
+        let (ok, out) = sh(&a.root, "docker compose exec -T db psql -U postgres -c 'insert into kept values (99)'", env(&a));
+        assert!(ok, "{out}");
+        let (ok, out) = sh(&a.root, &reset_db_script(&a, &ca).unwrap(), env(&a));
+        assert!(ok && out.contains("✓ database reset"), "{out}");
+        let mut rows = String::new();
+        for _ in 0..30 {
+            let (ok, out) = sh(&a.root, "docker compose exec -T db psql -U postgres -tc 'select x from kept'", env(&a));
+            rows = out;
+            if ok {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(1));
+        }
+        assert!(rows.contains('7') && !rows.contains("99"), "{rows}");
+
         fs::write(repo.join("compose.yaml"), compose("  worker:\n    image: alpine:3.20\n    command: sh -c 'echo boom; exit 3'\n    restart: on-failure\n")).unwrap();
         run_git(&repo, &["commit", "-qam", "3"]);
         // Main's database stopped: copied all the same.
@@ -1079,7 +1163,7 @@ mod tests {
         sh(&repo, "docker compose down -v", vec![]);
     }
 
-    fn run_git(dir: &Path, args: &[&str]) -> String {
+    pub(crate) fn run_git(dir: &Path, args: &[&str]) -> String {
         let out = Command::new("git")
             .current_dir(dir)
             .args(["-c", "user.email=t@t", "-c", "user.name=Test User", "-c", "init.defaultBranch=main"])
@@ -1090,10 +1174,10 @@ mod tests {
         String::from_utf8_lossy(&out.stdout).trim().to_string()
     }
 
-    struct Scratch(PathBuf);
+    pub(crate) struct Scratch(PathBuf);
 
     impl Scratch {
-        fn new(name: &str) -> Scratch {
+        pub(crate) fn new(name: &str) -> Scratch {
             let t = crate::scratch(name);
             paths::use_test_root(&t);
             Scratch(t)

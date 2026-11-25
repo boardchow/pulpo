@@ -3,6 +3,7 @@ pub mod paths;
 pub mod procs;
 pub mod projects;
 pub mod repos;
+pub mod workspaces;
 pub mod worktree;
 
 #[cfg(test)]
