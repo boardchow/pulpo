@@ -213,10 +213,6 @@ did, with the log one click away. The chat can be used while setup runs.
   `compose down -v`, untagging, worktree removal, deleting the branch only if it's still at its start, the
   override, the registry entry. If Docker fails, nothing more is deleted and the log is shown.
 
-**New: Reset database.** A workspace action that drops its database and copies main's again (the same
-streaming
-copy as setup), after a confirmation. For getting back to a clean state after an agent's migration.
-
 **Deleting** a workspace ends its chat and terminals, then runs removal as above. Deleting an "In the repo
 folder" workspace only ends its chat and terminals.
 
@@ -313,7 +309,7 @@ The mockup the owner approved is `docs/superpowers/mockups/layout.html`.
 - **Sidebar** (left): "+ New workspace" on top, then the workspaces grouped by repository.
   - Each row: a state dot (working: blue, glowing; waiting or to read: magenta; quiet: grey), the name, a PR
     badge (`#88`, approved, changes requested, merged, closed, CI failing).
-  - Right-click: rename, reset database, open in Finder, delete.
+  - Right-click: rename, open in Finder, delete.
   - Rename changes only the name shown *(my call)*. The branch, folder, Compose project and environment keep the
     name the workspace was created with. Renaming those is risky (open PR, volumes, running processes) and
     isn't worth it.

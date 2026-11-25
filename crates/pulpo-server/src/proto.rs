@@ -22,7 +22,6 @@ pub enum ToServer {
     Create { repo: PathBuf, name: String, branch: Option<String>, isolated: bool },
     Delete { id: u64 },
     Rename { id: u64, label: String },
-    ResetDatabase { id: u64 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

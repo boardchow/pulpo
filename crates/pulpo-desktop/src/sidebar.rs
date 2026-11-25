@@ -52,7 +52,6 @@ pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<SidebarGroup<SidebarMe
                             PopupMenuItem::new(label).on_click(move |_, window, cx| run(&ws, model.clone(), window, cx))
                         };
                         menu.item(item("Rename", actions::rename))
-                            .when(menu_ws.kind == Kind::Isolated, |menu| menu.item(item("Reset database", actions::reset_database)))
                             .item(item("Open in Finder", |ws, _, _, _| actions::open_in_finder(ws)))
                             .separator()
                             .item(item("Delete", actions::delete))

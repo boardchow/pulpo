@@ -83,21 +83,6 @@ pub fn rename(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mu
     window.defer(cx, move |window, cx| window.focus(&focus.focus_handle(cx), cx));
 }
 
-pub fn reset_database(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mut App) {
-    let (id, label) = (ws.id, ws.label.clone());
-    let offline = Rc::new(Cell::new(false));
-    window.open_alert_dialog(cx, move |alert, _, cx| {
-        let (model, sent) = (model.clone(), offline.clone());
-        alert
-            .title(format!("Reset the database of {label}?"))
-            .description("Its data is replaced by a fresh copy of main's.")
-            .children(not_connected(&offline, cx))
-            .confirm()
-            .ok_text("Reset")
-            .on_ok(move |_, window, cx| send(&model, ToServer::ResetDatabase { id }, &sent, window, cx))
-    });
-}
-
 pub fn open_in_finder(ws: &Workspace) {
     run(finder_command(&ws.root));
 }
@@ -140,8 +125,6 @@ fn log_title(log: &Path) -> &'static str {
     let name = log.file_name().unwrap_or_default().to_string_lossy();
     if name.starts_with("remove-") {
         "Removal log"
-    } else if name.starts_with("reset-") {
-        "Reset log"
     } else {
         "Setup log"
     }
@@ -288,20 +271,6 @@ mod tests {
         assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Rename { id: 3, label: "Login bug".into() }));
     }
 
-    #[gpui_kit::test]
-    fn resetting_the_database_asks_first(cx: &mut TestAppContext) {
-        let (handle, model, sent) = open(cx);
-        let ws = isolated(4, Path::new("/code/shop"));
-        cx.update_window(handle, |_, window, cx| {
-            reset_database(&ws, model, window, cx);
-            window.render_frame(cx);
-            assert!(sent.lock().unwrap().is_empty());
-            window.click("ok", cx);
-        })
-        .unwrap();
-        assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::ResetDatabase { id: 4 }));
-    }
-
     fn disconnected(cx: &mut TestAppContext, open_dialog: impl FnOnce(Entity<Model>, &mut Window, &mut App), ok: &'static str) {
         let (handle, model, sent) = open(cx);
         cx.update(|cx| model.update(cx, |m, _| m.link = None));
@@ -324,11 +293,6 @@ mod tests {
     #[gpui_kit::test]
     fn renaming_while_disconnected_says_so_and_stays_open(cx: &mut TestAppContext) {
         disconnected(cx, |model, window, cx| rename(&isolated(3, Path::new("/code/shop")), model, window, cx), "rename-ok");
-    }
-
-    #[gpui_kit::test]
-    fn resetting_while_disconnected_says_so_and_stays_open(cx: &mut TestAppContext) {
-        disconnected(cx, |model, window, cx| reset_database(&isolated(4, Path::new("/code/shop")), model, window, cx), "ok");
     }
 
     #[gpui_kit::test]
@@ -363,7 +327,6 @@ mod tests {
             assert_eq!(window.find("log").label(), Some("Removing\n\u{fffd}\u{fffd}"));
         })
         .unwrap();
-        assert_eq!(log_title(Path::new("/l/reset-shop-a.log")), "Reset log");
     }
 
     #[test]

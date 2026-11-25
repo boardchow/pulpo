@@ -819,45 +819,6 @@ fn copy_db(wt: &Worktree, config: &Config) -> String {
     s
 }
 
-fn word(text: &str) -> String {
-    if !text.is_empty() && text.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '-' | '_' | '.')) { text.to_string() } else { quote(text) }
-}
-
-/// Run in the workspace's folder with its environment, like the setup.
-pub fn reset_db_script(wt: &Worktree, config: &Config) -> Option<String> {
-    if config.db.is_empty() || config.db_service.is_empty() {
-        return None;
-    }
-    let (project, db) = (word(&wt.project), word(&config.db_service));
-    let mut s = String::from("step() { printf '\\n\\033[1m%s\\033[0m\\n' \"$1\"; }\nreset() (\nset -e\nset -o pipefail\n");
-    s += &format!("cd {}\n", quote(&wt.root.to_string_lossy()));
-    s += "step 'Resetting the database'\n";
-    s += &format!("cid=$(docker compose -p {project} ps -aq {db} 2>/dev/null)\n");
-    s += "if [ -n \"$cid\" ]; then\nimage=$(docker inspect -f '{{.Image}}' \"$cid\")\n";
-    s += "named=$(docker inspect -f '{{range .Mounts}}{{if eq .Type \"volume\"}}{{.Name}}{{\"\\n\"}}{{end}}{{end}}' \"$cid\")\nfi\n";
-    // A volume the compose file names or marks external is main's too: not ours to empty.
-    s += "for v in $named; do\nprintf '%s' \"$v\" | grep -Eq '^[0-9a-f]{64}$' && continue\n";
-    s += &format!(
-        "[ \"$(docker volume inspect -f '{{{{index .Labels \"com.docker.compose.project\"}}}}' \"$v\")\" = {} ] || {{ echo \"  ✗ the volume $v is shared with another project: nothing was reset\"; exit 1; }}\ndone\n",
-        quote(&wt.project)
-    );
-    s += &format!("docker compose -p {project} rm -s -f -v {db}\n");
-    // Anonymous volumes went with the container: only the named ones are left.
-    s += "for v in $named; do\ndocker volume inspect \"$v\" >/dev/null 2>&1 || continue\n";
-    s += "docker run --rm --user 0 --entrypoint sh -v \"$v:/v\" \"$image\" -c 'rm -rf /v/* /v/.[!.]*'\ndone\n";
-    s += &copy_db(wt, config);
-    s += &format!("docker compose -p {project} up -d {db}\n");
-    if !config.fresh.is_empty() {
-        s += &format!("if [ -n \"$fresh\" ]; then step 'Preparing the fresh database'; {}; fi\n", config.fresh);
-    }
-    s += ")\nreset\nstatus=$?\nif [ $status = 0 ]; then\n";
-    s += &format!("printf '\\n\\033[1;32m%s\\033[0m\\n' {}\n", quote("✓ database reset"));
-    s += "else\n";
-    s += &format!("printf '\\n\\033[1;31m%s\\033[0m\\n' {}\n", quote("✗ database reset failed"));
-    s += "fi\nexit $status\n";
-    Some(s)
-}
-
 /// Copies container $1's volumes into $2's, with reflinks where the disk has them. A running $1
 /// is paused meanwhile: its files are then as after a crash, which a database recovers from.
 /// Only into volumes of project $3: one the compose file names or marks external is main's too.
@@ -1067,32 +1028,6 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn reset_script_copies_the_database_like_setup() {
-        let _t = Scratch::new("reset");
-        let wt = Worktree {
-            name: "a".into(),
-            repo: "/code/shop".into(),
-            root: paths::workspaces_dir().join("shop/a"),
-            project: "shop-a".into(),
-            main_project: "shop".into(),
-            ..Worktree::default()
-        };
-        let config = Config { db: "postgres".into(), db_service: "db".into(), ..Config::default() };
-        let script = reset_db_script(&wt, &config).unwrap();
-        assert!(script.contains("rm -s -f -v db"));
-        assert!(script.contains(&copy_db(&wt, &config)));
-        assert!(script.contains("up -d db"));
-        assert!(script.contains(r#"docker volume inspect -f '{{index .Labels "com.docker.compose.project"}}'"#));
-        assert!(script.find("com.docker.compose.project").unwrap() < script.find("rm -s -f -v db").unwrap());
-        assert!(script.contains("✓ database reset") && script.contains("✗ database reset failed"));
-        assert!(!script.contains("fresh database"));
-        let fresh = reset_db_script(&wt, &Config { fresh: "make seed".into(), ..config.clone() }).unwrap();
-        let step = fresh.find("if [ -n \"$fresh\" ]; then step 'Preparing the fresh database'; make seed; fi\n").expect("the fresh step");
-        assert!(fresh.find("up -d db").unwrap() < step && step < fresh.find("✓ database reset").unwrap());
-        assert!(reset_db_script(&wt, &Config { db: String::new(), ..config }).is_none());
-    }
-
-    #[test]
     fn removal_stops_when_a_step_fails() {
         let t = Scratch::new("teardown");
         let repo = t.join("r");
@@ -1182,21 +1117,6 @@ pub(crate) mod tests {
         assert_eq!(v.trim(), "new");
         let (_, tables) = sh(&a.root, "docker compose exec -T db psql -U postgres -tc '\\dt'", env(&a));
         assert!(tables.contains("kept"), "{tables}");
-
-        let (ok, out) = sh(&a.root, "docker compose exec -T db psql -U postgres -c 'insert into kept values (99)'", env(&a));
-        assert!(ok, "{out}");
-        let (ok, out) = sh(&a.root, &reset_db_script(&a, &ca).unwrap(), env(&a));
-        assert!(ok && out.contains("✓ database reset"), "{out}");
-        let mut rows = String::new();
-        for _ in 0..30 {
-            let (ok, out) = sh(&a.root, "docker compose exec -T db psql -U postgres -tc 'select x from kept'", env(&a));
-            rows = out;
-            if ok {
-                break;
-            }
-            std::thread::sleep(Duration::from_secs(1));
-        }
-        assert!(rows.contains('7') && !rows.contains("99"), "{rows}");
 
         fs::write(repo.join("compose.yaml"), compose("  worker:\n    image: alpine:3.20\n    command: sh -c 'echo boom; exit 3'\n    restart: on-failure\n")).unwrap();
         run_git(&repo, &["commit", "-qam", "3"]);

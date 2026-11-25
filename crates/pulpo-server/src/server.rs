@@ -322,17 +322,6 @@ impl Server {
                     (None, _) => workspaces::forget(id)?,
                 }
             }
-            ToServer::ResetDatabase { id } => {
-                let ws = find(id)?;
-                let no_database = || anyhow::anyhow!("This workspace has no database to reset.");
-                let wt = ws.worktree.as_ref().ok_or_else(no_database)?;
-                if !matches!(ws.phase, Phase::Ready | Phase::SetupFailed { .. }) {
-                    bail!("Workspace {} is busy: wait for it to finish.", ws.label);
-                }
-                let (config, _) = worktree::config(&ws.repo, &ws.root)?;
-                let script = worktree::reset_db_script(wt, &config).ok_or_else(no_database)?;
-                self.start(id, wt, &script, &ws.root, fresh_log("reset", wt, "")?, |pid, log| Phase::SettingUp { pid, log })?;
-            }
             ToServer::Hello { .. } | ToServer::Upgrade { .. } => {}
         }
         Ok(())
