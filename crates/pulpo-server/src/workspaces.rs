@@ -165,7 +165,7 @@ pub fn forget_root(root: &Path) -> Result<()> {
     })
 }
 
-fn without_escapes(line: &str) -> String {
+pub fn without_escapes(line: &str) -> String {
     let mut out = String::new();
     let mut chars = line.chars().peekable();
     while let Some(c) = chars.next() {

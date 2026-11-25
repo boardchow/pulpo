@@ -1,5 +1,5 @@
 use std::cell::Cell;
-use std::path::{Path, PathBuf};
+use std::path::Path;
 use std::process::Command;
 use std::rc::Rc;
 
@@ -13,8 +13,6 @@ use pulpo_server::workspaces::{Kind, Workspace};
 use pulpo_server::worktree::{self, Worktree};
 
 use crate::model::{Model, NOT_CONNECTED};
-
-const LOG_LINES: usize = 400;
 
 /// Keeps the dialog open, saying so, while there's no server to send to.
 fn send(model: &Entity<Model>, message: ToServer, offline: &Rc<Cell<bool>>, window: &mut Window, cx: &App) -> bool {
@@ -39,23 +37,6 @@ fn finder_command(root: &Path) -> Command {
     let mut command = Command::new("open");
     command.arg(root);
     command
-}
-
-fn console_command(log: &Path) -> Command {
-    let mut command = Command::new("open");
-    command.args(["-a", "Console"]).arg(log);
-    command
-}
-
-fn last_lines(log: &Path) -> String {
-    match std::fs::read(log) {
-        Ok(bytes) => {
-            let text = String::from_utf8_lossy(&bytes);
-            let lines: Vec<&str> = text.lines().collect();
-            lines[lines.len().saturating_sub(LOG_LINES)..].join("\n")
-        }
-        Err(_) => "The log isn't there anymore.".into(),
-    }
 }
 
 pub fn rename(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mut App) {
@@ -123,57 +104,10 @@ fn open_delete_dialog(id: u64, label: String, lines: Vec<String>, model: Entity<
     });
 }
 
-fn log_title(log: &Path) -> &'static str {
-    let name = log.file_name().unwrap_or_default().to_string_lossy();
-    if name.starts_with("remove-") {
-        "Removal log"
-    } else {
-        "Setup log"
-    }
-}
-
-pub fn show_log(path: &Path, window: &mut Window, cx: &mut App) {
-    let path: PathBuf = path.to_path_buf();
-    window
-        .spawn(cx, async move |cx| {
-            let read = path.clone();
-            let text = cx.background_spawn(async move { last_lines(&read) }).await;
-            cx.update(|window, cx| open_log(path, text.into(), window, cx)).ok();
-        })
-        .detach();
-}
-
-fn open_log(path: PathBuf, text: SharedString, window: &mut Window, cx: &mut App) {
-    let title = log_title(&path);
-    window.open_dialog(cx, move |dialog, _, cx| {
-        let console = path.clone();
-        dialog
-            .title(div().id("log-title").test_support().aria_label(title).child(title))
-            .centered()
-            .w(px(760.))
-            .child(
-                div()
-                    .id("log")
-                    .test_support()
-                    .aria_label(text.clone())
-                    .max_h(px(420.))
-                    .overflow_y_scroll()
-                    .font_family(cx.theme().mono_font_family.clone())
-                    .text_xs()
-                    .whitespace_nowrap()
-                    .child(text.clone()),
-            )
-            .footer(
-                DialogFooter::new()
-                    .child(Button::new("open-console").label("Open in Console").on_click(move |_, _, _| run(console_command(&console))))
-                    .child(DialogClose::new().child(Button::new("close-log").primary().label("Close"))),
-            )
-    });
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::PathBuf;
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{Bounds, Point, TestAppContext, WindowBounds, WindowOptions, size};
     use pulpo_server::client;
@@ -303,48 +237,9 @@ mod tests {
         disconnected(cx, |model, window, cx| open_delete_dialog(5, "Fix login".into(), vec![], model, window, cx), "confirm-delete");
     }
 
-    #[gpui_kit::test]
-    fn the_log_dialog_says_when_the_file_is_gone(cx: &mut TestAppContext) {
-        let (handle, _, _) = open(cx);
-        cx.update_window(handle, |_, window, cx| show_log(Path::new("/nowhere/setup-shop-a.log"), window, cx)).unwrap();
-        cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            assert!(window.try_find("open-console").is_some());
-            assert_eq!(window.find("log-title").label(), Some("Setup log"));
-            assert_eq!(window.find("log").label(), Some("The log isn't there anymore."));
-        })
-        .unwrap();
-    }
-
-    #[gpui_kit::test]
-    fn the_log_dialog_is_titled_by_its_kind(cx: &mut TestAppContext) {
-        let (handle, _, _) = open(cx);
-        let log = temp_dir("removal").join("remove-shop-a.log");
-        std::fs::write(&log, b"Removing\n\xff\xfe\n").unwrap();
-        cx.update_window(handle, |_, window, cx| show_log(&log, window, cx)).unwrap();
-        cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| {
-            window.render_frame(cx);
-            assert_eq!(window.find("log-title").label(), Some("Removal log"));
-            assert_eq!(window.find("log").label(), Some("Removing\n\u{fffd}\u{fffd}"));
-        })
-        .unwrap();
-    }
-
     #[test]
-    fn the_log_keeps_its_last_400_lines() {
-        let log = temp_dir("log").join("setup.log");
-        std::fs::write(&log, (1..=500).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
-        let text = last_lines(&log);
-        assert_eq!(text.lines().count(), 400);
-        assert!(text.starts_with("line 101\n") && text.ends_with("line 500"));
-    }
-
-    #[test]
-    fn opens_with_the_right_commands() {
+    fn opens_in_finder() {
         let args = |c: &Command| c.get_args().map(OsStr::to_os_string).collect::<Vec<_>>();
         assert_eq!(args(&finder_command(Path::new("/w/fix"))), ["/w/fix"]);
-        assert_eq!(args(&console_command(Path::new("/w/setup.log"))), ["-a", "Console", "/w/setup.log"]);
     }
 }

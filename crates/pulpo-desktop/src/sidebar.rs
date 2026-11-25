@@ -1,4 +1,4 @@
-use std::path::{Path, PathBuf};
+use std::path::Path;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::PopupMenuItem;
@@ -24,13 +24,20 @@ enum Status {
     Failed(&'static str),
 }
 
-fn badge(id: String, tooltip: &'static str, icon: impl IntoElement, log: Option<PathBuf>) -> impl IntoElement {
+fn badge(id: String, tooltip: &'static str, icon: impl IntoElement, select: Option<(u64, Entity<Model>)>) -> impl IntoElement {
     div()
         .id(id)
         .test_support()
         .aria_label(tooltip)
         .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
-        .when_some(log, |el, log| el.cursor_pointer().on_click(move |_, window, cx| actions::show_log(&log, window, cx)))
+        .when_some(select, |el, (id, model)| {
+            el.cursor_pointer().on_click(move |_, _, cx| {
+                model.update(cx, |m, cx| {
+                    m.current = Some(id);
+                    cx.notify();
+                })
+            })
+        })
         .child(icon)
 }
 
@@ -45,14 +52,15 @@ pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<SidebarGroup<SidebarMe
         .children(m.groups().into_iter().map(|(repo, list)| {
             SidebarGroup::new(repo_name(&repo)).child(SidebarMenu::new().children(list.into_iter().map(|ws| {
                 let (id, isolated) = (ws.id, ws.kind == Kind::Isolated);
-                let (status, log) = match &ws.phase {
-                    Phase::Ready => (None, None),
-                    Phase::Creating { .. } => (Some(Status::Busy("Creating")), None),
-                    Phase::SettingUp { .. } => (Some(Status::Busy("Setting up")), None),
-                    Phase::SetupFailed { log } => (Some(Status::Failed("Setup failed: click for the log")), Some(log.clone())),
-                    Phase::Removing { .. } => (Some(Status::Busy("Removing")), None),
-                    Phase::RemoveFailed { log } => (Some(Status::Failed("Removal failed: click for the log")), Some(log.clone())),
+                let status = match &ws.phase {
+                    Phase::Ready => None,
+                    Phase::Creating { .. } => Some(Status::Busy("Creating")),
+                    Phase::SettingUp { .. } => Some(Status::Busy("Setting up")),
+                    Phase::SetupFailed { .. } => Some(Status::Failed("Setup failed: click for the log")),
+                    Phase::Removing { .. } => Some(Status::Busy("Removing")),
+                    Phase::RemoveFailed { .. } => Some(Status::Failed("Removal failed: click for the log")),
                 };
+                let badge_model = model.clone();
                 let menu_ws = ws.clone();
                 let menu_model = model.clone();
                 let model = model.clone();
@@ -81,7 +89,7 @@ pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<SidebarGroup<SidebarMe
                             .when_some(status, |el, status| {
                                 el.child(match status {
                                     Status::Busy(text) => badge(format!("status-{id}"), text, Spinner::new().xsmall().color(cx.theme().muted_foreground), None).into_any_element(),
-                                    Status::Failed(text) => badge(format!("status-{id}"), text, Icon::new(IconName::TriangleAlert).xsmall().text_color(cx.theme().danger), log.clone()).into_any_element(),
+                                    Status::Failed(text) => badge(format!("status-{id}"), text, Icon::new(IconName::TriangleAlert).xsmall().text_color(cx.theme().danger), Some((id, badge_model.clone()))).into_any_element(),
                                 })
                             })
                     })
@@ -97,7 +105,7 @@ mod tests {
 
     use crate::model::Model;
 
-    fn open(cx: &mut TestAppContext, kind: Kind, phase: Phase) -> gpui_kit::AnyWindowHandle {
+    fn open(cx: &mut TestAppContext, kind: Kind, phase: Phase) -> (gpui_kit::AnyWindowHandle, gpui_kit::Entity<Model>) {
         pulpo_server::paths::use_test_root(&crate::layout::scratch("sidebar"));
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -108,7 +116,8 @@ mod tests {
         let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![ws], current: Some(1), link: None, connected: true, upgraded: false, pending: None }));
         let bounds = Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model, cx))).unwrap()).0
+        let handle = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model.clone(), cx))).unwrap()).0;
+        (handle, model)
     }
 
     #[gpui_kit::test]
@@ -118,7 +127,7 @@ mod tests {
             (Phase::SettingUp { pid: 1, log: "/l".into() }, "Setting up"),
             (Phase::Removing { pid: 1, log: "/l".into() }, "Removing"),
         ] {
-            let handle = open(cx, Kind::Isolated, phase);
+            let (handle, _) = open(cx, Kind::Isolated, phase);
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 assert_eq!(window.find("status-1").label(), Some(tooltip));
@@ -130,7 +139,7 @@ mod tests {
     #[gpui_kit::test]
     fn only_an_isolated_workspace_shows_the_worktree_icon(cx: &mut TestAppContext) {
         for (kind, icon) in [(Kind::Isolated, true), (Kind::Folder, false)] {
-            let handle = open(cx, kind, Phase::Ready);
+            let (handle, _) = open(cx, kind, Phase::Ready);
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 assert_eq!(window.try_find("worktree-1").is_some(), icon);
@@ -141,20 +150,19 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn a_click_on_the_failure_icon_opens_the_log(cx: &mut TestAppContext) {
-        let log = std::env::temp_dir().join(format!("pulpo-desktop-sidebar-{}.log", std::process::id()));
-        std::fs::write(&log, "npm ERR! boom\n").unwrap();
-        let handle = open(cx, Kind::Isolated, Phase::SetupFailed { log });
+    fn a_click_on_the_failure_icon_selects_the_workspace_to_show_its_log(cx: &mut TestAppContext) {
+        let (handle, model) = open(cx, Kind::Isolated, Phase::SetupFailed { log: "/l".into() });
+        cx.update(|cx| model.update(cx, |m, _| m.current = None));
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("status-1").label(), Some("Setup failed: click for the log"));
             window.click("status-1", cx);
         })
         .unwrap();
-        cx.run_until_parked();
+        assert_eq!(model.read_with(cx, |m, _| m.current), Some(1));
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(window.find("log").label(), Some("npm ERR! boom"));
+            assert_eq!(window.find("log-header").label(), Some("Setup failed"));
         })
         .unwrap();
     }

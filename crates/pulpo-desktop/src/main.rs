@@ -4,6 +4,7 @@ mod layout;
 mod model;
 mod new_workspace;
 mod shell;
+mod setup_log;
 mod sidebar;
 mod theme;
 mod upgrade;

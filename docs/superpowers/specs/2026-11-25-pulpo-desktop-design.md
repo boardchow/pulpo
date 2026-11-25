@@ -188,7 +188,9 @@ and its checkout. It is listed in the sidebar under its repository.
 - Agent: defaults to the last one used.
 
 The workspace appears at once and sets up in the background, showing a spinner and then an alert icon if it
-failed, with the log one click away. The chat can be used while setup runs.
+failed. While the current workspace is creating, setting up, removing or failed, the main area (where the chat
+will be) shows its log live instead; once it's ready the chat returns, and a "Setup log" button in the title
+bar reopens the log (ANSI codes stripped, the last 5000 lines).
 
 **What is ported from Pulpo's `worktree.rs`, keeping its behavior**
 
