@@ -52,7 +52,14 @@ impl AssetSource for Assets {
 }
 
 fn gui() {
-    gpui_kit::application().with_assets(Assets).run(|cx| {
+    let app = gpui_kit::application().with_assets(Assets);
+    app.on_reopen(|cx| {
+        cx.activate(true);
+        if let Some(window) = cx.windows().first() {
+            window.update(cx, |_, window, _| window.activate_window()).ok();
+        }
+    });
+    app.run(|cx| {
         gpui_kit::init(cx);
         cx.set_app_identity("sh.pulpo.desktop", "Pulpo");
         // One window, no way to reopen it: closing it quits (the server keeps running).
@@ -75,5 +82,6 @@ fn gui() {
             shell
         })
         .expect("the window opens");
+        cx.activate(true);
     });
 }
