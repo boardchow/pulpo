@@ -1,1 +1,13 @@
+pub mod git;
 pub mod paths;
+pub mod procs;
+pub mod projects;
+pub mod repos;
+
+#[cfg(test)]
+pub(crate) fn scratch(name: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(format!("pa-{name}-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
