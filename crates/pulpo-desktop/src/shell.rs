@@ -4,7 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::tab::{Tab, TabBar};
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, IconName, Sizable as _, StyledExt as _, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Window, div, px, rgb, svg};
+use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, TestSupportExt as _, Window, div, px, rgb, svg};
 use pulpo_server::workspaces::Phase;
 
 use crate::keys::{NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace};
@@ -146,7 +146,7 @@ impl Render for Shell {
                 .size_full()
                 .bg(cx.theme().title_bar)
                 .child(
-                    h_flex().p_2().border_b_1().border_color(cx.theme().border).child(
+                    h_flex().id("panel-header").test_support().px_2().h(crate::theme::pane_header()).flex_shrink_0().border_b_1().border_color(cx.theme().border).child(
                         TabBar::new("panel-tabs")
                             .segmented()
                             .small()
@@ -254,6 +254,18 @@ mod tests {
 
     fn lines(cx: &mut TestAppContext, shell: &Entity<Shell>) -> Vec<String> {
         shell.read_with(cx, |shell, cx| shell.log.as_ref().map(|(_, view)| view.read(cx).lines.iter().cloned().collect()).unwrap_or_default())
+    }
+
+    #[gpui_kit::test]
+    fn the_log_header_lines_up_with_the_panel_tabs(cx: &mut TestAppContext) {
+        let (handle, _) = open(cx, |log| Phase::SettingUp { pid: 1, log }, Some("a\n"));
+        let (log, panel) = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                (window.find("log-header").bounds(), window.find("panel-header").bounds())
+            })
+            .unwrap();
+        assert_eq!((log.top(), log.bottom()), (panel.top(), panel.bottom()));
     }
 
     #[gpui_kit::test]

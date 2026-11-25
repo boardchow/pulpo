@@ -1,6 +1,10 @@
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, hsla, px, rgb};
+use gpui_kit::{App, Pixels, hsla, px, rgb};
+
+pub fn pane_header() -> Pixels {
+    px(44.)
+}
 
 pub fn apply(cx: &mut App) {
     set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx);

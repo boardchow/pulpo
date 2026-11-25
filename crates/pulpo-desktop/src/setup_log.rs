@@ -173,7 +173,7 @@ pub fn live(ws: &Workspace, view: Option<&Entity<LogView>>, close: Option<Button
         Phase::RemoveFailed { .. } => (alert(), "Removal failed".to_string()),
         Phase::Ready => (Icon::new(IconName::Info).small().text_color(theme.muted_foreground).into_any_element(), "Setup log".to_string()),
     };
-    let header = h_flex().id("log-header").test_support().aria_label(text.clone()).gap_2().px_3().py_2().border_b_1().border_color(theme.border).text_sm().child(lead).child(div().flex_1().child(text)).children(close);
+    let header = h_flex().id("log-header").test_support().aria_label(text.clone()).gap_2().px_3().h(crate::theme::pane_header()).flex_shrink_0().border_b_1().border_color(theme.border).text_sm().child(lead).child(div().flex_1().child(text)).children(close);
     v_flex().size_full().child(header).child(div().flex_1().min_h_0().children(view.cloned())).into_any_element()
 }
 

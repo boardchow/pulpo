@@ -2,12 +2,13 @@ use std::path::Path;
 
 use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::PopupMenuItem;
-use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarHeader, SidebarItem, SidebarMenu, SidebarMenuItem};
+use gpui_kit::component::Collapsible;
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div};
+use gpui_kit::{App, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div};
 use pulpo_server::workspaces::{Kind, Phase, Workspace};
 
 use crate::model::Model;
@@ -41,7 +42,31 @@ fn badge(id: String, tooltip: &'static str, icon: impl IntoElement, select: Opti
         .child(icon)
 }
 
-pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<SidebarGroup<SidebarMenu>> {
+// The kit's sidebar lists its groups with no gap between them.
+#[derive(Clone)]
+pub struct Spaced {
+    group: SidebarGroup<SidebarMenu>,
+    first: bool,
+}
+
+impl Collapsible for Spaced {
+    fn is_collapsed(&self) -> bool {
+        self.group.is_collapsed()
+    }
+
+    fn collapsed(mut self, collapsed: bool) -> Self {
+        self.group = self.group.collapsed(collapsed);
+        self
+    }
+}
+
+impl SidebarItem for Spaced {
+    fn render(self, id: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        div().when(!self.first, |el| el.pt_5()).child(self.group.render(id, window, cx))
+    }
+}
+
+pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<Spaced> {
     let m = model.read(cx);
     Sidebar::new("sidebar")
         .w_full()
@@ -49,8 +74,8 @@ pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<SidebarGroup<SidebarMe
             let model = model.clone();
             move |_, window, cx| new_workspace::open(model.clone(), window, cx)
         })))
-        .children(m.groups().into_iter().map(|(repo, list)| {
-            SidebarGroup::new(repo_name(&repo)).child(SidebarMenu::new().children(list.into_iter().map(|ws| {
+        .children(m.groups().into_iter().enumerate().map(|(ix, (repo, list))| {
+            let group = SidebarGroup::new(repo_name(&repo)).child(SidebarMenu::new().children(list.into_iter().map(|ws| {
                 let (id, isolated) = (ws.id, ws.kind == Kind::Isolated);
                 let status = match &ws.phase {
                     Phase::Ready => None,
@@ -93,7 +118,8 @@ pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<SidebarGroup<SidebarMe
                                 })
                             })
                     })
-            })))
+            })));
+            Spaced { group, first: ix == 0 }
         }))
 }
 
