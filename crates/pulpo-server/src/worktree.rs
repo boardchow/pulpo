@@ -884,9 +884,11 @@ pub fn removal_script(wt: &Worktree, exe: &Path) -> String {
 }
 
 pub fn teardown_script(wt: &Worktree, config: &Config, exe: &Path) -> String {
+    let repo_gone = !wt.repo.is_dir();
     // Only ever what Pulpo made: one of the repository's worktrees in `~/.pulpo-app/workspaces/<repo>`,
-    // or, its folder deleted by hand, the worktree's record left in main's `.git`.
-    let safe = is_our_worktree(&wt.repo, &wt.root) || (in_workspaces_folder(&wt.root) && !wt.root.exists());
+    // its folder deleted by hand (the worktree's record left in main's `.git`), or its repository gone.
+    let ours = || wt.root.canonicalize().is_ok_and(|root| in_workspaces_folder(&root));
+    let safe = is_our_worktree(&wt.repo, &wt.root) || (in_workspaces_folder(&wt.root) && (!wt.root.exists() || (repo_gone && ours())));
     if !safe {
         return format!("echo {}\nexit 1\n", quote(&format!("Not removing {}: not a workspace's folder", wt.root.display())));
     }
@@ -896,21 +898,28 @@ pub fn teardown_script(wt: &Worktree, config: &Config, exe: &Path) -> String {
         s += &format!("if [ -d {root} ]; then\ncd {root}\n{}\nfi\n", config.teardown);
     }
     s += "cd /\n";
-    if compose_file(&wt.repo).is_some() || compose_file(&wt.root).is_some() || !wt.images.is_empty() {
-        s += &format!("env -u COMPOSE_FILE docker compose -p {} down -v --remove-orphans\n", quote(&wt.project));
+    let compose = compose_file(&wt.repo).is_some() || compose_file(&wt.root).is_some() || !wt.images.is_empty();
+    if compose || repo_gone {
+        let mut down = format!("env -u COMPOSE_FILE docker compose -p {} down -v --remove-orphans\n", quote(&wt.project));
         for image in &wt.images {
-            s += &format!("docker image rm {} >/dev/null 2>&1 || true\n", quote(&format!("{}-{image}", wt.project)));
+            down += &format!("docker image rm {} >/dev/null 2>&1 || true\n", quote(&format!("{}-{image}", wt.project)));
         }
+        // Its compose file may have gone with the repository, not its containers: tried all the same.
+        s += &if compose { down } else { format!("{{\n{down}}} || echo '  ! Compose could not remove its containers, if it had any'\n") };
     }
     let repo = quote(&wt.repo.to_string_lossy());
-    // Forced twice: it's locked, and its changes go with it (asked before).
-    s += &format!(
-        "if [ -d {root} ]; then git -C {repo} worktree remove --force --force {root}; \
-         else git -C {repo} worktree unlock {root} 2>/dev/null || true; git -C {repo} worktree prune; fi\n"
-    );
-    if let (true, Some(branch), Some(start)) = (wt.made_branch, &wt.branch, &wt.start) {
-        let tip = format!("$(git -C {repo} rev-parse -q --verify {})", quote(&format!("refs/heads/{branch}")));
-        s += &format!("if [ \"{tip}\" = {start} ]; then git -C {repo} branch -q -D {} || true; fi\n", quote(branch));
+    if repo_gone {
+        s += &format!("rm -rf {root}\n");
+    } else {
+        // Forced twice: it's locked, and its changes go with it (asked before).
+        s += &format!(
+            "if [ -d {root} ]; then git -C {repo} worktree remove --force --force {root}; \
+             else git -C {repo} worktree unlock {root} 2>/dev/null || true; git -C {repo} worktree prune; fi\n"
+        );
+        if let (true, Some(branch), Some(start)) = (wt.made_branch, &wt.branch, &wt.start) {
+            let tip = format!("$(git -C {repo} rev-parse -q --verify {})", quote(&format!("refs/heads/{branch}")));
+            s += &format!("if [ \"{tip}\" = {start} ]; then git -C {repo} branch -q -D {} || true; fi\n", quote(branch));
+        }
     }
     if wt.compose_file.is_some() {
         s += &format!("rm -f {}\n", quote(&override_path(&wt.repo, &wt.project).to_string_lossy()));
@@ -1003,11 +1012,12 @@ pub(crate) mod tests {
 
     #[test]
     fn scripts_use_the_workspace() {
-        let _t = Scratch::new("scripts");
+        let t = Scratch::new("scripts");
         let root = paths::workspaces_dir().join("shop/a");
+        fs::create_dir_all(t.join("shop")).unwrap();
         let wt = Worktree {
             name: "a".into(),
-            repo: "/code/shop".into(),
+            repo: t.join("shop"),
             root: root.clone(),
             project: "shop-a".into(),
             main_project: "shop".into(),
@@ -1024,6 +1034,24 @@ pub(crate) mod tests {
         assert_eq!(quote("it's"), r"'it'\''s'");
         let elsewhere = Worktree { root: "/code/shop".into(), ..wt };
         assert!(!teardown_script(&elsewhere, &config, Path::new("/bin/pulpo")).contains("worktree remove"));
+    }
+
+    #[test]
+    fn removes_a_workspace_whose_repository_is_gone_only_from_the_workspaces_folder() {
+        let t = Scratch::new("repo-gone");
+        let root = paths::workspaces_dir().join("shop/a");
+        fs::create_dir_all(&root).unwrap();
+        let wt = Worktree { name: "a".into(), repo: t.join("gone"), root: root.clone(), project: "shop-a".into(), made_branch: true, branch: Some("a".into()), start: Some("abc".into()), ..Worktree::default() };
+        let script = teardown_script(&wt, &Config::default(), Path::new("/usr/bin/true"));
+        assert!(script.contains(&format!("rm -rf '{}'\n", root.display())), "{script}");
+        assert!(script.contains("docker compose -p 'shop-a' down -v") && !script.contains("git -C"), "{script}");
+        let out = Command::new("sh").args(["-c", &script]).env("PATH", "/usr/bin:/bin").current_dir("/").output().unwrap();
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stdout));
+        assert!(!root.exists() && root.parent().unwrap().is_dir());
+        let elsewhere = t.join("elsewhere/a");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let script = teardown_script(&Worktree { root: elsewhere.clone(), ..wt }, &Config::default(), Path::new("/usr/bin/true"));
+        assert!(!script.contains("rm -rf") && script.contains("Not removing"), "{script}");
     }
 
     #[test]

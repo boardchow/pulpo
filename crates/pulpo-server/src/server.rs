@@ -312,7 +312,7 @@ impl Server {
                     (_, &Phase::SettingUp { pid, .. }) if alive(pid) => self.stop(client, id, pid),
                     (Some(wt), _) => {
                         let script = worktree::removal_script(wt, &std::env::current_exe()?);
-                        self.start(id, wt, &script, &wt.repo, fresh_log("remove", wt, "")?, |pid, log| Phase::Removing { pid, log })?;
+                        self.start(id, wt, &script, Path::new("/"), fresh_log("remove", wt, "")?, |pid, log| Phase::Removing { pid, log })?;
                     }
                     (None, _) => workspaces::forget(id)?,
                 }

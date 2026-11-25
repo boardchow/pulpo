@@ -395,3 +395,20 @@ fn deleting_a_setup_that_outlived_its_server_stops_it() {
     assert!(!marker.exists(), "the setup kept running after the delete");
     stop(server, conn, &state);
 }
+
+#[test]
+fn deletes_a_workspace_whose_repository_is_gone() {
+    let state = common::state();
+    let repo = common::repo_with_origin(&state.join("code"));
+    settings(&state, "setup = \"echo seeded\"\n");
+    let server = common::serve(&state);
+    let mut conn = common::Conn::open(&common::sock(&state));
+    create(&mut conn, &repo, "one");
+    let ws = wait_for(&mut conn, |w| w.phase == Phase::Ready);
+    std::fs::remove_dir_all(&repo).unwrap();
+    conn.send(&ToServer::Delete { id: ws.id });
+    wait_for_none(&mut conn);
+    assert!(!ws.root.exists());
+    assert!(state.join("home/.pulpo-app/workspaces/shop").is_dir());
+    stop(server, conn, &state);
+}
