@@ -1,16 +1,18 @@
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 
-use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::Collapsible;
-use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenuItem};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, Sizable as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, Div, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px};
+use gpui_kit::{App, ClickEvent, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, svg};
 use pulpo_server::workspaces::{Kind, Phase, Workspace};
 
 use crate::model::Model;
+use crate::shell::Shell;
 use crate::spin::Spin;
 use crate::{actions, new_workspace, theme};
 
@@ -46,8 +48,23 @@ fn row(id: impl Into<ElementId>, active: bool, cx: &App) -> Stateful<Div> {
     h_flex().id(id).w_full().h(px(28.)).px_2().gap_2().rounded(px(6.)).text_size(theme::text()).map(|el| if active { el.bg(hover) } else { el.hover(move |el| el.bg(hover)) })
 }
 
-fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, cx: &App) -> impl IntoElement {
-    let (id, isolated) = (ws.id, ws.kind == Kind::Isolated);
+fn menu(ws: &Workspace, model: &Entity<Model>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    let (ws, model) = (ws.clone(), model.clone());
+    move |menu, _, _| {
+        let item = |label: &'static str, run: fn(&Workspace, Entity<Model>, &mut Window, &mut App)| {
+            let (ws, model) = (ws.clone(), model.clone());
+            PopupMenuItem::new(label).on_click(move |_, window, cx| run(&ws, model.clone(), window, cx))
+        };
+        menu.item(item("Rename", actions::rename)).item(item("Open in Finder", |ws, _, _, _| actions::open_in_finder(ws))).separator().item(item("Delete", actions::delete))
+    }
+}
+
+fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, window: &mut Window, cx: &mut App) -> impl IntoElement {
+    let id = ws.id;
+    let (kind, kind_text, kind_icon) = match ws.kind {
+        Kind::Isolated => ("worktree", "Isolated workspace", "worktree.svg"),
+        Kind::Folder => ("folder", "In the repo folder", "folder.svg"),
+    };
     let status = match &ws.phase {
         Phase::Ready => None,
         Phase::Creating { .. } => Some(Status::Busy("Creating")),
@@ -57,27 +74,39 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, cx: &App) 
         Phase::RemoveFailed { .. } => Some(Status::Failed("Removal failed: click for the log")),
     };
     let muted = cx.theme().muted_foreground;
-    let (menu_ws, menu_model, row_model) = (ws.clone(), model.clone(), model.clone());
-    row(format!("workspace-{id}"), active, cx)
+    let row_model = model.clone();
+    let group: SharedString = format!("workspace-{id}").into();
+    let open = window.use_keyed_state(format!("menu-open-{id}"), cx, |_, _| false);
+    let shown = active || *open.read(cx);
+    let more = Button::new(format!("more-{id}"))
+        .ghost()
+        .xsmall()
+        .icon(Icon::new(IconName::Ellipsis).size(px(14.)))
+        .accessibility_label("More")
+        .dropdown_menu(menu(ws, model))
+        .on_open_change(move |is_open, _, cx| {
+            open.update(cx, |open, cx| {
+                *open = *is_open;
+                cx.notify();
+            })
+        });
+    row(group.clone(), active, cx)
+        .group(group.clone())
+        .test_support()
         .role(Role::TreeItem)
         .aria_label(ws.label.clone())
         .aria_selected(active)
         .on_click(move |_, _, cx| select(&row_model, id, cx))
+        .child(badge(format!("{kind}-{id}"), kind_text, svg().path(kind_icon).size(px(14.)).text_color(muted), None))
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ws.label.clone()))
-        .when(isolated, |el| el.child(badge(format!("worktree-{id}"), "Isolated workspace", Icon::new(LucideIcon::GitBranch).xsmall().text_color(muted), None)))
         .when_some(status, |el, status| {
             el.child(match status {
                 Status::Busy(text) => badge(format!("status-{id}"), text, Spin::new(format!("spin-{id}"), Size::XSmall, muted), None).into_any_element(),
                 Status::Failed(text) => badge(format!("status-{id}"), text, Icon::new(IconName::TriangleAlert).xsmall().text_color(cx.theme().danger), Some((id, model.clone()))).into_any_element(),
             })
         })
-        .context_menu(move |menu, _, _| {
-            let item = |label: &'static str, run: fn(&Workspace, Entity<Model>, &mut Window, &mut App)| {
-                let (ws, model) = (menu_ws.clone(), menu_model.clone());
-                PopupMenuItem::new(label).on_click(move |_, window, cx| run(&ws, model.clone(), window, cx))
-            };
-            menu.item(item("Rename", actions::rename)).item(item("Open in Finder", |ws, _, _, _| actions::open_in_finder(ws))).separator().item(item("Delete", actions::delete))
-        })
+        .child(div().id(format!("row-menu-{id}")).test_support().when(!shown, |el| el.invisible().group_hover(group, |style| style.visible())).child(more))
+        .context_menu(menu(ws, model))
 }
 
 #[derive(Clone)]
@@ -87,6 +116,8 @@ pub struct Group {
     current: Option<u64>,
     model: Entity<Model>,
     first: bool,
+    collapsed: bool,
+    toggle: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
 }
 
 // The sidebar never shrinks to icons.
@@ -101,17 +132,28 @@ impl Collapsible for Group {
 }
 
 impl SidebarItem for Group {
-    fn render(self, _: impl Into<ElementId>, _: &mut Window, cx: &mut App) -> impl IntoElement {
-        let header = h_flex().h(px(28.)).px_2().text_size(theme::small_text()).text_color(cx.theme().muted_foreground).child(repo_name(&self.repo));
-        v_flex()
-            .gap_px()
-            .when(!self.first, |el| el.pt_4())
-            .child(header)
-            .children(self.workspaces.iter().map(|ws| workspace_row(ws, self.current == Some(ws.id), &self.model, cx)))
+    fn render(self, _: impl Into<ElementId>, window: &mut Window, cx: &mut App) -> impl IntoElement {
+        let name = repo_name(&self.repo);
+        let toggle = self.toggle.clone();
+        let header = h_flex()
+            .id(format!("project-{name}"))
+            .test_support()
+            .aria_label(name.clone())
+            .aria_expanded(!self.collapsed)
+            .h(px(28.))
+            .px_2()
+            .gap_1()
+            .text_size(theme::small_text())
+            .text_color(cx.theme().muted_foreground)
+            .on_click(move |event, window, cx| toggle(event, window, cx))
+            .child(name)
+            .child(Icon::new(if self.collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(px(12.)));
+        let rows: Vec<_> = if self.collapsed { vec![] } else { self.workspaces.iter().map(|ws| workspace_row(ws, self.current == Some(ws.id), &self.model, window, cx).into_any_element()).collect() };
+        v_flex().gap_px().when(!self.first, |el| el.pt_4()).child(header).children(rows)
     }
 }
 
-pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<Group> {
+pub fn render(model: &Entity<Model>, collapsed: &[PathBuf], cx: &Context<Shell>) -> Sidebar<Group> {
     let m = model.read(cx);
     let new = model.clone();
     let new_row = row("sidebar-new-workspace", false, cx)
@@ -120,12 +162,17 @@ pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<Group> {
         .on_click(move |_, window, cx| new_workspace::open(new.clone(), window, cx))
         .child(Icon::new(IconName::Plus).size(px(14.)).text_color(cx.theme().muted_foreground))
         .child("New workspace");
-    Sidebar::new("sidebar").w_full().border_0().header(new_row).children(m.groups().into_iter().enumerate().map(|(ix, (repo, list))| Group {
-        repo,
-        workspaces: list.into_iter().cloned().collect(),
-        current: m.current,
-        model: model.clone(),
-        first: ix == 0,
+    Sidebar::new("sidebar").w_full().border_0().header(new_row).children(m.groups().into_iter().enumerate().map(|(ix, (repo, list))| {
+        let toggled = repo.clone();
+        Group {
+            collapsed: collapsed.contains(&repo),
+            toggle: Rc::new(cx.listener(move |shell: &mut Shell, _: &ClickEvent, _, cx| shell.toggle_group(toggled.clone(), cx))),
+            repo,
+            workspaces: list.into_iter().cloned().collect(),
+            current: m.current,
+            model: model.clone(),
+            first: ix == 0,
+        }
     }))
 }
 
@@ -144,11 +191,53 @@ mod tests {
             crate::theme::apply(cx);
         });
         let ws = Workspace { id: 1, label: "fix".into(), repo: "/a".into(), root: "/a".into(), kind, phase, worktree: None };
-        let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![ws], current: Some(1), link: None, connected: true, upgraded: false, pending: None }));
+        let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![ws.clone(), Workspace { id: 2, label: "other".into(), ..ws }], current: Some(1), link: None, connected: true, upgraded: false, pending: None }));
+        (window(cx, &model), model)
+    }
+
+    fn window(cx: &mut TestAppContext, model: &gpui_kit::Entity<Model>) -> gpui_kit::AnyWindowHandle {
         let bounds = Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
-        let handle = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model.clone(), cx))).unwrap()).0;
-        (handle, model)
+        cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model.clone(), cx))).unwrap()).0
+    }
+
+    #[gpui_kit::test]
+    fn a_project_folds_and_unfolds_and_stays_so_across_restarts(cx: &mut TestAppContext) {
+        let (handle, model) = open(cx, Kind::Isolated, Phase::Ready);
+        let rows = |cx: &mut TestAppContext, handle| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("workspace-1").is_some()
+            })
+            .unwrap()
+        };
+        assert!(rows(cx, handle));
+        cx.update_window(handle, |_, window, cx| window.click("project-a", cx)).unwrap();
+        assert!(!rows(cx, handle));
+        assert_eq!(crate::layout::load().collapsed, [std::path::PathBuf::from("/a")]);
+        let restarted = window(cx, &model);
+        assert!(!rows(cx, restarted));
+        cx.update_window(handle, |_, window, cx| window.click("project-a", cx)).unwrap();
+        assert!(rows(cx, handle));
+        assert!(crate::layout::load().collapsed.is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn the_more_button_shows_on_the_selected_or_hovered_row_and_opens_the_menu(cx: &mut TestAppContext) {
+        let (handle, model) = open(cx, Kind::Isolated, Phase::Ready);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.find("row-menu-1").visible());
+            assert!(!window.find("row-menu-2").visible());
+            window.hover("workspace-2", cx);
+            assert!(window.find("row-menu-2").visible());
+            assert!(window.try_find("popup-menu").is_none());
+            window.click("more-2", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("popup-menu").is_some());
+        })
+        .unwrap();
+        assert_eq!(model.read_with(cx, |m, _| m.current), Some(1));
     }
 
     #[gpui_kit::test]
@@ -169,12 +258,14 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn only_an_isolated_workspace_shows_the_worktree_icon(cx: &mut TestAppContext) {
-        for (kind, icon) in [(Kind::Isolated, true), (Kind::Folder, false)] {
+    fn a_workspace_shows_a_worktree_or_a_folder_icon_for_its_kind(cx: &mut TestAppContext) {
+        for (kind, worktree) in [(Kind::Isolated, true), (Kind::Folder, false)] {
             let (handle, _) = open(cx, kind, Phase::Ready);
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                assert_eq!(window.try_find("worktree-1").is_some(), icon);
+                assert_eq!(window.try_find("worktree-1").is_some(), worktree);
+                assert_eq!(window.find(if worktree { "worktree-1" } else { "folder-1" }).label(), Some(if worktree { "Isolated workspace" } else { "In the repo folder" }));
+                assert_eq!(window.try_find("folder-1").is_some(), !worktree);
                 assert!(window.try_find("status-1").is_none());
             })
             .unwrap();

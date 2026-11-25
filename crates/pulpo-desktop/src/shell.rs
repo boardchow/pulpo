@@ -67,6 +67,15 @@ impl Shell {
         .detach();
     }
 
+    pub fn toggle_group(&mut self, repo: PathBuf, cx: &mut Context<Self>) {
+        match self.layout.collapsed.iter().position(|r| *r == repo) {
+            Some(ix) => _ = self.layout.collapsed.remove(ix),
+            None => self.layout.collapsed.push(repo),
+        }
+        layout::save(&self.layout);
+        cx.notify();
+    }
+
     fn change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Model)) {
         self.model.update(cx, |m, cx| {
             f(m);
@@ -170,7 +179,7 @@ impl Render for Shell {
                         layout::save(&this.layout);
                     });
                 })
-                .child(resizable_panel().size(size(0).unwrap_or(px(220.))).fixed().child(sidebar::render(&self.model, cx)))
+                .child(resizable_panel().size(size(0).unwrap_or(px(220.))).fixed().child(sidebar::render(&self.model, &self.layout.collapsed, cx)))
                 .child(resizable_panel().when_some(size(1), |panel, size| panel.size(size)).child(chat))
                 .child(resizable_panel().when_some(size(2), |panel, size| panel.size(size)).child(panel))
                 .into_any_element()

@@ -1,4 +1,5 @@
 use std::fs;
+use std::path::PathBuf;
 
 use pulpo_server::paths::state_dir;
 use serde::{Deserialize, Serialize};
@@ -8,6 +9,7 @@ use serde::{Deserialize, Serialize};
 pub struct Layout {
     pub current: Option<u64>,
     pub divider: Vec<f32>,
+    pub collapsed: Vec<PathBuf>,
 }
 
 pub fn load() -> Layout {
@@ -37,8 +39,9 @@ mod tests {
     #[test]
     fn layout_round_trips() {
         pulpo_server::paths::use_test_root(&scratch("layout"));
-        save(&Layout { current: Some(4), divider: vec![220., 640., 420.] });
-        assert_eq!(load(), Layout { current: Some(4), divider: vec![220., 640., 420.] });
+        let layout = Layout { current: Some(4), divider: vec![220., 640., 420.], collapsed: vec!["/code/shop".into()] };
+        save(&layout);
+        assert_eq!(load(), layout);
     }
 
     #[test]

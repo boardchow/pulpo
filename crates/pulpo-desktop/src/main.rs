@@ -44,7 +44,8 @@ impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
         match path {
             "pulpo.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/pulpo.svg")))),
-            "icons/git-branch.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/icons/git-branch.svg")))),
+            "worktree.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/worktree.svg")))),
+            "folder.svg" => Ok(Some(Cow::Borrowed(include_bytes!("../assets/folder.svg")))),
             _ => gpui_kit::assets::Assets.load(path),
         }
     }
