@@ -1238,8 +1238,8 @@ pub(crate) mod tests {
         let clean = format!("docker rm -f {tag}-from {tag}-to >/dev/null 2>&1; docker volume rm {tag} {tag}-main {tag}-mine >/dev/null 2>&1");
         sh(&clean);
         let made = sh(&format!(
-            "set -e\ndocker volume create {tag}\ndocker volume create --label com.docker.compose.project=shop {tag}-main\n\
-             docker volume create --label com.docker.compose.project=shop-a {tag}-mine\n\
+            "set -e\ndocker volume create {tag}\ndocker volume create --label com.docker.compose.project={tag}-shop {tag}-main\n\
+             docker volume create --label com.docker.compose.project={tag}-shop-a {tag}-mine\n\
              docker run --rm -v {tag}:/data alpine:3.20 sh -c 'echo kept > /data/f; cp /data/f /data/g'\n\
              docker run --rm -v {tag}-main:/data alpine:3.20 sh -c 'echo main > /data/f'\n\
              docker create --name {tag}-from -v {tag}:/data alpine:3.20"
@@ -1247,7 +1247,7 @@ pub(crate) mod tests {
         assert!(made.0, "{}", made.1);
         let copy_into = |volume: &str| {
             sh(&format!("docker rm -f {tag}-to >/dev/null 2>&1; docker create --name {tag}-to -v {volume}:/data alpine:3.20 >/dev/null"));
-            sh(&format!("{COPY_VOLUMES}copy_volumes {tag}-from {tag}-to shop-a"))
+            sh(&format!("{COPY_VOLUMES}copy_volumes {tag}-from {tag}-to {tag}-shop-a"))
         };
         let read = |volume: &str| sh(&format!("docker run --rm -v {volume}:/data alpine:3.20 cat /data/f")).1.trim().to_string();
         for (volume, kept) in [(tag.clone(), "kept"), (format!("{tag}-main"), "main")] {
