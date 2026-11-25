@@ -1,136 +1,174 @@
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Read as _, Seek as _, SeekFrom};
-use std::ops::Range;
 use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use gpui_kit::component::button::Button;
-use gpui_kit::component::spinner::Spinner;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex, v_flex};
-use gpui_kit::{AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement, ListHorizontalSizingBehavior, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, UniformListScrollHandle, Window, div, uniform_list};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Size, h_flex, v_flex};
+use gpui_kit::{AnyElement, AppContext as _, Context, Entity, FollowMode, InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, div, list, px};
 use pulpo_server::scripts;
 use pulpo_server::workspaces::{Kind, Phase, Workspace, without_escapes};
 
+use crate::spin::Spin;
+
 const MAX_LINES: usize = 5000;
+const MAX_READ: u64 = 1 << 20;
+const MAX_PARTIAL: usize = 4096;
 const POLL: Duration = Duration::from_millis(300);
 
 #[derive(Default)]
-pub struct Tail {
+pub struct Parser {
     inode: u64,
     offset: u64,
     pending: Vec<u8>,
-    pub lines: VecDeque<String>,
 }
 
-pub struct Chunk {
-    inode: u64,
-    from: u64,
-    bytes: Vec<u8>,
+#[derive(Default, Debug)]
+pub struct Update {
+    pub restart: bool,
+    pub lines: Vec<String>,
+    pub partial: String,
 }
 
-pub fn read_since(path: &Path, inode: u64, offset: u64) -> Option<Chunk> {
-    let mut file = File::open(path).ok()?;
-    let meta = file.metadata().ok()?;
-    let from = if meta.ino() != inode || meta.len() < offset { 0 } else { offset };
-    let mut bytes = Vec::new();
-    file.seek(SeekFrom::Start(from)).ok()?;
-    file.read_to_end(&mut bytes).ok()?;
-    Some(Chunk { inode: meta.ino(), from, bytes })
+fn render_line(bytes: &[u8]) -> String {
+    let text = String::from_utf8_lossy(bytes);
+    text.split('\r').rev().map(without_escapes).find(|segment| !segment.is_empty()).unwrap_or_default()
 }
 
-impl Tail {
-    pub fn cursor(&self) -> (u64, u64) {
-        (self.inode, self.offset)
-    }
-
-    pub fn push(&mut self, chunk: Chunk) -> bool {
-        let restarted = chunk.from != self.offset;
-        if restarted {
-            self.lines.clear();
+impl Parser {
+    pub fn read(&mut self, path: &Path) -> Option<Update> {
+        let mut file = File::open(path).ok()?;
+        let meta = file.metadata().ok()?;
+        let replaced = meta.ino() != self.inode || meta.len() < self.offset;
+        let restart = replaced && self.inode != 0;
+        if replaced {
+            self.offset = 0;
             self.pending.clear();
         }
-        let before = self.lines.len();
-        self.inode = chunk.inode;
-        self.offset = chunk.from + chunk.bytes.len() as u64;
-        self.pending.extend(chunk.bytes);
-        while let Some(end) = self.pending.iter().position(|&b| b == b'\n') {
-            let line: Vec<u8> = self.pending.drain(..=end).collect();
-            let text = String::from_utf8_lossy(&line[..end]);
-            let last_redraw = text.trim_end_matches('\r').rsplit('\r').next().unwrap_or_default();
-            self.lines.push_back(without_escapes(last_redraw));
-            if self.lines.len() > MAX_LINES {
-                self.lines.pop_front();
-            }
+        self.inode = meta.ino();
+        let from = self.offset.max(meta.len().saturating_sub(MAX_READ));
+        let mut bytes = Vec::new();
+        file.seek(SeekFrom::Start(from)).ok()?;
+        file.read_to_end(&mut bytes).ok()?;
+        if from > self.offset {
+            self.pending.clear();
+            let first_line = bytes.iter().position(|&b| b == b'\n').map_or(bytes.len(), |end| end + 1);
+            bytes.drain(..first_line);
         }
-        restarted || self.lines.len() != before
+        self.offset = from + bytes.len() as u64;
+        self.pending.extend(bytes);
+
+        let (mut ends, mut done) = (Vec::new(), 0);
+        for (ix, _) in self.pending.iter().enumerate().filter(|(_, b)| **b == b'\n') {
+            ends.push((done, ix));
+            done = ix + 1;
+        }
+        let lines = ends[ends.len().saturating_sub(MAX_LINES)..].iter().map(|&(start, end)| render_line(&self.pending[start..end])).collect();
+        self.pending.drain(..done);
+        let excess = self.pending.len().saturating_sub(MAX_PARTIAL);
+        self.pending.drain(..excess);
+        Some(Update { restart, lines, partial: render_line(&self.pending) })
     }
 }
 
 pub struct LogView {
-    pub tail: Tail,
-    scroll: UniformListScrollHandle,
+    pub lines: VecDeque<String>,
+    pub partial: String,
+    pub state: ListState,
+    pub live: bool,
     _poll: Task<()>,
 }
 
 impl LogView {
-    pub fn new(path: PathBuf, cx: &mut Context<Self>) -> Self {
+    pub fn new(path: PathBuf, live: bool, cx: &mut Context<Self>) -> Self {
         let _poll = cx.spawn(async move |this, cx| {
+            let mut parser = Parser::default();
             loop {
-                let Ok((inode, offset)) = this.read_with(cx, |view, _| view.tail.cursor()) else { break };
                 let read = path.clone();
-                let chunk = cx.background_spawn(async move { read_since(&read, inode, offset) }).await;
-                if this.update(cx, |view, cx| chunk.map_or((), |chunk| view.append(chunk, cx))).is_err() {
+                let (back, update) = cx
+                    .background_spawn(async move {
+                        let update = parser.read(&read);
+                        (parser, update)
+                    })
+                    .await;
+                parser = back;
+                let Ok(live) = this.update(cx, |view, cx| {
+                    if let Some(update) = update {
+                        view.apply(update, cx);
+                    }
+                    view.live
+                }) else {
+                    break;
+                };
+                if !live {
                     break;
                 }
                 cx.background_executor().timer(POLL).await;
             }
         });
-        Self { tail: Tail::default(), scroll: UniformListScrollHandle::new(), _poll }
+        let state = ListState::new(0, ListAlignment::Top, px(400.));
+        state.set_follow_mode(FollowMode::Tail);
+        Self { lines: VecDeque::new(), partial: String::new(), state, live, _poll }
     }
 
-    fn append(&mut self, chunk: Chunk, cx: &mut Context<Self>) {
-        let following = self.scroll.is_scrolled_to_end() != Some(false);
-        if self.tail.push(chunk) {
-            if following {
-                self.scroll.scroll_to_bottom();
-            }
-            cx.notify();
+    fn apply(&mut self, update: Update, cx: &mut Context<Self>) {
+        if !update.restart && update.lines.is_empty() && update.partial == self.partial {
+            return;
         }
+        if update.restart {
+            self.lines.clear();
+            self.partial.clear();
+            self.state.reset(0);
+        }
+        let rows = |partial: &str| usize::from(!partial.is_empty());
+        let (old_lines, old_rows) = (self.lines.len(), rows(&self.partial));
+        let added = update.lines.len();
+        self.lines.extend(update.lines);
+        self.partial = update.partial;
+        self.state.splice(old_lines..old_lines + old_rows, added + rows(&self.partial));
+        let excess = self.lines.len().saturating_sub(MAX_LINES);
+        if excess > 0 {
+            self.lines.drain(..excess);
+            self.state.splice(0..excess, 0);
+        }
+        cx.notify();
     }
 }
 
 impl Render for LogView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let lines = |this: &mut Self, range: Range<usize>, _: &mut Window, _: &mut Context<Self>| {
-            range.map(|ix| div().h_4().whitespace_nowrap().child(this.tail.lines[ix].clone())).collect::<Vec<_>>()
+        let row = |this: &mut Self, ix: usize, _: &mut Window, _: &mut Context<Self>| {
+            let text = this.lines.get(ix).unwrap_or(&this.partial).clone();
+            div().w_full().min_h_4().child(text).into_any_element()
         };
-        div().size_full().px_3().py_2().font_family(cx.theme().mono_font_family.clone()).text_xs().child(
-            uniform_list("log-lines", self.tail.lines.len(), cx.processor(lines))
-                .track_scroll(&self.scroll)
-                .with_horizontal_sizing_behavior(ListHorizontalSizingBehavior::Unconstrained)
-                .size_full(),
-        )
+        div().size_full().px_3().py_2().font_family(cx.theme().mono_font_family.clone()).text_xs().child(list(self.state.clone(), cx.processor(row)).size_full())
     }
+}
+
+pub fn busy(phase: &Phase) -> bool {
+    matches!(phase, Phase::Creating { .. } | Phase::SettingUp { .. } | Phase::Removing { .. })
 }
 
 pub fn log_path(ws: &Workspace) -> Option<PathBuf> {
     match &ws.phase {
         Phase::Creating { .. } => None,
         Phase::SettingUp { log, .. } | Phase::SetupFailed { log } | Phase::Removing { log, .. } | Phase::RemoveFailed { log } => Some(log.clone()),
-        Phase::Ready => ws.worktree.as_ref().filter(|_| ws.kind == Kind::Isolated).map(|wt| scripts::log_path("setup", &wt.project)).filter(|log| log.exists()),
+        Phase::Ready => ws.worktree.as_ref().filter(|_| ws.kind == Kind::Isolated).map(|wt| scripts::log_path("setup", &wt.project)),
     }
 }
 
 pub fn live(ws: &Workspace, view: Option<&Entity<LogView>>, close: Option<Button>, cx: &gpui_kit::App) -> AnyElement {
     let theme = cx.theme();
+    let spin = || Spin::new("log-spin", Size::Small, theme.muted_foreground).into_any_element();
+    let alert = || Icon::new(IconName::TriangleAlert).small().text_color(theme.danger).into_any_element();
     let (lead, text) = match &ws.phase {
-        Phase::Creating { .. } => (Spinner::new().small().into_any_element(), "Creating the worktree and copying files".to_string()),
-        Phase::SettingUp { .. } => (Spinner::new().small().into_any_element(), format!("Setting up {}", ws.label)),
-        Phase::Removing { .. } => (Spinner::new().small().into_any_element(), format!("Removing {}", ws.label)),
-        Phase::SetupFailed { .. } => (Icon::new(IconName::TriangleAlert).small().text_color(theme.danger).into_any_element(), "Setup failed".to_string()),
-        Phase::RemoveFailed { .. } => (Icon::new(IconName::TriangleAlert).small().text_color(theme.danger).into_any_element(), "Removal failed".to_string()),
+        Phase::Creating { .. } => (spin(), "Creating the worktree and copying files".to_string()),
+        Phase::SettingUp { .. } => (spin(), format!("Setting up {}", ws.label)),
+        Phase::Removing { .. } => (spin(), format!("Removing {}", ws.label)),
+        Phase::SetupFailed { .. } => (alert(), "Setup failed".to_string()),
+        Phase::RemoveFailed { .. } => (alert(), "Removal failed".to_string()),
         Phase::Ready => (Icon::new(IconName::Info).small().text_color(theme.muted_foreground).into_any_element(), "Setup log".to_string()),
     };
     let header = h_flex().id("log-header").test_support().aria_label(text.clone()).gap_2().px_3().py_2().border_b_1().border_color(theme.border).text_sm().child(lead).child(div().flex_1().child(text)).children(close);
@@ -140,6 +178,9 @@ pub fn live(ws: &Workspace, view: Option<&Entity<LogView>>, close: Option<Button
 #[cfg(test)]
 mod tests {
     use std::io::Write as _;
+    use std::time::Instant;
+
+    use gpui_kit::test::TestWindowExt as _;
 
     use super::*;
 
@@ -149,102 +190,158 @@ mod tests {
         dir.join("setup.log")
     }
 
-    fn advance(tail: &mut Tail, path: &Path) -> bool {
-        let (inode, offset) = tail.cursor();
-        read_since(path, inode, offset).is_some_and(|chunk| tail.push(chunk))
-    }
-
-    fn lines(tail: &Tail) -> Vec<&str> {
-        tail.lines.iter().map(String::as_str).collect()
+    fn read(parser: &mut Parser, path: &Path) -> (Vec<String>, String, bool) {
+        let update = parser.read(path).unwrap();
+        (update.lines, update.partial, update.restart)
     }
 
     #[test]
-    fn appends_only_the_new_bytes_and_waits_for_a_whole_line() {
+    fn sends_only_the_new_lines_and_the_unfinished_one_apart() {
         let path = temp("append");
         std::fs::write(&path, "one\ntw").unwrap();
-        let mut tail = Tail::default();
-        assert!(advance(&mut tail, &path));
-        assert_eq!(lines(&tail), ["one"]);
-        std::fs::write(&path, "one\ntwo\nthree\n").unwrap();
-        assert!(advance(&mut tail, &path));
-        assert_eq!(lines(&tail), ["one", "two", "three"]);
-        assert!(!advance(&mut tail, &path));
+        let mut parser = Parser::default();
+        assert_eq!(read(&mut parser, &path), (vec!["one".into()], "tw".into(), false));
+        std::fs::write(&path, "one\ntwo\nthree\nfou").unwrap();
+        assert_eq!(read(&mut parser, &path), (vec!["two".into(), "three".into()], "fou".into(), false));
+        assert_eq!(read(&mut parser, &path), (vec![], "fou".into(), false));
     }
 
     #[test]
     fn restarts_when_the_file_shrinks_or_is_replaced() {
         let path = temp("restart");
         std::fs::write(&path, "old line one\nold line two\n").unwrap();
-        let mut tail = Tail::default();
-        advance(&mut tail, &path);
+        let mut parser = Parser::default();
+        read(&mut parser, &path);
         std::fs::write(&path, "new\n").unwrap();
-        assert!(advance(&mut tail, &path));
-        assert_eq!(lines(&tail), ["new"]);
+        assert_eq!(read(&mut parser, &path), (vec!["new".into()], String::new(), true));
         std::fs::remove_file(&path).unwrap();
         std::fs::write(&path, "replaced file with more text\nand more\n").unwrap();
-        assert!(advance(&mut tail, &path));
-        assert_eq!(lines(&tail), ["replaced file with more text", "and more"]);
+        assert_eq!(read(&mut parser, &path), (vec!["replaced file with more text".into(), "and more".into()], String::new(), true));
     }
 
     #[test]
-    fn strips_escapes_keeps_the_last_carriage_return_redraw_and_decodes_lossily() {
+    fn strips_escapes_keeps_the_last_redraw_and_decodes_lossily() {
         let path = temp("escapes");
-        std::fs::write(&path, b"\x1b[32m\xe2\x9c\x93 done\x1b[0m\n\x1b[?25l\rstep 1\r\x1b[2Kstep 2\r\nbad \xff\n").unwrap();
-        let mut tail = Tail::default();
-        advance(&mut tail, &path);
-        assert_eq!(lines(&tail), ["\u{2713} done", "step 2", "bad \u{fffd}"]);
-    }
-
-    #[test]
-    fn keeps_the_last_5000_lines() {
-        let path = temp("cap");
-        std::fs::write(&path, (1..=5100).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
-        let mut tail = Tail::default();
-        advance(&mut tail, &path);
-        assert_eq!(tail.lines.len(), 5000);
-        assert_eq!((tail.lines.front().unwrap().as_str(), tail.lines.back().unwrap().as_str()), ("line 101", "line 5100"));
+        std::fs::write(&path, b"\x1b[32m\xe2\x9c\x93 done\x1b[0m\n\x1b[?25l\rstep 1\r\x1b[2Kstep 2\r\nbad \xff\n\rcurl 10%\rcurl 50%\r").unwrap();
+        let (lines, partial, _) = read(&mut Parser::default(), &path);
+        assert_eq!((lines, partial.as_str()), (vec!["\u{2713} done".into(), "step 2".into(), "bad \u{fffd}".into()], "curl 50%"));
     }
 
     #[test]
     fn a_missing_file_changes_nothing() {
-        let mut tail = Tail::default();
-        assert!(!advance(&mut tail, Path::new("/nowhere/setup.log")));
+        assert!(Parser::default().read(Path::new("/nowhere/setup.log")).is_none());
     }
 
-    #[gpui_kit::test]
-    fn follows_the_end_until_scrolled_up_and_again_once_back_at_the_bottom(cx: &mut gpui_kit::TestAppContext) {
-        use gpui_kit::test::TestWindowExt as _;
-        use gpui_kit::{point, px};
+    #[test]
+    fn a_big_log_is_read_from_its_last_megabyte_in_linear_time() {
+        let path = temp("big");
+        let mut file = std::io::BufWriter::new(File::create(&path).unwrap());
+        for n in 0..1_000_000 {
+            writeln!(file, "line {n}").unwrap();
+        }
+        write!(file, "{}", "x".repeat(2 << 20)).unwrap();
+        file.flush().unwrap();
+        let started = Instant::now();
+        let (lines, partial, _) = read(&mut Parser::default(), &path);
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        assert!(lines.is_empty() && partial.len() <= MAX_PARTIAL);
+
+        std::fs::write(&path, (0..1_000_000).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
+        let started = Instant::now();
+        let (lines, _, _) = read(&mut Parser::default(), &path);
+        assert!(started.elapsed() < Duration::from_secs(1), "{:?}", started.elapsed());
+        assert_eq!(lines.len(), MAX_LINES);
+        assert_eq!(lines.last().map(String::as_str), Some("line 999999"));
+        assert!(lines.iter().all(|l| l.starts_with("line ") && l[5..].parse::<u32>().is_ok()));
+    }
+
+    fn view<'a>(cx: &'a mut gpui_kit::TestAppContext, name: &str, text: String, live: bool) -> (Entity<LogView>, PathBuf, &'a mut gpui_kit::VisualTestContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
         });
-        let path = temp("follow");
-        let numbered = |range: Range<usize>| range.map(|n| format!("line {n}\n")).collect::<String>();
-        std::fs::write(&path, numbered(0..300)).unwrap();
-        let (view, cx) = cx.add_window_view(|_, cx| LogView::new(path.clone(), cx));
-        let settle = |cx: &mut gpui_kit::VisualTestContext| {
-            for _ in 0..2 {
-                cx.executor().advance_clock(POLL * 2);
-                cx.run_until_parked();
-                cx.update(|window, cx| window.render_frame(cx));
-            }
-        };
-        let append = |range: Range<usize>| std::fs::OpenOptions::new().append(true).open(&path).unwrap().write_all(numbered(range).as_bytes()).unwrap();
-        let scroll = view.read_with(cx, |v, _| v.scroll.clone());
-        settle(cx);
-        assert_eq!(scroll.is_scrolled_to_end(), Some(true));
+        let path = temp(name);
+        std::fs::write(&path, text).unwrap();
+        let p = path.clone();
+        let (view, cx) = cx.add_window_view(|_, cx| LogView::new(p, live, cx));
+        (view, path, cx)
+    }
 
-        scroll.0.borrow().base_handle.set_offset(point(px(0.), px(-100.)));
-        append(300..310);
-        settle(cx);
-        assert_eq!(scroll.is_scrolled_to_end(), Some(false));
+    fn settle(cx: &mut gpui_kit::VisualTestContext) {
+        for _ in 0..2 {
+            cx.executor().advance_clock(POLL * 2);
+            cx.run_until_parked();
+            cx.update(|window, cx| window.render_frame(cx));
+        }
+    }
 
-        let bottom = -scroll.0.borrow().base_handle.max_offset().y;
-        scroll.0.borrow().base_handle.set_offset(point(px(0.), bottom));
-        append(310..320);
+    fn append(path: &Path, text: &str) {
+        std::fs::OpenOptions::new().append(true).open(path).unwrap().write_all(text.as_bytes()).unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn follows_the_end_until_scrolled_up_and_again_once_back_at_the_bottom(cx: &mut gpui_kit::TestAppContext) {
+        let numbered = |range: std::ops::Range<usize>| range.map(|n| format!("line {n}\n")).collect::<String>();
+        let (view, path, cx) = view(cx, "follow", numbered(0..300), true);
+        let state = view.read_with(cx, |v, _| v.state.clone());
         settle(cx);
-        assert_eq!(scroll.is_scrolled_to_end(), Some(true));
-        assert_eq!(view.read_with(cx, |v, _| v.tail.lines.len()), 320);
+        assert!(state.is_following_tail());
+
+        state.scroll_by(px(-100.));
+        settle(cx);
+        append(&path, &numbered(300..310));
+        settle(cx);
+        assert!(!state.is_following_tail());
+
+        state.scroll_by(px(1e6));
+        settle(cx);
+        append(&path, &numbered(310..320));
+        settle(cx);
+        assert!(state.is_following_tail());
+        assert_eq!(view.read_with(cx, |v, _| v.lines.len()), 320);
+    }
+
+    #[gpui_kit::test]
+    fn shows_the_unfinished_line_as_a_last_row_replaced_when_it_ends(cx: &mut gpui_kit::TestAppContext) {
+        let (view, path, cx) = view(cx, "partial", "one\ntw".into(), true);
+        settle(cx);
+        assert_eq!(view.read_with(cx, |v, _| (v.lines.len(), v.partial.clone(), v.state.item_count())), (1, "tw".into(), 2));
+        append(&path, "o\n");
+        settle(cx);
+        assert_eq!(view.read_with(cx, |v, _| (v.lines.iter().cloned().collect::<Vec<_>>(), v.partial.clone(), v.state.item_count())), (vec!["one".into(), "two".into()], String::new(), 2));
+    }
+
+    #[gpui_kit::test]
+    fn stops_polling_once_the_log_is_no_longer_live(cx: &mut gpui_kit::TestAppContext) {
+        let (view, path, cx) = view(cx, "still", "a\n".into(), false);
+        settle(cx);
+        append(&path, "b\n");
+        settle(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.lines.iter().cloned().collect::<Vec<_>>()), ["a"]);
+    }
+
+    #[gpui_kit::test]
+    fn does_one_last_read_when_the_log_stops_being_live(cx: &mut gpui_kit::TestAppContext) {
+        let (view, path, cx) = view(cx, "lastread", "a\n".into(), true);
+        settle(cx);
+        append(&path, "b\n");
+        view.update(cx, |v, _| v.live = false);
+        settle(cx);
+        append(&path, "c\n");
+        settle(cx);
+        assert_eq!(view.read_with(cx, |v, _| v.lines.iter().cloned().collect::<Vec<_>>()), ["a", "b"]);
+    }
+
+    #[gpui_kit::test]
+    fn the_poll_task_ends_with_the_view(cx: &mut gpui_kit::TestAppContext) {
+        let (view, _, cx) = view(cx, "dropped", "a\n".into(), true);
+        settle(cx);
+        let weak = view.downgrade();
+        cx.update(|window, _| window.remove_window());
+        drop(view);
+        cx.run_until_parked();
+        cx.executor().advance_clock(POLL * 3);
+        cx.run_until_parked();
+        assert!(weak.upgrade().is_none());
     }
 }

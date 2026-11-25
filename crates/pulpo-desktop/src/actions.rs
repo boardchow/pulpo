@@ -149,7 +149,6 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
-            cx.set_reduce_motion(true);
         });
         let (link, sent) = client::recorder();
         let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![], current: None, link: Some(link), connected: true, upgraded: false, pending: None }));

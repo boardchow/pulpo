@@ -22,6 +22,8 @@ pub struct Shell {
     layout: Layout,
     log: Option<(PathBuf, Entity<LogView>)>,
     log_open: bool,
+    has_log: bool,
+    log_key: Option<(u64, std::mem::Discriminant<Phase>)>,
     focus: FocusHandle,
 }
 
@@ -34,10 +36,35 @@ impl Shell {
                 this.log_open = false;
                 layout::save(&this.layout);
             }
+            this.refresh_has_log(cx);
             cx.notify();
         })
         .detach();
-        Self { model, tab: 0, layout: layout::load(), log: None, log_open: false, focus: cx.focus_handle() }
+        let mut this = Self { model, tab: 0, layout: layout::load(), log: None, log_open: false, has_log: false, log_key: None, focus: cx.focus_handle() };
+        this.refresh_has_log(cx);
+        this
+    }
+
+    fn refresh_has_log(&mut self, cx: &mut Context<Self>) {
+        let current = self.model.read(cx).current();
+        let key = current.map(|ws| (ws.id, std::mem::discriminant(&ws.phase)));
+        if key == self.log_key {
+            return;
+        }
+        self.log_key = key;
+        self.has_log = false;
+        let Some(path) = current.filter(|ws| ws.phase == Phase::Ready).and_then(setup_log::log_path) else { return };
+        cx.spawn(async move |this, cx| {
+            let exists = cx.background_spawn(async move { path.exists() }).await;
+            this.update(cx, |this, cx| {
+                if this.log_key == key {
+                    this.has_log = exists;
+                    cx.notify();
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Model)) {
@@ -66,11 +93,16 @@ impl Render for Shell {
         let shows_log = current.as_ref().filter(|ws| self.log_open || ws.phase != Phase::Ready);
         let wanted = shows_log.and_then(setup_log::log_path);
         if self.log.as_ref().map(|(path, _)| path) != wanted.as_ref() {
-            self.log = wanted.map(|path| (path.clone(), cx.new(|cx| LogView::new(path, cx))));
+            let live = shows_log.is_some_and(|ws| setup_log::busy(&ws.phase));
+            self.log = wanted.map(|path| (path.clone(), cx.new(|cx| LogView::new(path, live, cx))));
+        }
+        if let (Some((_, view)), Some(ws)) = (&self.log, shows_log) {
+            let live = setup_log::busy(&ws.phase);
+            view.update(cx, |view, _| view.live = live);
         }
         let setup_log_button = current
             .as_ref()
-            .filter(|ws| ws.phase == Phase::Ready && !self.log_open && setup_log::log_path(ws).is_some())
+            .filter(|ws| ws.phase == Phase::Ready && !self.log_open && self.has_log)
             .map(|_| Button::new("setup-log").ghost().small().label("Setup log").mr_3().on_click(cx.listener(|this, _, _, cx| {
                 this.log_open = true;
                 cx.notify();
@@ -202,12 +234,14 @@ mod tests {
             std::fs::create_dir_all(setup_log.parent().unwrap()).unwrap();
             std::fs::write(&setup_log, text).unwrap();
         }
-        cx.update(|cx| {
+        let opened = cx.update(|cx| {
             let model = cx.new(|_| Model { workspaces: vec![ws], current: Some(1), link: None, connected: true, upgraded: false, pending: None });
             let bounds = Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) };
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
             gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| Shell::new(model, cx))).unwrap()
-        })
+        });
+        cx.run_until_parked();
+        opened
     }
 
     fn shown(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) -> (Option<String>, bool, bool) {
@@ -219,7 +253,7 @@ mod tests {
     }
 
     fn lines(cx: &mut TestAppContext, shell: &Entity<Shell>) -> Vec<String> {
-        shell.read_with(cx, |shell, cx| shell.log.as_ref().map(|(_, view)| view.read(cx).tail.lines.iter().cloned().collect()).unwrap_or_default())
+        shell.read_with(cx, |shell, cx| shell.log.as_ref().map(|(_, view)| view.read(cx).lines.iter().cloned().collect()).unwrap_or_default())
     }
 
     #[gpui_kit::test]
@@ -250,14 +284,35 @@ mod tests {
         assert_eq!(lines(cx, &shell), ["git", "npm install", "done"]);
 
         let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        let view = shell.read_with(cx, |shell, _| shell.log.as_ref().unwrap().1.downgrade());
         cx.update(|cx| {
             model.update(cx, |m, cx| {
                 m.workspaces[0].phase = Phase::Ready;
                 cx.notify();
             })
         });
+        cx.run_until_parked();
         assert_eq!(shown(cx, handle), (None, true, false));
         assert!(lines(cx, &shell).is_empty());
+        cx.run_until_parked();
+        assert!(view.upgrade().is_none());
+    }
+
+    #[gpui_kit::test]
+    fn a_finished_phase_stops_the_tail(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |log| Phase::SettingUp { pid: 1, log }, Some("a\n"));
+        shown(cx, handle);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        let live = |cx: &mut TestAppContext| shell.read_with(cx, |shell, cx| shell.log.as_ref().unwrap().1.read(cx).live);
+        assert!(live(cx));
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.workspaces[0].phase = Phase::SetupFailed { log: pulpo_server::scripts::log_path("setup", "shop-fix") };
+                cx.notify();
+            })
+        });
+        shown(cx, handle);
+        assert!(!live(cx));
     }
 
     #[gpui_kit::test]

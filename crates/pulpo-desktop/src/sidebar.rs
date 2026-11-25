@@ -4,14 +4,14 @@ use gpui_kit::component::button::Button;
 use gpui_kit::component::menu::PopupMenuItem;
 use gpui_kit::component::sidebar::{Sidebar, SidebarGroup, SidebarHeader, SidebarMenu, SidebarMenuItem};
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::spinner::Spinner;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, Sizable as _, h_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, Entity, InteractiveElement as _, IntoElement, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div};
 use pulpo_server::workspaces::{Kind, Phase, Workspace};
 
 use crate::model::Model;
+use crate::spin::Spin;
 use crate::{actions, new_workspace};
 
 pub fn repo_name(repo: &Path) -> SharedString {
@@ -88,7 +88,7 @@ pub fn render(model: &Entity<Model>, cx: &App) -> Sidebar<SidebarGroup<SidebarMe
                             .when(isolated, |el| el.child(badge(format!("worktree-{id}"), "Isolated workspace", Icon::new(LucideIcon::GitBranch).xsmall().text_color(cx.theme().muted_foreground), None)))
                             .when_some(status, |el, status| {
                                 el.child(match status {
-                                    Status::Busy(text) => badge(format!("status-{id}"), text, Spinner::new().xsmall().color(cx.theme().muted_foreground), None).into_any_element(),
+                                    Status::Busy(text) => badge(format!("status-{id}"), text, Spin::new(format!("spin-{id}"), Size::XSmall, cx.theme().muted_foreground), None).into_any_element(),
                                     Status::Failed(text) => badge(format!("status-{id}"), text, Icon::new(IconName::TriangleAlert).xsmall().text_color(cx.theme().danger), Some((id, badge_model.clone()))).into_any_element(),
                                 })
                             })
@@ -110,7 +110,6 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
-            cx.set_reduce_motion(true);
         });
         let ws = Workspace { id: 1, label: "fix".into(), repo: "/a".into(), root: "/a".into(), kind, phase, worktree: None };
         let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![ws], current: Some(1), link: None, connected: true, upgraded: false, pending: None }));
@@ -131,6 +130,7 @@ mod tests {
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 assert_eq!(window.find("status-1").label(), Some(tooltip));
+                assert!(window.simulate_next_frame(cx) > 0);
             })
             .unwrap();
         }

@@ -3,9 +3,10 @@ mod keys;
 mod layout;
 mod model;
 mod new_workspace;
-mod shell;
 mod setup_log;
+mod shell;
 mod sidebar;
+mod spin;
 mod theme;
 mod upgrade;
 
