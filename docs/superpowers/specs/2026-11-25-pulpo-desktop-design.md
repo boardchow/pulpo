@@ -182,13 +182,13 @@ and its checkout. It is listed in the sidebar under its repository.
 **Creating** ("+ New workspace", ⌘N) is one dialog:
 
 - Repository: the projects first (repositories already used), then repositories found under the home folder.
-- Name.
-- Branch: optional; defaults to `<user>/<name>`.
-- Kind: Isolated or In the repo folder.
+- Isolated: a switch, off by default (the workspace is then the repo folder). On, it shows:
+  - Name.
+  - Branch: optional; defaults to `<user>/<name>`.
 - Agent: defaults to the last one used.
 
-The workspace appears at once and sets up in the background, showing "setting up" and then "setup failed" if it
-did, with the log one click away. The chat can be used while setup runs.
+The workspace appears at once and sets up in the background, showing a spinner and then an alert icon if it
+failed, with the log one click away. The chat can be used while setup runs.
 
 **What is ported from Pulpo's `worktree.rs`, keeping its behavior**
 
