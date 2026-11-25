@@ -1,0 +1,477 @@
+# Pulpo app: design
+
+Date: 2026-11-25. Status: reviewed, waiting for the owner's approval.
+
+## Intent
+
+Pulpo today is a Mac terminal app (Rust, ratatui) that runs coding agents side by side, each in an isolated
+workspace. Claude Desktop's Code tab now does most of what Pulpo does, with a nicer UI: a chat with the
+agent, terminals beside it, the changes as one scroll with line comments, a file browser, and a pull request
+it watches (new comments and CI failures reach the agent on their own).
+
+The catch is that it's Claude only, and closed. The owner wants the same experience in an app they own, so
+they can:
+
+- run any agent: Claude, Codex and Gemini today, whatever ships tomorrow;
+- add their own integrations later (Linear first);
+- keep only what they use, without the rest.
+
+The app is a native macOS GUI in Rust with GPUI and gpui-kit, in a new repository (`pulpo-app`). It replaces
+the Pulpo TUI over time. The TUI stays as it is until the app covers the owner's day.
+
+### The day it serves
+
+1. Pick a repository, click "New workspace" (isolated or in the repo folder), pick an agent.
+2. In the chat, run a skill (`/builder:start`) and paste a Linear ticket. The agent works.
+3. Watch the Changes tab while it works. Comment on lines, send the comments to the agent as one message.
+4. Run what the agent suggests in a terminal beside the chat. Usually one terminal, sometimes two or three
+   (the app running, gcloud, gh).
+5. Now and then, open Files to find or quickly edit, create, rename or delete a file by hand.
+6. The agent commits and opens the PR (through the owner's skills). From then on the app watches the PR: a
+   new review comment or a failing CI check arrives in the chat, and the agent proposes what to do.
+7. The sidebar shows each workspace's state and its PR (approved, merged), so progress is visible at a glance.
+
+## Goals
+
+- One window: sidebar of workspaces, a chat with the workspace's agent, and a tabbed panel (Changes, Files,
+  Terminal).
+- Any ACP agent, configured in a file, no code per agent.
+- Real isolation per workspace, including Docker: an agent's migration never touches another workspace or main.
+- Agents and terminals keep running when the app quits, crashes or is rebuilt.
+- PR status and PR feedback (comments, CI failures) delivered into the chat automatically.
+- As pleasant as Claude Desktop, in Pulpo Dark colors.
+
+## Non-goals (for this MVP)
+
+- Linear view or any ticket integration in the UI. Tickets are pasted; agents use their own Linear tools.
+- Review approvals, "N to review" counters, hunk marks (Pulpo has them; Claude's simpler model wins).
+- A settings screen, themes other than Pulpo Dark, Linux or Windows.
+- Running agents in VMs or containers.
+- A terminal-in-tabs mode or showing Changes and Terminal at the same time.
+- Git operations in the UI (commit, push, open PR). Agents and the owner's skills do git.
+
+## Anti-goals (a failure even if it works)
+
+- Being tied to one vendor's agent.
+- Quitting or rebuilding the app kills agents mid-task.
+- One workspace's agent breaking another's database, containers, ports or files.
+- Feature creep: every feature here earns its place in the day above.
+- Feeling slow: long chats, big diffs, or busy terminals that stutter.
+
+## Constraints
+
+- macOS 15+, Apple Silicon and Intel. Rust 1.92+ (gpui-kit's minimum).
+- gpui-kit 0.11 on its crates.io GPUI snapshot (`gpui-pre`). No dependency on Zed's git repository, no
+  overriding GPUI versions.
+- MIT license, like Pulpo. Zed's own crates (`terminal`, `terminal_view`, the agent panel) are GPL-3 and must
+  not be copied. `alacritty_terminal` and gpui-kit are Apache-2.0 and fine.
+- Coexists with the Pulpo TUI on the same machine until it retires (see "Coexistence").
+- ACP adapters for Claude and Codex are Node packages run with `npx`; Node is a prerequisite.
+- The repository adopts Pulpo's `AGENTS.md` coding rules (smallest complete change, almost no comments, no em
+  dash). *(Builder's call how to adapt the file.)*
+
+## Approaches considered
+
+### How the conversation is shown
+
+| Option | Trade-off |
+|---|---|
+| **Native chat over ACP (picked)** | A real chat UI with tool cards, diffs, permission buttons and attachable context; status comes exactly from the protocol. Limited to what ACP and each adapter expose. |
+| Agent CLI inside a terminal (Pulpo's model) | Every CLI works the day it ships, full fidelity. The "conversation" is just a terminal, and the app only knows what hooks tell it. |
+
+Picked because a native chat is the point of the app, and ACP is the open standard that Claude (adapter),
+Codex (adapter) and Gemini (native) all speak. A terminal stays one click away for anything an adapter lacks.
+
+### Where agents and terminals live
+
+| Option | Trade-off |
+|---|---|
+| **Background server (picked)** | Agents, terminals and the PR watcher survive quitting and rebuilding the app. More plumbing, but Pulpo already solved it. |
+| Everything in the app process | Simpler. Quitting stops agents mid-task; resuming depends on each adapter. |
+
+Picked because the app will be built with itself: without a server, every rebuild kills the agents writing it.
+
+### Relation to Pulpo
+
+| Option | Trade-off |
+|---|---|
+| **New repository, replaces Pulpo over time (picked)** | Free to shape the server around chats. Pulpo's non-UI code is ported. |
+| One repository, shared core, TUI and GUI as two clients | Both see the same terminals, but every server change must keep the TUI working, and the TUI needs an answer for chats. |
+
+### Isolation
+
+| Option | Trade-off |
+|---|---|
+| **Pulpo's model: worktree + own Compose project + own DB copy + own ports (picked)** | Seconds to create, already built and tested, solves the shared-migration problem. Native host services and localhost cookies stay shared. |
+| A VM per workspace (OrbStack, Lima, Apple `container`) | Total isolation, but slow to start, GBs each, credentials and the agent itself must live inside. |
+
+### Terminal emulation
+
+| Option | Trade-off |
+|---|---|
+| **`alacritty_terminal` + own GPUI element (picked)** | Proven under GPUI (Zed), reflow on resize, full VT, Apache-2.0. The drawing element is ours to write. |
+| Port Pulpo's `vt100` code | Reuses snapshots and input encoding, but no reflow on resize and weaker emulation. |
+| Ghostty's `libghostty-vt` | Best emulation, but a C library from a Zig build with a young API. |
+
+### Review model
+
+Claude's (picked): read, comment on lines, send. Pulpo's approvals and counter are dropped.
+
+## The design
+
+### Architecture
+
+```
+Pulpo.app
+├── app (GPUI + gpui-kit)        the window; a client of the server
+└── server (`serve`)             owns everything that runs
+    ├── workspaces               registry, worktrees, Compose, ports, scripts   (ported from Pulpo)
+    ├── terminals                PTY + alacritty_terminal per terminal          (PTY code ported)
+    ├── chats                    one ACP connection per chat, the transcript
+    ├── changes                  diff against the branch's base, file watching
+    └── PR watcher               `gh` polling per workspace with a branch
+```
+
+- One server per user account, on a Unix socket in the app's state folder (0600 in a 0700 folder), held by a
+  `flock`. The app starts it if it isn't running, detached in its own session so it outlives the app.
+- Several windows may attach at once; the last resize of a terminal wins.
+- **Upgrade in place** (Pulpo's design): the server reports its binary's path and build time; an app from the
+  same path built later asks it to upgrade. The server stops its readers, writes down every terminal (master
+  fd, pid, size, snapshot) and every chat (adapter pid and pipes, session id, transcript position), checks the
+  new binary can read that, then `execve`s itself with `--resume`. Agent processes and terminals stay its
+  children throughout. If the check or exec fails, it carries on as it was.
+- **An upgrade waits until every chat is idle** *(my call)*: no turn running, no permission request pending, no
+  partial message on the pipe. An ACP connection mid-turn has protocol state (open requests both ways) that
+  can't be handed over, but an idle one is just two pipes: the new server builds a fresh connection over the
+  same fds. While an upgrade is pending, the app shows "Update pending: waiting for N agents to finish" in the
+  title bar. The upgrade runs as soon as they're all idle. In the self-hosting case (an agent runs `make
+  install` inside its turn), it lands seconds after that turn ends. The server protocol stays
+  backward-compatible across adjacent builds, so a newer app works with the older server meanwhile.
+  This means the chats slice uses the `agent-client-protocol` crate as it is.
+- **Idle exit**: a minute after the last terminal, chat, window and running script are gone.
+- **Nesting**: an app started inside one of its own terminals uses a separate nested server.
+- The server crate and the app crate live in one Cargo workspace; the protocol between them is a shared crate.
+  The handshake (`Hello`, `Upgrade`) never changes shape, so any two builds can upgrade each other. *(Message
+  encoding is the builder's call; Pulpo uses length-framed messages plus raw terminal output frames.)*
+
+### Coexistence with the Pulpo TUI
+
+*(My call, so the two never collide while both exist.)*
+
+- Own state folder: `~/.local/state/pulpo-app/` (server socket, registry, transcripts, layout, logs).
+- Own config folder: `~/.config/pulpo-app/` (agents, projects).
+- Own workspaces folder: `~/.pulpo-app/workspaces/<repo>/<name>`.
+- Own port range: blocks of ten from 30000 (Pulpo uses 20000).
+- Shared on purpose:
+  - `.worktreeinclude` in the repository;
+  - Pulpo's per-repository settings `~/.config/pulpo/repos/<repo>.toml`, read when the app's own
+    `~/.config/pulpo-app/repos/<repo>.toml` doesn't exist yet, so existing setups carry over.
+
+### Workspaces
+
+A workspace is one isolated place for one agent, like a session in Claude Desktop: one chat, its terminals,
+and its checkout. It is listed in the sidebar under its repository.
+
+**Kinds**
+
+- **Isolated** (default): a git worktree on its own branch, plus its own Compose project, its own database copy
+  and its own block of ports.
+- **In the repo folder**: the repository's own checkout, no isolation, for quick questions. Several such
+  workspaces may share the same folder.
+
+**Creating** ("+ New workspace", ⌘N) is one dialog:
+
+- Repository: the projects first (repositories already used), then repositories found under the home folder.
+- Name.
+- Branch: optional; defaults to `<user>/<name>`.
+- Kind: Isolated or In the repo folder.
+- Agent: defaults to the last one used.
+
+The workspace appears at once and sets up in the background, showing "setting up" and then "setup failed" if it
+did, with the log one click away. The chat can be used while setup runs.
+
+**What is ported from Pulpo's `worktree.rs`, keeping its behavior**
+
+- The default branch from `origin/HEAD` (else `main` or `master`), fetched with a 5 s limit.
+- The branch name rules and refusal of a branch with its own commits.
+- `git worktree add --lock`, every git call with `GIT_TERMINAL_PROMPT=0` in its own session.
+- Includes: `.env*` (not examples), `.worktreeinclude`, the settings' include globs, the Rails guesses; cloned
+  with `clonefile`.
+- The port block, `PULPO_PORT`, `COMPOSE_PROJECT_NAME`, `PULPO_WORKSPACE_*` in every terminal's and agent's
+  environment.
+- The Compose override that mounts main's `.git` read-only into containers.
+- Setup: submodules, main's images tagged, main's database copied by streaming a dump, `docker compose up -d`,
+  the setup command.
+- Recipes, as Pulpo does them today:
+  - the guess (compose file; otherwise the lockfile's install);
+  - then the owner's per-repository TOML file in the config folder, written commented-out the first time.
+
+  Scripts come only from the owner's own config folder, never from the repository, so nothing needs a trust
+  prompt. Pulpo dropped its trust prompt and Conductor layers for that reason (commit 12ba337), and the app
+  follows.
+- Removal: the warning about what would be lost (uncommitted changes, commits not on any remote), teardown,
+  `compose down -v`, untagging, worktree removal, deleting the branch only if it's still at its start, the
+  override, the registry entry. If Docker fails, nothing more is deleted and the log is shown.
+
+**New: Reset database.** A workspace action that drops its database and copies main's again (the same
+streaming
+copy as setup), after a confirmation. For getting back to a clean state after an agent's migration.
+
+**Deleting** a workspace ends its chat and terminals, then runs removal as above. Deleting an "In the repo
+folder" workspace only ends its chat and terminals.
+
+### Agents
+
+Agents are entries in `~/.config/pulpo-app/agents.toml`, written on first run with Claude, Codex and Gemini:
+
+```toml
+[[agent]]
+name = "Claude"
+command = "npx"
+args = ["-y", "@agentclientprotocol/claude-agent-acp"]
+
+[[agent]]
+name = "Codex"
+command = "npx"
+args = ["-y", "@zed-industries/codex-acp"]
+
+[[agent]]
+name = "Gemini"
+command = "gemini"
+args = ["--experimental-acp"]
+```
+
+Fields: `name`, `command`, `args`, optional `env`. Package names and flags change; the builder verifies the
+current ones when writing the defaults. Adding an agent is editing this file.
+
+### Chats (ACP)
+
+The server is the ACP client, using the official `agent-client-protocol` Rust crate. Each workspace has one
+chat, started when the workspace is created.
+
+- The server spawns the agent's command in the workspace's folder, with the workspace's environment, and talks
+  ACP over its stdio. `initialize`, then `session/new` with the workspace folder as `cwd`.
+- The agent is fixed for the life of the chat. To use another agent, make another workspace.
+- **Agents keep running** for as long as their workspace exists, idle or not (the owner's choice). PR feedback
+  reaches them at once. Resuming is only a recovery path, after a reboot or a crash. With agents always
+  running, the server's idle exit only happens once no workspace has a chat or a terminal.
+- **Client capabilities** *(my call)*: the MVP does not offer the ACP file system or terminal capabilities.
+  Agents read, write and run commands with their own tools, which they all have; their tool-call updates still
+  carry the diffs and output the chat shows. Offering them later is additive.
+- **The transcript** is kept by the server: every prompt and every `session/update` in order, persisted per
+  chat. A window attaching gets it whole and then live updates. History never depends on the adapter.
+- **After a reboot or server death**: on next start, chats reattach with `session/resume` when the agent
+  advertises it, else `session/load` when it advertises `loadSession`, else the chat shows its transcript read
+  only with a "Continue in a new session" button (a new session in the same workspace, the old transcript kept
+  above).
+- **Status**, from the protocol:
+  - *working*: a prompt turn is running;
+  - *waiting*: a permission request is pending;
+  - *to read* (magenta): a turn ended and the owner hasn't looked since;
+  - *quiet*: otherwise.
+
+  The sidebar and the notifications use these.
+- **Open in terminal**: an action that opens a terminal in the workspace running the agent's own CLI on the same
+  session where the agent supports it (for Claude, `claude --resume <session id>`). Per-agent resume commands go
+  in `agents.toml` (`resume = ["claude", "--resume", "{session}"]`); without one the action is hidden.
+  Only a fallback: the two don't sync live.
+
+**What the chat view shows**
+
+- The owner's messages, and the agent's streamed replies rendered as Markdown with highlighted code blocks.
+- Tool calls as compact, collapsible cards: kind and title, status; an edit shows its diff inline; a command
+  shows its output.
+- The agent's plan, when it sends one, as a checklist that updates in place.
+- Permission requests as a card with the options the agent offers (allow, always, reject), answered with a
+  click.
+- A model picker and a mode picker in the composer when the agent offers them.
+- A composer with:
+  - `/` autocompletion of the agent's advertised commands, so the owner's skills are a few keystrokes;
+  - `@` to attach a file from the workspace;
+  - images by paste;
+  - Enter to send, Shift-Enter for a new line;
+  - a stop button while a turn runs (`session/cancel`).
+- Messages sent while a turn runs are queued and sent when it ends. *(My call.)*
+
+### The screen
+
+```
+┌──────────────┬─────────────────────────────┬──────────────────────────────────┐
+│ + New        │ pulpo / fnd-412 · PR #88 · ● CI running · 2 comments            │
+│              ├─────────────────────────────┬──────────────────────────────────┤
+│ PULPO        │ Chat                         │ [Changes 4] [Files] [Terminal ●] + │
+│ ● fnd-412 #88│                              │                                    │
+│ ● fix-scroll✓│  ...                         │  src/acp/session.rs  +84 −0        │
+│ BACKBONE     │                              │  12 + pub fn start(...)            │
+│ ○ esim merged│                              │     [comment] Kill the child...    │
+│              │ [Message Claude…   @  Sonnet]│                                    │
+└──────────────┴─────────────────────────────┴──────────────────────────────────┘
+```
+
+The mockup the owner approved is `.superpowers/brainstorm/52996-1795616012/content/layout-v2.html`.
+
+- **Sidebar** (left): "+ New workspace" on top, then the workspaces grouped by repository.
+  - Each row: a state dot (working: blue, glowing; waiting or to read: magenta; quiet: grey), the name, a PR
+    badge (`#88`, approved, changes requested, merged, closed, CI failing).
+  - Right-click: rename, reset database, open in Finder, delete.
+  - Rename changes only the name shown *(my call)*. The branch, folder, Compose project and environment keep the
+    name the workspace was created with. Renaming those is risky (open PR, volumes, running processes) and
+    isn't worth it.
+  - The app follows Pulpo's ordering: a workspace moves up when it starts waiting or working and stays put when
+    it calms down.
+- **Title bar**: repository / workspace, the branch, the PR number (click opens it on GitHub), CI state,
+  unresolved comment count.
+- **Chat** (middle): as above.
+- **Right panel** with tabs **Changes · Files · Terminal** and **+**. One tab visible at a time. Between the chat
+  and the panel, a draggable divider; its position is remembered. *(My call.)*
+- **Terminal tab indicator**: a pulsing dot while a terminal prints on its own, a magenta dot when one finished
+  or rang the bell, until the tab is opened. *(My call.)*
+- **Empty state** (no workspace yet): the pulpo, "No workspaces", and the New workspace button.
+
+### Changes tab
+
+Claude Desktop's model.
+
+- Shows what the workspace's branch changed: against the merge-base with origin's default branch (Pulpo's
+  `review::base`), plus uncommitted and untracked files. On the default branch itself, uncommitted changes
+  only.
+- One scroll: each file as a header (path, +/− counts, collapse toggle) followed by its diff, unified, with
+  context lines and folded unchanged runs that expand on click. Syntax highlighted.
+- A file tree, hidden by default, toggled from the panel's header; clicking a file scrolls to it.
+- **Comments**: click a line (or drag across lines) to write a comment under it. Comments are drafts kept per
+  workspace while the server runs. When a file changes, a comment moves to where its lines went, or is marked
+  outdated.
+- **"Send N comments"** puts one message in the composer: each comment with its file, line numbers and the
+  quoted lines. The owner presses Enter. This matches Pulpo, where comments are pasted for the owner to send.
+- Refreshes live as the agent edits (file watching, throttled).
+- The counter on the tab is the number of changed files.
+
+### Files tab
+
+- A tree of the workspace's folder, gitignore-aware, lazily loaded.
+- One field above the tree, Claude Desktop's pattern: **"Filter, or ? to search"**.
+  - Typing filters the tree to matching file names, fuzzy (nucleo, as in Pulpo's `search.rs`).
+  - Starting with `?` searches inside files instead: matching lines grouped by file, each opening the file at
+    that line.
+  - Esc clears it. ⌘P focuses it from anywhere, opening the Files tab.
+- ⌘F in an open file finds within it.
+- Opening a file shows it in gpui-kit's `Editor` (highlighting, gutter). ⌘S saves. A file changed on disk while
+  open and unmodified reloads; if modified, a bar offers to reload or keep.
+- Right-click on the tree: New file, New folder, Rename, Delete (to the macOS Trash).
+
+### Terminal tab
+
+- A workspace's terminals, drawn with `alacritty_terminal` by an element we write: cells grouped into runs,
+  cursor, selection and copy, scrollback with the wheel, mouse reporting for programs that ask for it, IME,
+  paste, links opened with ⌘-click.
+- Layout, Pulpo's rule:
+  - the first terminal takes the whole tab;
+  - a second goes below it;
+  - a third splits the bottom one side by side;
+  - more keep splitting the last pane.
+
+  Dividers are draggable. The layout is kept per workspace across restarts.
+- **+** (or ⌘T) adds a shell in the workspace's folder, with the workspace's environment, and opens the tab. ⌘W
+  or the pane's × closes one (Pulpo's stop sequence: Ctrl-C, wait, hang up the process groups).
+- Each pane's header: its title (from the program) and a working dot.
+- A workspace starts with one shell. *(My call.)*
+- After a reboot, terminals reopen as shells in their folders. Nothing is re-run.
+
+### PR watcher
+
+In the server, using the `gh` CLI (the owner's existing GitHub login).
+
+- For each workspace with a branch, poll `gh pr view <branch> --json ...` about every 30 s while the app or any
+  workspace is alive. Back off on errors and when nothing changed for a while. *(Exact cadence is the builder's
+  call.)*
+- **Shown** in the sidebar badge and the title bar:
+  - PR number, draft or open, review decision (approved, changes requested), merged, closed;
+  - CI rollup (pending, passing, failing);
+  - unresolved comment count.
+- **Delivered to the chat** *(my call on the details)*:
+  - new review comments, review bodies and conversation comments on unresolved threads;
+  - checks that turn to failing, once per check per head commit.
+- **Who counts.** Each delivery starts an agent turn with the owner's credentials, so a comment from a stranger
+  on a public repository would be a prompt-injection path. Only comments from these authors are delivered:
+  - authors whose association is owner, member or collaborator;
+  - bot accounts (Copilot, CodeRabbit and other review bots, CI bots).
+
+  Comments from anyone else are counted in the title bar but not sent to the agent. The owner's own comments
+  are not delivered either. Author association and thread resolution need GitHub's GraphQL API, through
+  `gh api graphql`; plain `gh pr view --json` doesn't return them.
+
+  Each is sent as one message to the agent saying what happened (who, where, the text, or the failing check
+  with a link and the log's tail when `gh` can fetch it). It asks the agent to propose what to do and not to
+  push without the owner. If a turn is running, it's queued until it ends. Delivered items are remembered so
+  none is sent twice, across restarts.
+- On by default for every workspace with a PR. A per-workspace toggle in the sidebar menu turns it off.
+- A merged or closed PR stops the polling for that workspace (one last update).
+
+### Notifications
+
+Native macOS notifications, only while the window isn't focused:
+
+- an agent waits for permission or finishes a turn;
+- a PR gets a new comment, a failing check, an approval, or is merged.
+
+Clicking one opens the workspace. At most one per workspace every 10 s.
+*(Requires the app bundle to be signed; ad hoc signing for local builds.)*
+
+### Keys
+
+- ⌘N new workspace, ⌘1–9 switch workspace, ⌘⇧↑ / ⌘⇧↓ previous / next workspace.
+- ⌘T new terminal, ⌘W close terminal.
+- ⌘⇧C, ⌘⇧F, ⌘⇧T the Changes, Files, Terminal tabs.
+- ⌘L focus the composer. ⌘P find a file (Files' filter), ⌘F find in the open file.
+- ⌘K the command palette, listing every action.
+
+Inside a terminal, keys go to the program except ⌘ shortcuts.
+
+### Look
+
+Pulpo Dark, from Pulpo's `theme.rs`:
+
+| Role | Color |
+|---|---|
+| background | `#090909` |
+| panels and editors | `#101012` |
+| borders | `#232429` |
+| accent | `#5E6AD2` |
+| text | `#E3E4E7` |
+| muted | `#97979A` |
+| dim | `#595A5C` |
+| hover | `#1E2025` |
+
+- The ANSI palette is the same as Pulpo's. Added and removed backgrounds are mixed as in `theme.rs`.
+- Built as a gpui-kit theme.
+- Modern UI elements: rounded panes, quiet borders, compact cards, the system font for UI, a monospace for code
+  and terminals.
+- Claude Desktop is the reference for spacing and density. The visual-polish step compares screenshots side by
+  side.
+
+### Persistence (all in the state folder)
+
+- **Registry of workspaces**: Pulpo's format and `flock`.
+- **Layout**: the workspace on screen, the tab per workspace, the divider, the terminal splits, open terminals
+  by tag.
+- **Per chat**: the transcript, agent, ACP session id.
+- **PR watcher**: items already delivered.
+- **Logs**: setup and teardown logs, the server log.
+
+## Left to the builder
+
+- Crate layout inside the Cargo workspace, and the server protocol's encoding.
+- How the Changes view is built (gpui-kit's `Diff` if it supports inline comment rows; otherwise a custom
+  virtualized list).
+- Polling cadence and back-off, notification grouping.
+- How a reboot is detected and terminals reopened (Pulpo's approach is the reference).
+- Packaging: a `make install` that builds `Pulpo.app` into `/Applications` with ad hoc signing; notarized
+  releases later.
+- The order of work. A suggested slicing, each slice usable on its own:
+  1. app shell and server with workspaces (create, list, delete);
+  2. terminals;
+  3. chats over ACP;
+  4. Changes with comments;
+  5. Files;
+  6. PR watcher and notifications;
+  7. keys, palette, visual polish.
