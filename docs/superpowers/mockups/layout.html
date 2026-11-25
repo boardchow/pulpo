@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Pulpo app: layout B</title>
+<style>
+  :root {
+    --bg:#090909; --panel:#101012; --border:#232429; --accent:#5E6AD2; --fg:#E3E4E7;
+    --muted:#97979A; --dim:#595A5C; --hover:#1E2025; --green:#4CB782; --red:#EB5757;
+    --yellow:#FCC581; --blue:#8FA4FF; --magenta:#F1ADE0; --sky:#55CDFF;
+    --added:#16261f; --removed:#2a1617;
+  }
+  * { box-sizing:border-box; }
+  body { margin:0; background:#050505; color:var(--fg); font:13px/1.45 -apple-system, "SF Pro Text", Inter, sans-serif; padding:28px 32px 60px; }
+  h1 { font-size:20px; font-weight:600; margin:0 0 4px; }
+  .sub { color:var(--muted); margin:0 0 28px; max-width:900px; }
+  .opt { border:1px solid var(--border); border-radius:14px; padding:18px; margin-bottom:28px; cursor:pointer; transition:border-color .15s; background:#0b0b0c; }
+  .opt:hover { border-color:#3a3c44; }
+  .opt.selected { border-color:var(--accent); box-shadow:0 0 0 1px var(--accent); }
+  .opt-head { display:flex; align-items:baseline; gap:12px; margin-bottom:6px; }
+  .letter { width:26px; height:26px; border-radius:7px; background:var(--hover); display:grid; place-items:center; font-weight:600; color:var(--blue); flex:none; }
+  .opt.selected .letter { background:var(--accent); color:#fff; }
+  .opt h2 { font-size:15px; margin:0; font-weight:600; }
+  .rec { font-size:11px; color:var(--accent); border:1px solid var(--accent); border-radius:99px; padding:1px 8px; }
+  .why { color:var(--muted); margin:0 0 14px 38px; }
+
+  /* window */
+  .win { height:470px; border:1px solid var(--border); border-radius:10px; background:var(--bg); display:flex; flex-direction:column; overflow:hidden; font-size:12px; }
+  .titlebar { height:30px; flex:none; display:flex; align-items:center; gap:7px; padding:0 12px; border-bottom:1px solid var(--border); }
+  .dot { width:10px; height:10px; border-radius:50%; background:#2b2c31; }
+  .pr { margin-left:14px; display:flex; gap:10px; align-items:center; color:var(--muted); font-size:11.5px; }
+  .pill { border-radius:99px; padding:1px 8px; font-size:11px; border:1px solid var(--border); }
+  .pill.ci { color:var(--yellow); border-color:#4a3d27; }
+  .pill.ok { color:var(--green); border-color:#22402f; }
+  .main { flex:1; display:flex; min-height:0; }
+  .col { display:flex; flex-direction:column; min-width:0; min-height:0; }
+  .pane { background:var(--panel); border:1px solid var(--border); border-radius:8px; margin:5px; overflow:hidden; display:flex; flex-direction:column; min-height:0; }
+  .ph { height:26px; flex:none; display:flex; align-items:center; gap:8px; padding:0 10px; border-bottom:1px solid var(--border); color:var(--muted); font-size:11px; }
+  .ph b { color:var(--fg); font-weight:500; }
+  .ph .sp { flex:1; }
+  .icon { color:var(--dim); }
+
+  /* sidebar */
+  .side { width:190px; flex:none; padding:8px 6px; border-right:1px solid var(--border); display:flex; flex-direction:column; gap:2px; }
+  .side .new { margin:0 4px 8px; border:1px solid var(--border); border-radius:7px; padding:5px 8px; color:var(--muted); }
+  .repo { color:var(--dim); font-size:10.5px; text-transform:uppercase; letter-spacing:.06em; padding:8px 8px 3px; }
+  .ws { display:flex; align-items:center; gap:7px; padding:5px 8px; border-radius:6px; color:var(--muted); }
+  .ws.on { background:var(--hover); color:var(--fg); }
+  .ws .n { flex:1; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .st { width:7px; height:7px; border-radius:50%; flex:none; }
+  .st.work { background:var(--blue); box-shadow:0 0 6px var(--blue); }
+  .st.wait { background:var(--magenta); }
+  .st.idle { background:var(--dim); }
+  .badge { font-size:10px; color:var(--dim); }
+  .badge.ok { color:var(--green); } .badge.merged { color:#b48cff; } .badge.fail { color:var(--red); }
+
+  /* chat */
+  .chat { flex:1; padding:12px 14px; display:flex; flex-direction:column; gap:9px; overflow:hidden; }
+  .msg-u { align-self:flex-end; background:var(--hover); border-radius:10px; padding:6px 10px; max-width:80%; }
+  .msg-a { color:var(--fg); max-width:95%; }
+  .msg-a .m { color:var(--muted); }
+  .tool { border:1px solid var(--border); border-radius:7px; padding:5px 9px; display:flex; gap:8px; align-items:center; color:var(--muted); }
+  .tool .add { color:var(--green); } .tool .del { color:var(--red); }
+  .perm { border:1px solid #3b3f6e; background:#14152a; border-radius:8px; padding:8px 10px; }
+  .perm code { color:var(--yellow); }
+  .btns { display:flex; gap:6px; margin-top:6px; }
+  .btn { border-radius:6px; padding:2px 10px; font-size:11px; border:1px solid var(--border); color:var(--muted); }
+  .btn.p { background:var(--accent); border-color:var(--accent); color:#fff; }
+  .composer { margin:0 12px 12px; border:1px solid var(--border); border-radius:10px; padding:8px 10px; color:var(--dim); display:flex; gap:8px; align-items:center; }
+  .composer .sp { flex:1; }
+  .chip { font-size:10.5px; border:1px solid var(--border); border-radius:5px; padding:0 6px; color:var(--muted); }
+
+  /* terminal */
+  .term { flex:1; padding:7px 9px; font:11px/1.5 "SF Mono", Menlo, monospace; color:#cfd0d4; overflow:hidden; }
+  .term .p { color:var(--green); } .term .d { color:var(--dim); } .term .y { color:var(--yellow); } .term .b { color:var(--sky); }
+  .ph .live { width:6px; height:6px; border-radius:50%; background:var(--blue); box-shadow:0 0 5px var(--blue); }
+
+  /* changes */
+  .changes { flex:1; overflow:hidden; font:11px/1.55 "SF Mono", Menlo, monospace; }
+  .fh { display:flex; gap:8px; align-items:center; padding:6px 10px; background:#141418; border-bottom:1px solid var(--border); border-top:1px solid var(--border); font-family:-apple-system, Inter, sans-serif; font-size:11.5px; }
+  .fh .add { color:var(--green); } .fh .del { color:var(--red); } .fh .sp { flex:1; }
+  .ln { display:flex; white-space:pre; padding-right:8px; }
+  .ln .no { width:30px; text-align:right; color:var(--dim); padding-right:8px; flex:none; }
+  .ln.a { background:var(--added); } .ln.a .t { color:#bfe8d1; }
+  .ln.r { background:var(--removed); } .ln.r .t { color:#f0c2c2; }
+  .kw { color:var(--magenta); } .fn { color:var(--blue); } .str { color:var(--green); }
+  .cm { margin:4px 10px 6px 38px; border:1px solid #3b3f6e; background:#14152a; border-radius:7px; padding:6px 9px; font-family:-apple-system, Inter, sans-serif; font-size:11.5px; color:var(--fg); }
+  .cm .who { color:var(--muted); font-size:10.5px; }
+  .fold { color:var(--dim); padding:3px 10px 3px 38px; font-size:10.5px; }
+  .seg { display:flex; gap:2px; background:var(--bg); border:1px solid var(--border); border-radius:6px; padding:1px; }
+  .seg span { padding:0 7px; border-radius:4px; }
+  .seg .on { background:var(--hover); color:var(--fg); }
+  .tree { width:120px; flex:none; border-right:1px solid var(--border); padding:6px; color:var(--muted); font-size:11px; }
+  .tree div { padding:2px 4px; border-radius:4px; white-space:nowrap; overflow:hidden; text-overflow:ellipsis; }
+  .tree .on { background:var(--hover); color:var(--fg); }
+</style>
+</head><body>
+<style>
+  .tabs { display:flex; gap:2px; background:var(--bg); border:1px solid var(--border); border-radius:7px; padding:2px; }
+  .tabs span { padding:1px 9px; border-radius:5px; display:flex; align-items:center; gap:5px; }
+  .tabs .on { background:var(--hover); color:var(--fg); }
+  .tabs .plus { color:var(--dim); padding:1px 7px; }
+  .grid { flex:1; display:flex; flex-direction:column; min-height:0; padding:2px; }
+  .grid .row { display:flex; flex:1; min-height:0; }
+  .grid .pane { margin:3px; }
+  .ph.focus { color:var(--fg); }
+  .pane.focus { border-color:#3b3f6e; }
+  .label2 { color:var(--muted); font-size:12px; margin:0 0 8px 2px; }
+  .twin { display:grid; grid-template-columns:1fr 1fr; gap:16px; }
+  .twin .win { height:440px; }
+  .twin .side { width:150px; }
+</style>
+
+<h1>B, with one tabbed panel on the right</h1>
+<p class="sub">Sidebar, then the chat, then one panel with tabs: <b>Changes · Files · Terminal · +</b>. The + adds a terminal. Terminals split the way Pulpo does today: one takes the whole panel, a second goes below it, a third splits the bottom one side by side. Left: reading changes. Right: the Terminal tab with three terminals.</p>
+
+<div class="twin">
+<div>
+<div class="label2">Changes tab open. The Terminal tab's dot says something is running there.</div>
+<div class="win">
+  <div class="titlebar"><span class="dot"></span><span class="dot"></span><span class="dot"></span>
+    <div class="pr"><b style="color:var(--fg)">pulpo</b> / fnd-412-acp-chat <span class="pill">PR #88</span><span class="pill ci">● CI running</span></div>
+  </div>
+  <div class="main">
+    <div class="side">
+      <div class="new">+ New workspace</div>
+      <div class="repo">pulpo</div>
+      <div class="ws on"><span class="st work"></span><span class="n">fnd-412-acp-chat</span></div>
+      <div class="ws"><span class="st wait"></span><span class="n">fix-review-scroll</span><span class="badge ok">✓</span></div>
+      <div class="repo">backbone</div>
+      <div class="ws"><span class="st idle"></span><span class="n">fnd-398-esim</span><span class="badge merged">merged</span></div>
+    </div>
+    <div class="col" style="flex:1">
+      <div class="pane" style="flex:1">
+        <div class="ph"><b>Claude</b> · claude-code-acp<span class="sp"></span></div>
+        <div class="chat">
+          <div class="msg-u">/builder:start FND-412</div>
+          <div class="msg-a">Read FND-412. <span class="m">Adding the ACP client and a chat view.</span></div>
+          <div class="tool">✎ src/acp/session.rs <span class="add">+84</span><span class="del">−0</span></div>
+          <div class="msg-a"><span class="m">Run it with</span> <code style="color:var(--yellow)">cargo run</code> <span class="m">and open the app.</span></div>
+        </div>
+        <div class="composer">Message Claude…<span class="sp"></span><span class="chip">Sonnet</span></div>
+      </div>
+    </div>
+    <div class="col" style="flex:1.1">
+      <div class="pane" style="flex:1">
+        <div class="ph"><div class="tabs"><span class="on">Changes 4</span><span>Files</span><span>Terminal 3 <span class="live"></span></span><span class="plus">+</span></div><span class="sp"></span><span class="btn p" style="padding:0 8px">Send 1</span></div>
+        <div class="changes">
+          <div class="fh">src/acp/session.rs <span class="add">+84</span><span class="del">−0</span><span class="sp"></span><span class="icon">☰</span></div>
+          <div class="ln a"><span class="no">12</span><span class="t"><span class="kw">pub fn</span> <span class="fn">start</span>(agent: &amp;Agent) {</span></div>
+          <div class="ln a"><span class="no">13</span><span class="t">    <span class="kw">let</span> child = Command::new(&amp;agent.cmd)</span></div>
+          <div class="ln a"><span class="no">14</span><span class="t">        .spawn()?;</span></div>
+          <div class="cm"><div class="who">You · line 14</div>Kill the child when the session drops.</div>
+          <div class="fold">⋯ 62 lines</div>
+          <div class="fh">src/ui/chat.rs <span class="add">+31</span><span class="del">−6</span></div>
+          <div class="ln r"><span class="no">41</span><span class="t">        div().child(<span class="str">"todo"</span>)</span></div>
+          <div class="ln a"><span class="no">41</span><span class="t">        v_flex().children(msgs)</span></div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+
+<div>
+<div class="label2">Terminal tab open: the first takes the top, the second and third split the bottom.</div>
+<div class="win">
+  <div class="titlebar"><span class="dot"></span><span class="dot"></span><span class="dot"></span>
+    <div class="pr"><b style="color:var(--fg)">pulpo</b> / fnd-412-acp-chat <span class="pill">PR #88</span><span class="pill ci">● CI running</span></div>
+  </div>
+  <div class="main">
+    <div class="side">
+      <div class="new">+ New workspace</div>
+      <div class="repo">pulpo</div>
+      <div class="ws on"><span class="st work"></span><span class="n">fnd-412-acp-chat</span></div>
+      <div class="ws"><span class="st wait"></span><span class="n">fix-review-scroll</span><span class="badge ok">✓</span></div>
+      <div class="repo">backbone</div>
+      <div class="ws"><span class="st idle"></span><span class="n">fnd-398-esim</span><span class="badge merged">merged</span></div>
+    </div>
+    <div class="col" style="flex:1">
+      <div class="pane" style="flex:1">
+        <div class="ph"><b>Claude</b> · claude-code-acp<span class="sp"></span></div>
+        <div class="chat">
+          <div class="msg-u">/builder:start FND-412</div>
+          <div class="msg-a">Read FND-412. <span class="m">Adding the ACP client and a chat view.</span></div>
+          <div class="tool">✎ src/acp/session.rs <span class="add">+84</span><span class="del">−0</span></div>
+          <div class="msg-a"><span class="m">Run it with</span> <code style="color:var(--yellow)">cargo run</code> <span class="m">and open the app.</span></div>
+        </div>
+        <div class="composer">Message Claude…<span class="sp"></span><span class="chip">Sonnet</span></div>
+      </div>
+    </div>
+    <div class="col" style="flex:1.1">
+      <div class="pane" style="flex:1">
+        <div class="ph"><div class="tabs"><span>Changes 4</span><span>Files</span><span class="on">Terminal 3 <span class="live"></span></span><span class="plus">+</span></div><span class="sp"></span></div>
+        <div class="grid">
+          <div class="row" style="flex:1.1">
+            <div class="pane focus" style="flex:1"><div class="ph focus"><span class="live"></span><b>cargo run</b><span class="sp"></span>×</div>
+              <div class="term"><span class="p">❯</span> cargo run<br><span class="d">   Compiling pulpo-app v0.1.0</span><br><span class="b">    Finished</span> dev in 4.2s<br><span class="d">listening on 127.0.0.1:20001</span></div></div>
+          </div>
+          <div class="row">
+            <div class="pane" style="flex:1"><div class="ph"><b>zsh</b><span class="sp"></span>×</div>
+              <div class="term"><span class="p">❯</span> gcloud logging read<br><span class="d">2 entries</span><br><span class="p">❯</span></div></div>
+            <div class="pane" style="flex:1"><div class="ph"><b>zsh</b><span class="sp"></span>×</div>
+              <div class="term"><span class="p">❯</span> gh pr checks<br><span class="y">pending</span> test</div></div>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+</div>
+</div>
+</div>
+
+</body></html>

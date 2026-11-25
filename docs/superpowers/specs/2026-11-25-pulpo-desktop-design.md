@@ -308,7 +308,7 @@ chat, started when the workspace is created.
 └──────────────┴─────────────────────────────┴──────────────────────────────────┘
 ```
 
-The mockup the owner approved is `.superpowers/brainstorm/52996-1795616012/content/layout-v2.html`.
+The mockup the owner approved is `docs/superpowers/mockups/layout.html`.
 
 - **Sidebar** (left): "+ New workspace" on top, then the workspaces grouped by repository.
   - Each row: a state dot (working: blue, glowing; waiting or to read: magenta; quiet: grey), the name, a PR
