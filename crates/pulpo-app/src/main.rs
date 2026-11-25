@@ -6,6 +6,7 @@ mod new_workspace;
 mod shell;
 mod sidebar;
 mod theme;
+mod upgrade;
 
 use std::borrow::Cow;
 use std::path::Path;
@@ -63,7 +64,7 @@ fn gui() {
         };
         gpui_kit::open_window(options, cx, |window, cx| {
             let model = cx.new(|cx| {
-                let mut model = Model { workspaces: vec![], current: layout::load().current, link: None, connected: false };
+                let mut model = Model { workspaces: vec![], current: layout::load().current, link: None, connected: false, upgraded: false };
                 model.connect(window, cx);
                 model
             });

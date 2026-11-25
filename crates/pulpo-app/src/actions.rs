@@ -204,7 +204,7 @@ mod tests {
             cx.set_reduce_motion(true);
         });
         let (link, sent) = client::recorder();
-        let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![], current: None, link: Some(link), connected: true }));
+        let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![], current: None, link: Some(link), connected: true, upgraded: false }));
         let bounds = Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         let (handle, _) = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model.clone(), cx))).unwrap());
