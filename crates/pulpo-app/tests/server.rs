@@ -351,3 +351,47 @@ fn a_new_workspace_shows_at_once_while_git_works_without_holding_up_others() {
     assert!(started.elapsed() >= Duration::from_secs(3) && ready.root.is_dir());
     stop(server, conn, &state);
 }
+
+fn crash(mut server: Child, mut conn: common::Conn, state: &Path) -> (Child, common::Conn) {
+    server.kill().unwrap();
+    server.wait().unwrap();
+    conn.hung_up();
+    let server = common::serve(state);
+    (server, common::Conn::open(&common::sock(state)))
+}
+
+#[test]
+fn a_setup_that_outlives_its_server_is_decided_once_it_ends() {
+    let state = common::state();
+    let repo = common::repo_with_origin(&state.join("code"));
+    settings(&state, "setup = \"sleep 2; echo slept\"\n");
+    let server = common::serve(&state);
+    let mut conn = common::Conn::open(&common::sock(&state));
+    create(&mut conn, &repo, "one");
+    let ws = wait_for(&mut conn, |w| matches!(w.phase, Phase::SettingUp { .. }));
+    let (server, mut conn) = crash(server, conn, &state);
+    let ToClient::Workspaces { list } = conn.until(|m| matches!(m, ToClient::Workspaces { .. })) else { unreachable!() };
+    assert!(matches!(list[0].phase, Phase::SettingUp { .. }), "{:?}", list[0].phase);
+    wait_for(&mut conn, |w| w.id == ws.id && w.phase == Phase::Ready);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn deleting_a_setup_that_outlived_its_server_stops_it() {
+    let state = common::state();
+    let repo = common::repo_with_origin(&state.join("code"));
+    let marker = state.join("woke");
+    settings(&state, &format!("setup = \"sleep 3; touch {}\"\n", marker.display()));
+    let server = common::serve(&state);
+    let mut conn = common::Conn::open(&common::sock(&state));
+    create(&mut conn, &repo, "one");
+    let ws = wait_for(&mut conn, |w| matches!(w.phase, Phase::SettingUp { .. }));
+    let started = Instant::now();
+    let (server, mut conn) = crash(server, conn, &state);
+    conn.send(&ToServer::Delete { id: ws.id });
+    wait_for_none(&mut conn);
+    assert!(!ws.root.exists());
+    std::thread::sleep(Duration::from_secs(6).saturating_sub(started.elapsed()));
+    assert!(!marker.exists(), "the setup kept running after the delete");
+    stop(server, conn, &state);
+}

@@ -78,7 +78,10 @@ struct Server {
     /// Workspace id and pid: still children after an upgrade, so reaped with `waitpid`.
     scripts: Vec<(u64, i32)>,
     creating: usize,
-    stopping: Vec<u64>,
+    /// Workspace id and pid.
+    stopping: Vec<(u64, i32)>,
+    /// Scripts still running that a server which died started.
+    orphans: usize,
     /// Its own build, from when it started (the file may since be newer).
     built: u64,
     lock: File,
@@ -116,7 +119,7 @@ fn start() -> Result<()> {
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Ok(());
     }
-    if let Err(e) = workspaces::settle(|pid| unsafe { libc::kill(pid, 0) } == 0) {
+    if let Err(e) = workspaces::settle(alive) {
         eprintln!("{e:#}");
     }
     let _ = fs::remove_file(&path);
@@ -173,6 +176,7 @@ impl Server {
             scripts: Vec::new(),
             creating: 0,
             stopping: Vec::new(),
+            orphans: 0,
             built: built(&std::env::current_exe().unwrap_or_default()),
             lock,
             listener: fd,
@@ -208,7 +212,8 @@ impl Server {
                 self.send(client, &ToClient::Error { message: format!("the Pulpo app server could not upgrade: {error:#}") });
             }
             self.reap();
-            if !self.clients.is_empty() || !self.scripts.is_empty() || self.creating > 0 || !self.stopping.is_empty() {
+            self.watch();
+            if !self.clients.is_empty() || !self.scripts.is_empty() || self.creating > 0 || !self.stopping.is_empty() || self.orphans > 0 {
                 self.idle_since = Instant::now();
             } else if self.idle_since.elapsed() >= self.idle {
                 return;
@@ -243,7 +248,7 @@ impl Server {
                 self.broadcast();
             }
             Event::Stopped(client, id) => {
-                self.stopping.retain(|&s| s != id);
+                self.stopping.retain(|&(s, _)| s != id);
                 self.request(client, ToServer::Delete { id });
             }
         }
@@ -299,16 +304,12 @@ impl Server {
                 match (&ws.worktree, &ws.phase) {
                     (_, Phase::Creating { .. }) => bail!("Workspace {} is still being created: wait for it to finish.", ws.label),
                     (_, Phase::Removing { .. }) => {}
-                    _ if self.stopping.contains(&id) => {}
+                    _ if self.stopping.iter().any(|&(s, _)| s == id) => {}
                     _ if let Some(i) = running => {
                         let (_, pid) = self.scripts.remove(i);
-                        self.stopping.push(id);
-                        let tx = self.events.clone();
-                        std::thread::spawn(move || {
-                            stop(pid);
-                            let _ = tx.send(Event::Stopped(client, id));
-                        });
+                        self.stop(client, id, pid);
                     }
+                    (_, &Phase::SettingUp { pid, .. }) if alive(pid) => self.stop(client, id, pid),
                     (Some(wt), _) => {
                         let script = worktree::removal_script(wt, &std::env::current_exe()?);
                         self.start(id, wt, &script, &wt.repo, fresh_log("remove", wt, "")?, |pid, log| Phase::Removing { pid, log })?;
@@ -344,6 +345,37 @@ impl Server {
         let pid = scripts::run(script, dir, worktree::env(wt), &log)?.id() as i32;
         self.scripts.push((id, pid));
         workspaces::set_phase(id, phase(pid, log))
+    }
+
+    fn stop(&mut self, client: u64, id: u64, pid: i32) {
+        self.stopping.push((id, pid));
+        let tx = self.events.clone();
+        std::thread::spawn(move || {
+            stop(pid);
+            let _ = tx.send(Event::Stopped(client, id));
+        });
+    }
+
+    /// A server that died left its scripts running: decided like at start once they end.
+    fn watch(&mut self) {
+        let me = std::process::id() as i32;
+        let ours = |pid: i32| pid == me || self.scripts.iter().chain(&self.stopping).any(|&(_, p)| p == pid);
+        let orphans: Vec<i32> = workspaces::all()
+            .into_iter()
+            .filter_map(|w| match w.phase {
+                Phase::SettingUp { pid, .. } | Phase::Removing { pid, .. } if !ours(pid) => Some(pid),
+                _ => None,
+            })
+            .collect();
+        let running = orphans.iter().filter(|&&pid| alive(pid)).count();
+        if running < orphans.len() {
+            match workspaces::settle(|pid| ours(pid) || alive(pid)) {
+                Ok(()) => eprintln!("decided {} script(s) a previous server started", orphans.len() - running),
+                Err(e) => eprintln!("{e:#}"),
+            }
+            self.broadcast();
+        }
+        self.orphans = running;
     }
 
     /// Only the phase its own script set: a removal started meanwhile keeps its own.
@@ -464,12 +496,17 @@ fn stop(pid: i32) {
     unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
 }
 
-/// Whether it succeeded, once it has ended.
+fn alive(pid: i32) -> bool {
+    unsafe { libc::kill(pid, 0) == 0 }
+}
+
+/// Whether it succeeded, once it has ended. A previous server's script isn't a child to wait for.
 fn exited(pid: i32) -> Option<bool> {
     let mut status = 0;
     match unsafe { libc::waitpid(pid, &mut status, libc::WNOHANG) } {
         0 => None,
         p if p == pid => Some(libc::WIFEXITED(status) && libc::WEXITSTATUS(status) == 0),
+        _ if alive(pid) => None,
         _ => Some(false),
     }
 }
