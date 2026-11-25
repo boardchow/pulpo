@@ -19,6 +19,8 @@ pub struct Model {
     pub link: Option<Link>,
     pub connected: bool,
     pub upgraded: bool,
+    /// The repository and label of the workspace this app asked for: selected once it shows.
+    pub pending: Option<(PathBuf, String)>,
 }
 
 impl Model {
@@ -65,6 +67,12 @@ impl Model {
                 }
             }
             Event::Message(ToClient::Workspaces { list }) => {
+                let new = self.pending.as_ref().and_then(|(repo, label)| {
+                    list.iter().filter(|w| &w.repo == repo && &w.label == label && !self.workspaces.iter().any(|o| o.id == w.id)).map(|w| w.id).max()
+                });
+                if new.is_some() {
+                    (self.current, self.pending) = (new, None);
+                }
                 self.workspaces = list;
                 if self.current().is_none() {
                     self.current = self.workspaces.first().map(|w| w.id);
@@ -115,14 +123,14 @@ pub(crate) mod tests {
 
     #[test]
     fn groups_by_repo_newest_first() {
-        let m = Model { workspaces: vec![ws(1, "/a"), ws(2, "/b"), ws(3, "/a")], current: None, link: None, connected: true, upgraded: false };
+        let m = Model { workspaces: vec![ws(1, "/a"), ws(2, "/b"), ws(3, "/a")], current: None, link: None, connected: true, upgraded: false, pending: None };
         let g: Vec<(PathBuf, Vec<u64>)> = m.groups().into_iter().map(|(r, l)| (r, l.iter().map(|w| w.id).collect())).collect();
         assert_eq!(g, vec![("/a".into(), vec![3, 1]), ("/b".into(), vec![2])]);
     }
 
     #[gpui_kit::test]
     fn keeps_the_current_workspace_across_updates_and_falls_back(cx: &mut TestAppContext) {
-        let model = cx.new(|_| Model { workspaces: vec![ws(1, "/a"), ws(2, "/a")], current: Some(2), link: None, connected: true, upgraded: false });
+        let model = cx.new(|_| Model { workspaces: vec![ws(1, "/a"), ws(2, "/a")], current: Some(2), link: None, connected: true, upgraded: false, pending: None });
         let cx = cx.add_empty_window();
         let apply = |cx: &mut VisualTestContext, list| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(ToClient::Workspaces { list }), window, cx)));
         apply(cx, vec![ws(1, "/a"), ws(2, "/a"), ws(3, "/a")]);
@@ -132,9 +140,21 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn selects_the_workspace_it_asked_for_once_it_shows(cx: &mut TestAppContext) {
+        let old = Workspace { label: "fix".into(), ..ws(1, "/a") };
+        let model = cx.new(|_| Model { workspaces: vec![old.clone()], current: Some(1), link: None, connected: true, upgraded: false, pending: Some(("/a".into(), "fix".into())) });
+        let cx = cx.add_empty_window();
+        let apply = |cx: &mut VisualTestContext, list| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(ToClient::Workspaces { list }), window, cx)));
+        apply(cx, vec![old.clone(), ws(2, "/a")]);
+        assert_eq!(model.read_with(cx, |m, _| m.current), Some(1));
+        apply(cx, vec![old.clone(), ws(2, "/a"), Workspace { label: "fix".into(), ..ws(3, "/b") }, Workspace { label: "fix".into(), ..ws(4, "/a") }]);
+        assert_eq!(model.read_with(cx, |m, _| (m.current, m.pending.clone())), (Some(4), None));
+    }
+
+    #[gpui_kit::test]
     fn sends_upgrade_once_per_connection(cx: &mut TestAppContext) {
         let (link, sent) = pulpo_server::client::recorder();
-        let model = cx.new(|_| Model { workspaces: vec![], current: None, link: Some(link), connected: false, upgraded: false });
+        let model = cx.new(|_| Model { workspaces: vec![], current: None, link: Some(link), connected: false, upgraded: false, pending: None });
         let cx = cx.add_empty_window();
         let me = std::env::current_exe().unwrap();
         let hello = || Event::Message(ToClient::Hello { protocol: 1, pid: 1, exe: me.clone(), built: 0 });

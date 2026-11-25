@@ -96,17 +96,24 @@ impl Form {
             Some(repo) => match &self.model.read(cx).link {
                 None => Err(("form-error", NOT_CONNECTED)),
                 Some(link) => {
-                    let message = if self.isolated {
-                        ToServer::Create { repo, name, branch: (!branch.is_empty()).then_some(branch), isolated: true }
+                    let (message, label) = if self.isolated {
+                        (ToServer::Create { repo: repo.clone(), name: name.clone(), branch: (!branch.is_empty()).then_some(branch), isolated: true }, name)
                     } else {
-                        ToServer::Create { repo, name: String::new(), branch: None, isolated: false }
+                        let label = repo.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                        (ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false }, label)
                     };
                     link.send(&message);
-                    Ok(())
+                    Ok((repo, label))
                 }
             },
         };
-        self.error = result.err();
+        match result {
+            Ok(pending) => {
+                self.model.update(cx, |m, _| m.pending = Some(pending));
+                self.error = None;
+            }
+            Err(error) => self.error = Some(error),
+        }
         cx.notify();
         self.error.is_none()
     }
@@ -177,7 +184,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    fn open_dialog(cx: &mut TestAppContext, repos: &[&str], connected: bool) -> (gpui_kit::AnyWindowHandle, Arc<Mutex<Vec<ToServer>>>) {
+    fn open_dialog(cx: &mut TestAppContext, repos: &[&str], connected: bool) -> (gpui_kit::AnyWindowHandle, Arc<Mutex<Vec<ToServer>>>, Entity<Model>) {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!("pulpo-app-new-workspace-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&root);
@@ -192,21 +199,21 @@ mod tests {
             cx.set_reduce_motion(true);
         });
         let (link, sent) = client::recorder();
-        let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![], current: None, link: connected.then_some(link), connected, upgraded: false }));
+        let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![], current: None, link: connected.then_some(link), connected, upgraded: false, pending: None }));
         let bounds = Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         let (handle, _) = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model.clone(), cx))).unwrap());
         cx.update_window(handle, |_, window, cx| {
-            open_from(model, root, window, cx);
+            open_from(model.clone(), root, window, cx);
             window.render_frame(cx);
         })
         .unwrap();
-        (handle, sent)
+        (handle, sent, model)
     }
 
     #[gpui_kit::test]
     fn creates_an_isolated_workspace_from_the_dialog(cx: &mut TestAppContext) {
-        let (handle, sent) = open_dialog(cx, &["/code/shop"], true);
+        let (handle, sent, model) = open_dialog(cx, &["/code/shop"], true);
         cx.update_window(handle, |_, window, cx| {
             window.click("name", cx);
             window.input("fix-login", cx);
@@ -214,11 +221,12 @@ mod tests {
         })
         .unwrap();
         assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: "fix-login".into(), branch: None, isolated: true }));
+        assert_eq!(model.read_with(cx, |m, _| m.pending.clone()), Some(("/code/shop".into(), "fix-login".into())));
     }
 
     #[gpui_kit::test]
     fn refuses_an_isolated_workspace_without_a_name(cx: &mut TestAppContext) {
-        let (handle, sent) = open_dialog(cx, &["/code/shop"], true);
+        let (handle, sent, _) = open_dialog(cx, &["/code/shop"], true);
         cx.update_window(handle, |_, window, cx| {
             window.click("create", cx);
             assert_eq!(window.find("name-error").label(), Some("Name the workspace."));
@@ -229,7 +237,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn creates_a_folder_workspace_without_a_name(cx: &mut TestAppContext) {
-        let (handle, sent) = open_dialog(cx, &["/code/shop"], true);
+        let (handle, sent, model) = open_dialog(cx, &["/code/shop"], true);
         cx.update_window(handle, |_, window, cx| {
             window.within("kind").click(1usize, cx);
             assert!(window.try_find("name").is_none());
@@ -237,11 +245,12 @@ mod tests {
         })
         .unwrap();
         assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: String::new(), branch: None, isolated: false }));
+        assert_eq!(model.read_with(cx, |m, _| m.pending.clone()), Some(("/code/shop".into(), "shop".into())));
     }
 
     #[gpui_kit::test]
     fn refuses_to_create_without_a_repository(cx: &mut TestAppContext) {
-        let (handle, sent) = open_dialog(cx, &[], true);
+        let (handle, sent, _) = open_dialog(cx, &[], true);
         cx.update_window(handle, |_, window, cx| {
             window.click("create", cx);
             assert_eq!(window.find("repo-error").label(), Some("Pick a repository."));
@@ -252,7 +261,7 @@ mod tests {
 
     #[gpui_kit::test]
     fn refuses_to_create_when_not_connected(cx: &mut TestAppContext) {
-        let (handle, sent) = open_dialog(cx, &["/code/shop"], false);
+        let (handle, sent, _) = open_dialog(cx, &["/code/shop"], false);
         cx.update_window(handle, |_, window, cx| {
             window.click("name", cx);
             window.input("fix-login", cx);

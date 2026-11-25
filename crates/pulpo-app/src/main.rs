@@ -66,7 +66,7 @@ fn gui() {
         };
         gpui_kit::open_window(options, cx, |window, cx| {
             let model = cx.new(|cx| {
-                let mut model = Model { workspaces: vec![], current: layout::load().current, link: None, connected: false, upgraded: false };
+                let mut model = Model { workspaces: vec![], current: layout::load().current, link: None, connected: false, upgraded: false, pending: None };
                 model.connect(window, cx);
                 model
             });

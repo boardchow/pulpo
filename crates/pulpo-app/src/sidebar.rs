@@ -95,7 +95,7 @@ mod tests {
             cx.set_reduce_motion(true);
         });
         let ws = Workspace { id: 1, label: "fix".into(), repo: "/a".into(), root: "/a".into(), kind: Kind::Isolated, phase, worktree: None };
-        let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![ws], current: Some(1), link: None, connected: true, upgraded: false }));
+        let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![ws], current: Some(1), link: None, connected: true, upgraded: false, pending: None }));
         let bounds = Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model, cx))).unwrap()).0
