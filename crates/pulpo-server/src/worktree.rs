@@ -1163,7 +1163,7 @@ pub(crate) mod tests {
             let (ok, out) = sh(&repo, &teardown_script(&wt, &c, Path::new("/usr/bin/true")), vec![]);
             assert!(ok, "{out}");
         }
-        sh(&repo, "docker compose down -v", vec![]);
+        sh(&repo, "docker compose down -v --rmi local", vec![]);
     }
 
     #[test]
