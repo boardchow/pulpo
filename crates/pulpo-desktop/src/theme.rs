@@ -75,6 +75,7 @@ pub fn apply(cx: &mut App) {
         theme.radius = px(8.);
         // The kit sizes its text at 0.875 rem: this makes it 13px, like the rest.
         theme.font_size = text() / 0.875;
+        theme.mono_font_size = px(12.);
         let t = &mut theme.colors;
         t.background = rgb(0x090909).into();
         for c in [&mut t.sidebar, &mut t.popover, &mut t.title_bar, &mut t.tab_bar] {
@@ -118,6 +119,7 @@ mod tests {
             assert_eq!(cx.theme().primary, gpui_kit::rgb(0x5E6AD2).into());
             assert_eq!(cx.theme().overlay.a, 0.);
             assert_eq!(cx.theme().font_size * 0.875, text());
+            assert_eq!(cx.global::<gpui_kit::base::Theme>().tokens.typography.mono_md.size, px(12.));
         });
     }
 

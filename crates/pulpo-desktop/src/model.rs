@@ -40,7 +40,7 @@ pub struct Model {
     pub chats: Vec<ChatInfo>,
     pub upgrade_waiting: u32,
     pub transcript: Option<(u64, Transcript)>,
-    /// The chat asked for on this connection.
+    /// None until this connection asks for a chat; Some(None) asks for none.
     pub shown_chat: Option<Option<u64>>,
 }
 
@@ -142,6 +142,7 @@ impl Model {
                 if let Some((_, transcript)) = self.transcript.as_mut().filter(|(w, _)| *w == workspace) {
                     cx.emit(transcript.apply(&entry));
                 }
+                return;
             }
             Event::Screen(id, frame) => {
                 if let Some(view) = self.views.get(&id) {
@@ -200,15 +201,14 @@ impl Model {
     }
 
     pub fn show_chat(&mut self, workspace: Option<u64>, cx: &mut Context<Self>) {
-        if self.link.is_none() || self.shown_chat == Some(workspace) {
-            return;
-        }
-        self.shown_chat = Some(workspace);
         if self.transcript.as_ref().is_some_and(|(w, _)| Some(*w) != workspace) {
             self.transcript = None;
             cx.emit(Change::Reset);
         }
-        self.send(&ToServer::Chat { workspace });
+        if self.link.is_some() && self.shown_chat != Some(workspace) {
+            self.shown_chat = Some(workspace);
+            self.send(&ToServer::Chat { workspace });
+        }
     }
 }
 
@@ -217,6 +217,7 @@ pub(crate) mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, VisualTestContext};
     use pulpo_server::screen::{Line, Paint, Run, Screen};
+    use pulpo_server::transcript::Entry;
     use pulpo_server::workspaces::{Kind, Phase};
 
     pub(crate) fn ws(id: u64, repo: &str) -> Workspace {
@@ -290,6 +291,29 @@ pub(crate) mod tests {
         assert!(view(cx).is_some() && view(cx) != first, "a reused id gets a fresh screen");
         apply(cx, Event::Gone);
         assert_eq!(view(cx), None);
+    }
+
+    #[gpui_kit::test]
+    fn keeps_only_the_transcript_of_the_chat_shown(cx: &mut TestAppContext) {
+        let (link, sent) = pulpo_server::client::recorder();
+        let model = cx.new(|_| Model { workspaces: vec![ws(1, "/a"), ws(2, "/a")], current: Some(1), link: Some(link), ..Default::default() });
+        let cx = cx.add_empty_window();
+        let apply = |cx: &mut VisualTestContext, message| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(message), window, cx)));
+        let prompt = |text: &str| Entry::Prompt { text: text.into(), images: vec![], files: vec![] };
+        let shown = |cx: &mut VisualTestContext| model.read_with(cx, |m, _| m.transcript.as_ref().map(|(w, t)| (*w, t.items.len())));
+        cx.update(|_, cx| model.update(cx, |m, cx| m.show_chat(Some(1), cx)));
+        assert_eq!(*sent.lock().unwrap(), vec![ToServer::Chat { workspace: Some(1) }]);
+        apply(cx, ToClient::Transcript { workspace: 2, entries: vec![prompt("other")] });
+        assert_eq!(shown(cx), None);
+        apply(cx, ToClient::Transcript { workspace: 1, entries: vec![prompt("one")] });
+        apply(cx, ToClient::ChatEntry { workspace: 2, entry: prompt("other") });
+        assert_eq!(shown(cx), Some((1, 1)));
+        apply(cx, ToClient::ChatEntry { workspace: 1, entry: prompt("again") });
+        assert_eq!(shown(cx), Some((1, 2)));
+        cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Gone, window, cx)));
+        cx.update(|_, cx| model.update(cx, |m, cx| m.show_chat(Some(2), cx)));
+        assert_eq!(shown(cx), None, "a disconnected switch drops the old transcript");
+        assert_eq!(sent.lock().unwrap().len(), 1);
     }
 
     #[gpui_kit::test]

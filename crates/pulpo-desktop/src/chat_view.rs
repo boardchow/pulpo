@@ -22,7 +22,6 @@ use crate::theme;
 
 const WIDTH: Pixels = px(720.);
 
-/// What a transcript item needs kept between frames.
 enum Row {
     Plain,
     Markdown(Entity<TextViewState>),
@@ -216,7 +215,7 @@ impl ChatView {
                         .into_any_element(),
                     Some(chosen) => {
                         let name = chosen.as_ref().and_then(|id| options.iter().find(|o| o.option_id.to_string() == *id)).map_or("Cancelled".into(), |o| o.name.clone());
-                        div().text_color(muted).child(name).into_any_element()
+                        div().id(SharedString::from(format!("answer-{request}"))).test_support().aria_label(name.clone()).text_color(muted).child(name).into_any_element()
                     }
                 };
                 card().gap_2().p_3().child(title.clone()).child(body).into_any_element()
@@ -226,9 +225,9 @@ impl ChatView {
                 let line = || div().h_px().flex_1().bg(border);
                 h_flex().gap_3().text_color(muted).child(line()).child("New session").child(line()).into_any_element()
             }
-            Item::Ended { .. } | Item::Session { .. } => div().into_any_element(),
+            Item::Ended { .. } | Item::Session { .. } => return div().into_any_element(),
         };
-        column(element).id(SharedString::from(format!("chat-item-{ix}"))).into_any_element()
+        column(element).id(SharedString::from(format!("chat-item-{ix}"))).pb_4().into_any_element()
     }
 }
 
@@ -290,8 +289,15 @@ fn decode(image: &transcript::Image) -> Option<Arc<Image>> {
 }
 
 fn unbase64(text: &str) -> Vec<u8> {
-    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let digits: Vec<u32> = text.bytes().filter_map(|b| ALPHABET.iter().position(|a| *a == b)).map(|d| d as u32).collect();
+    let digit = |b: u8| match b {
+        b'A'..=b'Z' => Some(b - b'A'),
+        b'a'..=b'z' => Some(b - b'a' + 26),
+        b'0'..=b'9' => Some(b - b'0' + 52),
+        b'+' => Some(62),
+        b'/' => Some(63),
+        _ => None,
+    };
+    let digits: Vec<u32> = text.bytes().filter_map(digit).map(u32::from).collect();
     digits
         .chunks(4)
         .flat_map(|chunk| {
@@ -318,7 +324,8 @@ impl Render for ChatView {
         } else {
             let view = cx.entity();
             MessageScroller::new("chat", self.scroller.clone(), move |ix, _, cx| view.read(cx).item(&view, ix, cx))
-                .with_row_style(StyleRefinement::default().px_4().pb_4())
+                .with_row_style(StyleRefinement::default().px_4().pb_0())
+                .with_list_style(StyleRefinement::default().pt_4().pb_0())
                 .into_any_element()
         };
         let bar = || h_flex().justify_between().gap_3().mx_4().mb_3().px_3().py_2().rounded(px(8.)).border_1().border_color(border).bg(theme.popover);
@@ -453,6 +460,13 @@ mod tests {
         })
         .unwrap();
         assert!(sent.lock().unwrap().contains(&ToServer::Answer { workspace: 1, request: 7, option: Some("allow".into()) }));
+        apply(cx, handle, &model, ToClient::ChatEntry { workspace: 1, entry: Entry::Answered { request: 7, option: Some("allow".into()) } });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("answer-7-allow").is_none() && window.try_find("answer-7-reject").is_none());
+            assert_eq!(window.find("answer-7").label(), Some("allow"));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
