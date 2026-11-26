@@ -431,7 +431,7 @@ impl Render for ChatView {
             let view = cx.entity();
             MessageScroller::new("chat", self.scroller.clone(), move |ix, _, cx| view.read(cx).item(&view, ix, cx))
                 .with_row_style(StyleRefinement::default().px(SIDE).pb_0())
-                .with_list_style(StyleRefinement::default().pt_4().pb_0())
+                .with_list_style(StyleRefinement::default().pt_8().pb_4())
                 .into_any_element()
         };
         let bar = || h_flex().justify_between().gap_3().mb_3().px_3().py_2().rounded(px(8.)).border_1().border_color(border).bg(theme.popover);
