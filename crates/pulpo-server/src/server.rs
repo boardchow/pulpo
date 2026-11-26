@@ -793,6 +793,7 @@ impl Server {
             Some(id) => id,
             None => self.spawn(workspace, rows, cols)?,
         };
+        // shortcut: a new terminal's shell has not turned on bracketed paste yet, so a multi-line command is typed line by line; upgrade by waiting for the first prompt.
         let bracketed = self.live(id).is_some_and(|t| t.terminal.bracketed_paste());
         self.type_into(client, id, keystrokes(command, bracketed));
         self.push_terminals();
@@ -1193,6 +1194,7 @@ fn fresh_log(kind: &str, wt: &Worktree, text: &str) -> std::io::Result<PathBuf> 
 }
 
 fn keystrokes(command: &str, bracketed: bool) -> Vec<u8> {
+    let command: String = command.chars().filter(|&c| !c.is_control() || c == '\n' || c == '\t').collect();
     let command = command.trim_end_matches('\n');
     let (open, close) = if bracketed && command.contains('\n') { ("\x1b[200~", "\x1b[201~") } else { ("", "") };
     format!("{open}{command}{close}\r").into_bytes()
@@ -1215,6 +1217,7 @@ mod tests {
         assert_eq!(keystrokes("a\nb\n", true), b"\x1b[200~a\nb\x1b[201~\r");
         assert_eq!(keystrokes("a\nb", false), b"a\nb\r");
         assert_eq!(keystrokes("ls\n", true), b"ls\r");
+        assert_eq!(keystrokes("a\x1b[201~\rb\n c", true), b"\x1b[200~a[201~b\n c\x1b[201~\r");
     }
 
     #[test]
