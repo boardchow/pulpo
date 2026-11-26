@@ -1,22 +1,23 @@
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::component::attachment::{Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle};
 use gpui_kit::component::button::ButtonVariants as _;
-use gpui_kit::component::input::{Enter, Escape, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardEntry, Context, Entity, Image, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task,
-    TestSupportExt as _, Window, div, px,
+    AnyElement, App, AppContext as _, ClipboardEntry, Context, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Task, TestSupportExt as _, Window, div, px,
 };
 use pulpo_server::acp;
 use pulpo_server::proto::{ChatInfo, ChatStatus, ToServer};
 use pulpo_server::transcript;
 
-use crate::keys::FocusComposer;
+use crate::keys::{FocusComposer, Stop};
 use crate::model::Model;
 use crate::theme;
 
@@ -57,20 +58,33 @@ struct Menu {
     selected: usize,
 }
 
-pub struct Composer {
-    model: Entity<Model>,
-    input: Entity<TextareaState>,
+/// A workspace's unsent message; `text` is only up to date while it is put away.
+#[derive(Default)]
+struct Draft {
+    text: SharedString,
     files: Vec<PathBuf>,
     images: Vec<Arc<Image>>,
     menu: Option<Menu>,
-    found: Vec<String>,
+    found: Vec<(String, String)>,
+    walk: Option<Task<()>>,
+}
+
+pub struct Composer {
+    model: Entity<Model>,
+    input: Entity<TextareaState>,
+    shown: Option<u64>,
+    draft: Draft,
+    drafts: HashMap<u64, Draft>,
     pickers: Vec<(Picker, Entity<SelectState<Vec<Choice>>>, Subscription)>,
-    _walk: Task<()>,
     _input: Subscription,
 }
 
 pub fn composes(chat: &ChatInfo) -> bool {
     !chat.read_only && chat.status != ChatStatus::Failed
+}
+
+fn busy(chat: &ChatInfo) -> bool {
+    matches!(chat.status, ChatStatus::Working | ChatStatus::Waiting)
 }
 
 impl Composer {
@@ -85,7 +99,7 @@ impl Composer {
             InputEvent::Change => this.complete(cx),
             _ => {}
         });
-        Self { model, input, files: vec![], images: vec![], menu: None, found: vec![], pickers: vec![], _walk: Task::ready(()), _input }
+        Self { model, input, shown: None, draft: Draft::default(), drafts: HashMap::new(), pickers: vec![], _input }
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -94,69 +108,122 @@ impl Composer {
         }
     }
 
+    fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let current = self.model.read(cx).current;
+        if current == self.shown {
+            return;
+        }
+        let draft = current.and_then(|ws| self.drafts.remove(&ws)).unwrap_or_default();
+        let mut old = std::mem::replace(&mut self.draft, draft);
+        old.text = self.input.read(cx).value();
+        if let Some(ws) = self.shown {
+            self.drafts.insert(ws, old);
+        }
+        self.shown = current;
+        let text = std::mem::take(&mut self.draft.text);
+        self.input.update(cx, |input, cx| {
+            let end = text.len();
+            input.set_value(text, window, cx);
+            input.set_selected_range(end..end, cx);
+        });
+    }
+
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let text = self.input.read(cx).value().trim().to_string();
-        if text.is_empty() && self.files.is_empty() && self.images.is_empty() {
+        let text = self.input.read(cx).value();
+        let draft = &mut self.draft;
+        if text.trim().is_empty() && draft.files.is_empty() && draft.images.is_empty() {
             return;
         }
         let m = self.model.read(cx);
-        let Some(workspace) = m.current_chat().filter(|_| m.link.is_some()).map(|c| c.workspace) else { return };
-        let images = self.images.drain(..).map(|image| transcript::Image { mime: image.format.mime_type().into(), data: transcript::base64(&image.bytes) }).collect();
-        m.send(&ToServer::Prompt { workspace, text, images, files: std::mem::take(&mut self.files) });
+        let Some(workspace) = m.current_chat().map(|c| c.workspace).filter(|ws| self.shown == Some(*ws) && m.link.is_some()) else { return };
+        let images = draft.images.drain(..).map(|image| transcript::Image { mime: image.format.mime_type().into(), data: transcript::base64(&image.bytes) }).collect();
+        m.send(&ToServer::Prompt { workspace, text: text.trim_end().into(), images, files: std::mem::take(&mut draft.files) });
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
 
     fn complete(&mut self, cx: &mut Context<Self>) {
-        let (text, cursor) = self.input.read_with(cx, |input, _| (input.value(), input.cursor()));
-        let menu = trigger(&text, cursor);
-        if menu.as_ref().is_some_and(|m| !m.slash) && !self.menu.as_ref().is_some_and(|m| !m.slash) {
+        let menu = self.trigger(cx);
+        if menu.as_ref().is_some_and(|m| !m.slash) && !self.draft.menu.as_ref().is_some_and(|m| !m.slash) {
             self.walk(cx);
         }
-        self.menu = menu;
+        self.draft.menu = menu;
         cx.notify();
     }
 
+    fn trigger(&self, cx: &App) -> Option<Menu> {
+        let input = self.input.read(cx);
+        trigger(&input.value(), input.cursor())
+    }
+
+    /// Whether the open list still completes the text at the cursor, which can move without a change.
+    fn menu_holds(&mut self, cx: &mut Context<Self>) -> bool {
+        let now = self.trigger(cx);
+        match (&mut self.draft.menu, now) {
+            (Some(menu), Some(now)) if (menu.start, menu.slash) == (now.start, now.slash) => {
+                if menu.query != now.query {
+                    (menu.query, menu.selected) = (now.query, 0);
+                }
+                true
+            }
+            (menu, _) => {
+                if menu.take().is_some() {
+                    cx.notify();
+                }
+                false
+            }
+        }
+    }
+
     fn walk(&mut self, cx: &mut Context<Self>) {
-        self.found.clear();
-        let Some(root) = self.model.read(cx).current().map(|w| w.root.clone()) else { return };
-        self._walk = cx.spawn(async move |this, cx| {
-            let found = cx.background_spawn(async move { workspace_files(&root) }).await;
+        self.draft.found.clear();
+        let m = self.model.read(cx);
+        let Some((workspace, root)) = m.current().filter(|w| self.shown == Some(w.id)).map(|w| (w.id, w.root.clone())) else { return };
+        self.draft.walk = Some(cx.spawn(async move |this, cx| {
+            let found = cx.background_spawn(async move { workspace_files(&root).into_iter().map(|path| (path.to_lowercase(), path)).collect() }).await;
             this.update(cx, |this, cx| {
-                this.found = found;
-                cx.notify();
+                let draft = if this.shown == Some(workspace) { Some(&mut this.draft) } else { this.drafts.get_mut(&workspace) };
+                if let Some(draft) = draft {
+                    draft.found = found;
+                    cx.notify();
+                }
             })
             .ok();
-        });
+        }));
     }
 
     fn matches(&self, cx: &App) -> Vec<(String, String)> {
-        let Some(menu) = &self.menu else { return vec![] };
+        let Some(menu) = &self.draft.menu else { return vec![] };
         let query = menu.query.to_lowercase();
-        let wanted = |name: &str| name.to_lowercase().contains(&query);
         if menu.slash {
             let commands = self.model.read(cx).current_chat().map_or(&[][..], |c| &c.commands);
-            commands.iter().filter(|c| wanted(&c.name)).take(SHOWN).map(|c| (c.name.clone(), c.description.clone())).collect()
+            commands.iter().filter(|c| c.name.to_lowercase().contains(&query)).take(SHOWN).map(|c| (c.name.clone(), c.description.clone())).collect()
         } else {
-            self.found.iter().filter(|path| wanted(path)).take(SHOWN).map(|path| (path.clone(), String::new())).collect()
+            self.draft.found.iter().filter(|(lower, _)| lower.contains(&query)).take(SHOWN).map(|(_, path)| (path.clone(), String::new())).collect()
         }
     }
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if !self.menu_holds(cx) {
+            return;
+        }
         let count = self.matches(cx).len() as isize;
-        let Some(menu) = self.menu.as_mut().filter(|_| count > 0) else { return };
+        let Some(menu) = self.draft.menu.as_mut().filter(|_| count > 0) else { return };
         menu.selected = (menu.selected as isize + by).rem_euclid(count) as usize;
         cx.stop_propagation();
         cx.notify();
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let Some(menu) = &self.menu else { return false };
+        if !self.menu_holds(cx) {
+            return false;
+        }
+        let Some(menu) = &self.draft.menu else { return false };
         let Some((name, _)) = self.matches(cx).into_iter().nth(menu.selected) else { return false };
         let (start, slash) = (menu.start, menu.slash);
         let text = if slash { format!("/{name} ") } else { String::new() };
-        if !slash && !self.files.iter().any(|f| f.as_os_str() == name.as_str()) {
-            self.files.push(name.into());
+        if !slash && !self.draft.files.iter().any(|f| f.as_os_str() == name.as_str()) {
+            self.draft.files.push(name.into());
         }
         self.input.update(cx, |input, cx| {
             let end = input.cursor();
@@ -164,9 +231,21 @@ impl Composer {
             input.replace(text, window, cx);
             input.focus(window, cx);
         });
-        self.menu = None;
+        self.draft.menu = None;
         cx.notify();
         true
+    }
+
+    fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.draft.menu.take().is_some() {
+            cx.notify();
+            return;
+        }
+        let m = self.model.read(cx);
+        match m.current_chat().filter(|c| busy(c)) {
+            Some(chat) => m.send(&ToServer::Cancel { workspace: chat.workspace }),
+            None => cx.propagate(),
+        }
     }
 
     fn sync_pickers(&mut self, chat: &ChatInfo, window: &mut Window, cx: &mut Context<Self>) {
@@ -196,21 +275,21 @@ impl Composer {
 
     fn attachments(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let chip = |id: String| Attachment::new().id(SharedString::from(id)).with_size(Size::Size(theme::icon_size()));
-        let files = self.files.iter().enumerate().map(|(ix, path)| {
+        let files = self.draft.files.iter().enumerate().map(|(ix, path)| {
             chip(format!("file-{ix}"))
                 .media(AttachmentMedia::new().child(Icon::new(IconName::File).size(theme::icon_size())))
                 .content(AttachmentContent::new().title(AttachmentTitle::new(path.display().to_string())))
                 .on_remove(cx.listener(move |this, _, _, cx| {
-                    this.files.remove(ix);
+                    this.draft.files.remove(ix);
                     cx.notify();
                 }))
                 .into_any_element()
         });
-        let images = self.images.iter().enumerate().map(|(ix, image)| {
+        let images = self.draft.images.iter().enumerate().map(|(ix, image)| {
             chip(format!("image-{ix}"))
                 .media(AttachmentMedia::new().src(image.clone()))
                 .on_remove(cx.listener(move |this, _, _, cx| {
-                    this.images.remove(ix);
+                    this.draft.images.remove(ix);
                     cx.notify();
                 }))
                 .into_any_element()
@@ -235,6 +314,9 @@ fn trigger(text: &str, cursor: usize) -> Option<Menu> {
 fn workspace_files(root: &Path) -> Vec<String> {
     ignore::WalkBuilder::new(root)
         .require_git(false)
+        .hidden(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .sort_by_file_name(|a, b| a.cmp(b))
         .build()
         .flatten()
         .filter(|entry| entry.file_type().is_some_and(|t| t.is_file()))
@@ -264,6 +346,7 @@ fn pickers(chat: &ChatInfo) -> Vec<Picker> {
 
 impl Render for Composer {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.follow(window, cx);
         let Some(chat) = self.model.read(cx).current_chat().filter(|c| composes(c)).cloned() else { return div().into_any_element() };
         let placeholder: SharedString = format!("Message {}", chat.agent).into();
         if *self.input.read(cx).presentation().placeholder() != placeholder {
@@ -272,7 +355,7 @@ impl Render for Composer {
         self.sync_pickers(&chat, window, cx);
         let attachments = self.attachments(cx);
         let matches = self.matches(cx);
-        let selected = self.menu.as_ref().map_or(0, |m| m.selected);
+        let selected = self.draft.menu.as_ref().map_or(0, |m| m.selected);
         let theme = cx.theme();
         let (muted, border, hover) = (theme.muted_foreground, theme.border, theme.accent);
         let menu = (!matches.is_empty()).then(|| {
@@ -289,7 +372,7 @@ impl Render for Composer {
                     .cursor_pointer()
                     .when(ix == selected, |el| el.bg(hover))
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        if let Some(menu) = &mut this.menu {
+                        if let Some(menu) = &mut this.draft.menu {
                             menu.selected = ix;
                         }
                         this.confirm(window, cx);
@@ -305,25 +388,26 @@ impl Render for Composer {
             .tooltip(|window, cx| Tooltip::new("Composer").action(&FocusComposer, None).build(window, cx))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(-1, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(1, cx)))
-            .capture_action(cx.listener(|this, _: &Escape, _, cx| {
-                if this.menu.take().is_some() {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
             .child(Textarea::new(&self.input).appearance(false).on_paste(move |item, _, cx| {
-                let images: Vec<Arc<Image>> = item.entries().iter().filter_map(|entry| if let ClipboardEntry::Image(image) = entry { Some(Arc::new(image.clone())) } else { None }).collect();
+                let images: Vec<Arc<Image>> = item
+                    .entries()
+                    .iter()
+                    .filter_map(|entry| match entry {
+                        ClipboardEntry::Image(image) if matches!(image.format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Webp) => Some(Arc::new(image.clone())),
+                        _ => None,
+                    })
+                    .collect();
                 !images.is_empty()
                     && this
                         .update(cx, |this, cx| {
-                            this.images.extend(images);
+                            this.draft.images.extend(images);
                             cx.notify();
                         })
                         .is_ok()
             }));
         let workspace = chat.workspace;
-        let action = if matches!(chat.status, ChatStatus::Working | ChatStatus::Waiting) {
-            theme::icon_button("stop", Icon::new(IconName::Square)).tooltip("Stop").on_click(cx.listener(move |this, _, _, cx| this.model.read(cx).send(&ToServer::Cancel { workspace })))
+        let action = if busy(&chat) {
+            theme::icon_button("stop", Icon::new(IconName::Square)).tooltip_with_action("Stop", &Stop, Some("Composer")).on_click(cx.listener(move |this, _, _, cx| this.model.read(cx).send(&ToServer::Cancel { workspace })))
         } else {
             theme::icon_button("send", Icon::new(IconName::ArrowUp)).primary().tooltip_with_action("Send", &Enter { secondary: false, shift: false }, Some("Input")).on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         };
@@ -333,6 +417,8 @@ impl Render for Composer {
         });
         let queued = (chat.queued > 0).then(|| div().text_color(muted).child(format!("{} queued", chat.queued)));
         div()
+            .key_context("Composer")
+            .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
             .relative()
             .px_4()
             .pb_3()
@@ -376,7 +462,7 @@ mod tests {
         WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) })), ..Default::default() }
     }
 
-    fn model(cx: &mut TestAppContext, chat: ChatInfo, root: &Path) -> (Entity<Model>, Arc<Mutex<Vec<ToServer>>>) {
+    fn model(cx: &mut TestAppContext, chats: Vec<ChatInfo>, root: &Path) -> (Entity<Model>, Arc<Mutex<Vec<ToServer>>>) {
         pulpo_server::paths::use_test_root(&crate::layout::scratch("composer"));
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -384,12 +470,16 @@ mod tests {
             crate::keys::bind(cx);
         });
         let (link, sent) = client::recorder();
-        let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![ws(1, root.to_str().unwrap())], current: Some(1), link: Some(link), connected: true, chats: vec![chat], ..Default::default() }));
+        let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![ws(1, root.to_str().unwrap()), ws(2, root.to_str().unwrap())], current: Some(1), link: Some(link), connected: true, chats, ..Default::default() }));
         (model, sent)
     }
 
     fn open(cx: &mut TestAppContext, chat: ChatInfo, root: &Path) -> (AnyWindowHandle, Entity<Composer>, Arc<Mutex<Vec<ToServer>>>) {
-        let (model, sent) = self::model(cx, chat, root);
+        open_all(cx, vec![chat], root)
+    }
+
+    fn open_all(cx: &mut TestAppContext, chats: Vec<ChatInfo>, root: &Path) -> (AnyWindowHandle, Entity<Composer>, Arc<Mutex<Vec<ToServer>>>) {
+        let (model, sent) = self::model(cx, chats, root);
         let (handle, composer) = cx.update(|cx| gpui_kit::open_window(options(), cx, |window, cx| cx.new(|cx| Composer::new(model, window, cx))).unwrap());
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -448,13 +538,13 @@ mod tests {
     #[gpui_kit::test]
     fn at_attaches_a_file(cx: &mut TestAppContext) {
         let root = crate::layout::scratch("composer-files");
-        for (path, text) in [("src/main.rs", "fn main() {}"), ("target/x", ""), (".gitignore", "target\n")] {
+        for (path, text) in [("src/main.rs", "fn main() {}"), ("target/x", ""), (".gitignore", "target\n"), (".git/HEAD", "")] {
             std::fs::create_dir_all(root.join(path).parent().unwrap()).unwrap();
             std::fs::write(root.join(path), text).unwrap();
         }
         let (handle, _, sent) = open(cx, chat(ChatStatus::Quiet), &root);
         type_in(cx, handle, "@");
-        assert_eq!(completions(cx, handle), ["src/main.rs"]);
+        assert_eq!(completions(cx, handle), [".gitignore", "src/main.rs"]);
         type_in(cx, handle, "main");
         assert_eq!(completions(cx, handle), ["src/main.rs"]);
         press(cx, handle, "enter");
@@ -526,7 +616,8 @@ mod tests {
 
     #[gpui_kit::test]
     fn cmd_l_focuses_the_composer(cx: &mut TestAppContext) {
-        let (model, sent) = self::model(cx, chat(ChatStatus::Quiet), Path::new("/a"));
+        let (model, sent) = self::model(cx, vec![chat(ChatStatus::Quiet)], Path::new("/a"));
+        crate::layout::save(&crate::layout::Layout { panel: crate::layout::Panel::Expanded, ..Default::default() });
         let (handle, _) = cx.update(|cx| gpui_kit::open_window(options(), cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model, cx))).unwrap());
         cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
         cx.run_until_parked();
@@ -534,5 +625,87 @@ mod tests {
         type_in(cx, handle, "hi");
         press(cx, handle, "enter");
         assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: "hi".into(), images: vec![], files: vec![] }]);
+        assert_eq!(crate::layout::load().panel, crate::layout::Panel::Shown, "the expanded panel gives way to the chat");
+    }
+
+    fn text(cx: &mut TestAppContext, composer: &Entity<Composer>) -> String {
+        composer.read_with(cx, |c, cx| c.input.read(cx).value().to_string())
+    }
+
+    #[gpui_kit::test]
+    fn a_moved_cursor_closes_the_list_instead_of_eating_text(cx: &mut TestAppContext) {
+        let root = crate::layout::scratch("composer-moved");
+        std::fs::write(root.join("main.rs"), "").unwrap();
+        let (handle, _, sent) = open(cx, chat(ChatStatus::Quiet), &root);
+        type_in(cx, handle, "please look at @main");
+        assert_eq!(completions(cx, handle), ["main.rs"]);
+        press(cx, handle, "home");
+        press(cx, handle, "enter");
+        assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: "please look at @main".into(), images: vec![], files: vec![] }]);
+    }
+
+    #[gpui_kit::test]
+    fn each_workspace_keeps_its_draft(cx: &mut TestAppContext) {
+        let root = crate::layout::scratch("composer-drafts");
+        std::fs::write(root.join("main.rs"), "").unwrap();
+        let (handle, composer, sent) = open_all(cx, vec![chat(ChatStatus::Quiet), ChatInfo { workspace: 2, ..chat(ChatStatus::Quiet) }], &root);
+        type_in(cx, handle, "@main");
+        assert_eq!(completions(cx, handle), ["main.rs"]);
+        press(cx, handle, "enter");
+        type_in(cx, handle, "draft");
+        let switch = |cx: &mut TestAppContext, ws: u64| {
+            composer.update(cx, |c, cx| c.model.update(cx, |m, cx| {
+                m.current = Some(ws);
+                cx.notify();
+            }));
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        };
+        switch(cx, 2);
+        assert_eq!(text(cx, &composer), "");
+        type_in(cx, handle, "b");
+        press(cx, handle, "enter");
+        switch(cx, 1);
+        assert_eq!(text(cx, &composer), "draft");
+        press(cx, handle, "enter");
+        assert_eq!(
+            prompts(&sent),
+            [
+                ToServer::Prompt { workspace: 2, text: "b".into(), images: vec![], files: vec![] },
+                ToServer::Prompt { workspace: 1, text: "draft".into(), images: vec![], files: vec!["main.rs".into()] }
+            ]
+        );
+    }
+
+    #[gpui_kit::test]
+    fn escape_stops_a_running_turn_once_the_list_is_closed(cx: &mut TestAppContext) {
+        let commands = vec![serde_json::from_value(json!({"name": "review", "description": ""})).unwrap()];
+        let (handle, _, sent) = open(cx, ChatInfo { commands, ..chat(ChatStatus::Working) }, Path::new("/a"));
+        let cancels = || sent.lock().unwrap().iter().filter(|m| **m == ToServer::Cancel { workspace: 1 }).count();
+        type_in(cx, handle, "/re");
+        assert_eq!(completions(cx, handle), ["review"]);
+        press(cx, handle, "escape");
+        assert!(completions(cx, handle).is_empty());
+        assert_eq!(cancels(), 0);
+        press(cx, handle, "escape");
+        assert_eq!(cancels(), 1);
+        let stop_key = cx.update_window(handle, |_, window, _| gpui_kit::component::kbd::Kbd::binding_for_action(&Stop, Some("Composer"), window).is_some());
+        assert!(stop_key.unwrap(), "Stop's tooltip finds its key");
+    }
+
+    #[gpui_kit::test]
+    fn up_and_down_move_the_selection(cx: &mut TestAppContext) {
+        let commands = ["review", "reset"].map(|name| serde_json::from_value(json!({"name": name, "description": ""})).unwrap()).to_vec();
+        let (handle, composer, _) = open(cx, ChatInfo { commands, ..chat(ChatStatus::Quiet) }, Path::new("/a"));
+        type_in(cx, handle, "/re");
+        for (key, row) in [("down", 1), ("up", 0), ("up", 1)] {
+            press(cx, handle, key);
+            let selected = cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                (0..2).map(|ix| window.find(format!("completion-{ix}")).selected()).collect::<Vec<_>>()
+            });
+            assert_eq!(selected.unwrap(), (0..2).map(|ix| Some(ix == row)).collect::<Vec<_>>(), "after {key}");
+        }
+        press(cx, handle, "enter");
+        assert_eq!(text(cx, &composer), "/reset ");
     }
 }

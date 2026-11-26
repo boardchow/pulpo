@@ -64,9 +64,12 @@ impl ChatView {
     }
 
     pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(composer) = &self.composer {
-            composer.update(cx, |composer, cx| composer.focus(window, cx));
-        }
+        self.composer(window, cx).update(cx, |composer, cx| composer.focus(window, cx));
+    }
+
+    fn composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Composer> {
+        let model = self.model.clone();
+        self.composer.get_or_insert_with(|| cx.new(|cx| Composer::new(model, window, cx))).clone()
     }
 
     fn items<'a>(&self, cx: &'a App) -> &'a [Item] {
@@ -376,8 +379,7 @@ impl Render for ChatView {
                     .child(Button::new("retry-chat").label("Retry").on_click(move |_, _, cx| model.read(cx).send(&ToServer::RetryChat { workspace }))),
             )
         });
-        let model = self.model.clone();
-        let composer = self.composer.get_or_insert_with(|| cx.new(|cx| Composer::new(model, window, cx))).clone();
+        let composer = self.composer(window, cx);
         v_flex().size_full().text_size(theme::text()).child(div().flex_1().min_h_0().child(body)).child(column(composer)).children(read_only).children(failed)
     }
 }

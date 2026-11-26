@@ -580,6 +580,9 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ToggleSetupLog, _, cx| this.toggle_setup_log(cx)))
             .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
                 if this.log.is_none() && this.form.is_none() {
+                    if this.layout.panel == Panel::Expanded {
+                        this.set_panel(Panel::Shown, cx);
+                    }
                     this.chat.update(cx, |chat, cx| chat.focus_composer(window, cx));
                 }
             }))
