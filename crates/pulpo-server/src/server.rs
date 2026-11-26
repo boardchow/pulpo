@@ -97,7 +97,7 @@ struct Live {
 impl Live {
     fn info(&self) -> TermInfo {
         let t = &self.terminal;
-        TermInfo { id: t.id, tag: t.tag.clone(), workspace: t.workspace, title: t.title.clone(), cwd: t.cwd.clone(), working: false, unread: t.unread }
+        TermInfo { id: t.id, tag: t.tag.clone(), workspace: t.workspace, title: t.title.clone(), cwd: t.cwd.clone(), working: t.working(Instant::now()), unread: t.unread }
     }
 }
 
@@ -265,6 +265,8 @@ impl Server {
                 self.reap();
                 self.watch();
                 self.reap_terminals();
+                let now = Instant::now();
+                self.terminals.iter_mut().for_each(|t| t.terminal.settle(now));
                 housekept = Instant::now();
             }
             self.frames();
@@ -294,6 +296,7 @@ impl Server {
             Event::Request(_, Frame::Input(id, bytes)) => {
                 let Some(i) = self.terminals.iter().position(|t| t.terminal.id == id) else { return };
                 let _ = self.terminals[i].input.try_send(bytes);
+                self.terminals[i].terminal.typed(Instant::now());
                 if self.terminals[i].terminal.scroll_to_bottom() {
                     self.frame(i, true);
                 }
@@ -366,7 +369,7 @@ impl Server {
             ToServer::Watch { ids } => self.watch_screens(client, ids),
             ToServer::Seen { id } => {
                 if let Some(t) = self.live(id) {
-                    t.terminal.unread = false;
+                    t.terminal.seen();
                 }
             }
             ToServer::Scroll { id, delta } => self.edit_screen(id, |t| t.scroll(delta)),

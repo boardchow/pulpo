@@ -9,7 +9,7 @@ use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{Processor, Rgb};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::time::{Duration, Instant};
 
 const HISTORY: usize = 10_000;
 const BUFFER: usize = 4 << 20;
@@ -18,6 +18,11 @@ const ANSI: [u32; 16] = [
     0x232429, 0xEB5757, 0x4CB782, 0xFCC581, 0x8FA4FF, 0xF1ADE0, 0x58EBDD, 0xD4D4D4, 0x595A5C, 0xF2777A, 0x6FD3A0, 0xFDD6A3, 0x94A8FF,
     0xF5C4EA, 0x55CDFF, 0xFFFFFF,
 ];
+const BUSY_FOR: Duration = Duration::from_millis(1500);
+/// Output this soon after input is the program answering you (echo, redraw), not work.
+const ECHO: Duration = Duration::from_millis(400);
+const BLIP: Duration = Duration::from_millis(300);
+const TASK: Duration = Duration::from_secs(1);
 const FOREGROUND: u32 = 0xE3E4E7;
 const BACKGROUND: u32 = 0x101012;
 
@@ -59,6 +64,9 @@ pub struct Terminal {
     pub title: String,
     pub unread: bool,
     pub last_output: Instant,
+    last_input: Instant,
+    last_activity: Instant,
+    working_since: Option<Instant>,
     pub pty: Pty,
     term: Term<Listener>,
     processor: Processor,
@@ -80,6 +88,9 @@ impl Terminal {
             title: String::new(),
             unread: false,
             last_output: Instant::now(),
+            last_input: Instant::now(),
+            last_activity: Instant::now(),
+            working_since: None,
             pty,
             term,
             processor: Processor::new(),
@@ -100,8 +111,45 @@ impl Terminal {
         &self.buffer[self.buffer.len().saturating_sub(BUFFER)..]
     }
 
+    pub fn typed(&mut self, now: Instant) {
+        self.last_input = now;
+    }
+
+    pub fn seen(&mut self) {
+        self.unread = false;
+    }
+
+    pub fn working(&self, now: Instant) -> bool {
+        self.active(now) && self.working_since.is_some_and(|since| self.last_activity.duration_since(since) >= BLIP)
+    }
+
+    fn active(&self, now: Instant) -> bool {
+        now.duration_since(self.last_activity) < BUSY_FOR
+    }
+
+    pub fn settle(&mut self, now: Instant) {
+        if !self.active(now)
+            && let Some(since) = self.working_since.take()
+            && self.last_activity.duration_since(since) >= TASK
+        {
+            self.unread = true;
+        }
+    }
+
     pub fn feed(&mut self, bytes: &[u8]) -> Vec<u8> {
-        self.last_output = Instant::now();
+        self.feed_at(bytes, Instant::now())
+    }
+
+    // shortcut: a new prompt (OSC 133 A) doesn.t end a run, add it if redraws at the prompt show as work.
+    pub fn feed_at(&mut self, bytes: &[u8], now: Instant) -> Vec<u8> {
+        self.last_output = now;
+        if now.duration_since(self.last_input) > ECHO {
+            self.settle(now);
+            if !self.active(now) {
+                self.working_since = Some(now);
+            }
+            self.last_activity = now;
+        }
         self.buffer.extend_from_slice(bytes);
         if self.buffer.len() > 2 * BUFFER {
             self.buffer.drain(..self.buffer.len() - BUFFER);
@@ -162,6 +210,7 @@ impl Terminal {
     pub fn resize(&mut self, rows: u16, cols: u16) {
         self.term.resize(size(rows, cols));
         self.pty.resize(rows, cols);
+        self.typed(Instant::now());
     }
 
     #[cfg(test)]
@@ -219,6 +268,75 @@ mod tests {
         let mut t = idle_terminal(5, 20);
         t.feed(b"\x1b]0;build\x07\x07");
         assert_eq!(t.title, "build");
+        assert!(t.unread);
+    }
+
+    const SEC: Duration = Duration::from_secs(1);
+
+    fn at(t: &mut Terminal, base: Instant, millis: u64) {
+        t.feed_at(b"x", base + Duration::from_millis(millis));
+    }
+
+    #[test]
+    fn a_long_run_of_output_marks_unread_and_seen_clears_it() {
+        let mut t = idle_terminal(5, 20);
+        let base = Instant::now() + 10 * SEC;
+        t.typed(base);
+        for ms in (500..=2000).step_by(250) {
+            at(&mut t, base, ms);
+        }
+        assert!(t.working(base + 2 * SEC));
+        t.settle(base + 3 * SEC);
+        assert!(!t.unread);
+        assert!(!t.working(base + 4 * SEC));
+        t.settle(base + 4 * SEC);
+        assert!(t.unread);
+        t.seen();
+        assert!(!t.unread);
+    }
+
+    #[test]
+    fn echo_of_typing_is_not_work() {
+        let mut t = idle_terminal(5, 20);
+        let base = Instant::now() + 10 * SEC;
+        for ms in (0..3000).step_by(200) {
+            t.typed(base + Duration::from_millis(ms));
+            at(&mut t, base, ms + 50);
+        }
+        assert!(!t.working(base + 3 * SEC));
+        t.settle(base + 10 * SEC);
+        assert!(!t.unread);
+    }
+
+    #[test]
+    fn a_short_run_is_a_redraw() {
+        let mut t = idle_terminal(5, 20);
+        let base = Instant::now() + 10 * SEC;
+        t.typed(base);
+        at(&mut t, base, 500);
+        at(&mut t, base, 700);
+        assert!(!t.working(base + Duration::from_millis(800)));
+        t.settle(base + 5 * SEC);
+        assert!(!t.unread);
+    }
+
+    #[test]
+    fn working_stops_when_the_output_does() {
+        let mut t = idle_terminal(5, 20);
+        let base = Instant::now() + 10 * SEC;
+        t.typed(base);
+        for ms in (500..=1000).step_by(100) {
+            at(&mut t, base, ms);
+        }
+        assert!(t.working(base + Duration::from_millis(1200)));
+        assert!(!t.working(base + 3 * SEC));
+    }
+
+    #[test]
+    fn a_bell_marks_unread() {
+        let mut t = idle_terminal(5, 20);
+        assert!(!t.unread);
+        t.feed(b"\x07");
         assert!(t.unread);
     }
 
