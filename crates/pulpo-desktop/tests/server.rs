@@ -473,7 +473,6 @@ fn closing_escalates_until_the_program_is_gone() {
         std::thread::sleep(Duration::from_millis(50));
     }
     let started = Instant::now();
-    conn.wait_at_most(Duration::from_secs(25));
     close(&mut conn, &[id]);
     assert!(started.elapsed() < Duration::from_secs(25), "{:?}", started.elapsed());
     assert!(!running(), "sleep 1000 outlived its terminal");
@@ -517,5 +516,48 @@ fn deleting_a_workspace_closes_its_terminals_first() {
     conn.send(&ToServer::Delete { id: ws.id });
     terminals_gone(&mut conn, &[id]);
     wait_for_none(&mut conn);
+    stop(server, conn, &state);
+}
+
+fn rss_mb(server: &Child) -> u64 {
+    let out = std::process::Command::new("ps").args(["-o", "rss=", "-p", &server.id().to_string()]).output().unwrap();
+    String::from_utf8_lossy(&out.stdout).trim().parse::<u64>().unwrap() / 1024
+}
+
+#[test]
+fn an_app_that_stops_reading_is_dropped_before_the_server_grows() {
+    use std::io::{Read, Write};
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    conn.send(&ToServer::Spawn { workspace: ws.id, rows: 50, cols: 200 });
+    let ToClient::Spawned { id, .. } = conn.until(|m| matches!(m, ToClient::Spawned { .. })) else { unreachable!() };
+    let mut stalled = std::os::unix::net::UnixStream::connect(common::sock(&state)).unwrap();
+    stalled.set_read_timeout(Some(Duration::from_secs(2))).unwrap();
+    stalled.write_all(&proto::encode(&ToServer::Hello { protocol: proto::PROTOCOL })).unwrap();
+    stalled.write_all(&proto::encode(&ToServer::Watch { ids: vec![id] })).unwrap();
+    conn.input(id, b"yes \"$(printf '\\033[31mx\\033[32my%.0s' $(seq 1 100))\"\r");
+    let started = Instant::now();
+    let mut peak = 0;
+    while started.elapsed() < Duration::from_secs(6) {
+        peak = peak.max(rss_mb(&server));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    assert!(peak < 200, "the server grew to {peak} MB");
+    let (started, mut buf) = (Instant::now(), vec![0u8; 1 << 16]);
+    loop {
+        match stalled.read(&mut buf) {
+            Ok(0) => break,
+            Ok(_) => assert!(started.elapsed() < Duration::from_secs(10), "the stalled app was never dropped"),
+            Err(e) => {
+                assert_ne!(e.kind(), std::io::ErrorKind::WouldBlock, "the stalled app was never dropped");
+                break;
+            }
+        }
+    }
+    conn.input(id, b"\x03");
+    close(&mut conn, &[id]);
     stop(server, conn, &state);
 }

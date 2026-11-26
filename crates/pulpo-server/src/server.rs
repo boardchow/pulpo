@@ -7,7 +7,9 @@ use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
@@ -26,6 +28,8 @@ const RESUME: u32 = 1;
 const IDLE: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_millis(250);
 const BACKLOG: usize = 4096;
+/// Screen frames can be hundreds of KB each, so an app's queue is bounded in bytes too.
+const BACKLOG_BYTES: usize = 32 << 20;
 /// Output chunks in flight; when full, a program printing faster waits, as in any terminal.
 const OUTPUT: usize = 64;
 const INPUT: usize = 256;
@@ -75,6 +79,7 @@ struct Client {
     id: u64,
     frames: SyncSender<Vec<u8>>,
     stream: UnixStream,
+    queued: Arc<AtomicUsize>,
     watching: Vec<u32>,
 }
 
@@ -93,10 +98,6 @@ impl Live {
     fn info(&self) -> TermInfo {
         let t = &self.terminal;
         TermInfo { id: t.id, tag: t.tag.clone(), workspace: t.workspace, title: t.title.clone(), cwd: t.cwd.clone(), working: false, unread: t.unread }
-    }
-
-    fn close(&mut self) {
-        self.stopping.get_or_insert_with(|| Stopping::new(&self.terminal.pty));
     }
 }
 
@@ -359,11 +360,7 @@ impl Server {
                     self.frame(i, true);
                 }
             }
-            ToServer::Close { id } => {
-                if let Some(t) = self.live(id) {
-                    t.close();
-                }
-            }
+            ToServer::Close { id } => self.close(id),
             ToServer::Watch { ids } => self.watch_screens(client, ids),
             ToServer::Seen { id } => {
                 if let Some(t) = self.live(id) {
@@ -405,8 +402,10 @@ impl Server {
             ToServer::Rename { id, label } => workspaces::rename(id, &label)?,
             ToServer::Delete { id } => {
                 let ws = find(id)?;
+                let open: Vec<u32> = self.terminals.iter().filter(|t| t.terminal.workspace == id).map(|t| t.terminal.id).collect();
+                open.into_iter().for_each(|t| self.close(t));
+                self.push_terminals();
                 if self.terminals.iter().any(|t| t.terminal.workspace == id) {
-                    self.terminals.iter_mut().filter(|t| t.terminal.workspace == id).for_each(Live::close);
                     if !self.deleting.contains(&(client, id)) {
                         self.deleting.push((client, id));
                     }
@@ -429,7 +428,13 @@ impl Server {
                     (None, _) => workspaces::forget(id)?,
                 }
             }
-            _ => {}
+            ToServer::Hello { .. }
+            | ToServer::Upgrade { .. }
+            | ToServer::Spawn { .. }
+            | ToServer::Resize { .. }
+            | ToServer::Close { .. }
+            | ToServer::Watch { .. }
+            | ToServer::Seen { .. } => {}
         }
         Ok(())
     }
@@ -541,6 +546,9 @@ impl Server {
     }
 
     fn spawn(&mut self, workspace: u64, rows: u16, cols: u16) -> Result<u32> {
+        if self.deleting.iter().any(|&(_, w)| w == workspace) {
+            bail!("the workspace is being deleted");
+        }
         let ws = workspaces::all().into_iter().find(|w| w.id == workspace).with_context(|| format!("no workspace {workspace}"))?;
         let id = self.next_terminal;
         let tag = format!("{}-{id}", std::process::id());
@@ -559,6 +567,17 @@ impl Server {
         let terminal = Terminal::new(id, tag, workspace, ws.root, pty, rows, cols);
         self.terminals.push(Live { terminal, input, dirty: false, framed: Instant::now(), eof: false, exited: None, stopping: None });
         Ok(id)
+    }
+
+    /// A shell already reaped has nothing left to stop, and its pid may be someone else's by now.
+    fn close(&mut self, id: u32) {
+        let Some(i) = self.terminals.iter().position(|t| t.terminal.id == id) else { return };
+        let t = &mut self.terminals[i];
+        if t.terminal.pty.exited() {
+            self.terminals.remove(i);
+        } else {
+            t.stopping.get_or_insert_with(|| Stopping::new(&t.terminal.pty));
+        }
     }
 
     fn live(&mut self, id: u32) -> Option<&mut Live> {
@@ -651,11 +670,14 @@ impl Server {
         let id = self.next_client;
         self.next_client += 1;
         let (frames, queue) = mpsc::sync_channel::<Vec<u8>>(BACKLOG);
+        let queued = Arc::new(AtomicUsize::new(0));
+        let written = queued.clone();
         std::thread::spawn(move || {
             for frame in queue {
                 if writer.write_all(&frame).is_err() {
                     return;
                 }
+                written.fetch_sub(frame.len(), Ordering::Relaxed);
             }
         });
         let tx = self.events.clone();
@@ -667,7 +689,7 @@ impl Server {
             }
             let _ = tx.send(Event::Disconnected(id));
         });
-        self.clients.push(Client { id, frames, stream, watching: Vec::new() });
+        self.clients.push(Client { id, frames, stream, queued, watching: Vec::new() });
     }
 
     fn send(&mut self, client: u64, message: &ToClient) {
@@ -678,7 +700,8 @@ impl Server {
 
     /// An app too slow to keep up is dropped rather than holding up the server; it reconnects.
     fn deliver(&mut self, i: usize, frame: Vec<u8>) {
-        if let Err(TrySendError::Full(_) | TrySendError::Disconnected(_)) = self.clients[i].frames.try_send(frame) {
+        let client = &self.clients[i];
+        if client.queued.fetch_add(frame.len(), Ordering::Relaxed) + frame.len() > BACKLOG_BYTES || client.frames.try_send(frame).is_err() {
             let client = self.clients.remove(i);
             let _ = client.stream.shutdown(std::net::Shutdown::Both);
         }

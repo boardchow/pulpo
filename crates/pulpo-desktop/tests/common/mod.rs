@@ -27,7 +27,7 @@ impl Conn {
                 Err(e) => panic!("no server at {}: {e}", sock.display()),
             }
         };
-        stream.set_read_timeout(Some(Duration::from_secs(10))).unwrap();
+        stream.set_read_timeout(Some(Duration::from_secs(30))).unwrap();
         let mut conn = Conn(stream);
         conn.send(&ToServer::Hello { protocol: proto::PROTOCOL });
         conn
@@ -36,10 +36,6 @@ impl Conn {
     pub fn send(&mut self, message: &ToServer) {
         use std::io::Write;
         self.0.write_all(&proto::encode(message)).unwrap();
-    }
-
-    pub fn wait_at_most(&mut self, limit: Duration) {
-        self.0.set_read_timeout(Some(limit)).unwrap();
     }
 
     pub fn input(&mut self, id: u32, bytes: &[u8]) {
@@ -62,7 +58,9 @@ impl Conn {
     }
 
     pub fn until(&mut self, pred: impl Fn(&ToClient) -> bool) -> ToClient {
+        let started = Instant::now();
         loop {
+            assert!(started.elapsed() < Duration::from_secs(30), "no such message within 30 s");
             if let Got::Message(message) = self.next()
                 && pred(&message)
             {
