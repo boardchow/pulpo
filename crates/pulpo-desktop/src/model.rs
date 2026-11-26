@@ -29,6 +29,8 @@ pub struct Model {
     /// The server sent its terminals on this connection.
     pub listed: bool,
     pub focus_spawned: bool,
+    /// Spawned at this app's request, focused as soon as the server lists it.
+    pub focus_next: Option<u32>,
     pub views: HashMap<u32, Entity<TermView>>,
 }
 
@@ -57,6 +59,13 @@ impl Model {
             Some(())
         })
         .detach();
+    }
+
+    fn focus_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(view) = self.focus_next.and_then(|id| self.views.get(&id)) {
+            window.focus(&view.focus_handle(cx), cx);
+            self.focus_next = None;
+        }
     }
 
     pub fn apply(&mut self, event: Event, window: &mut Window, cx: &mut Context<Self>) {
@@ -99,10 +108,12 @@ impl Model {
                     self.views.entry(t.id).or_insert_with(|| cx.new(|cx| TermView::new(t.id, model.clone(), cx)));
                 }
                 (self.terminals, self.listed) = (list, true);
+                self.focus_next(window, cx);
             }
             Event::Message(ToClient::Spawned { id, .. }) => {
-                if let Some(view) = self.views.get(&id).filter(|_| std::mem::take(&mut self.focus_spawned)) {
-                    window.focus(&view.focus_handle(cx), cx);
+                if std::mem::take(&mut self.focus_spawned) {
+                    self.focus_next = Some(id);
+                    self.focus_next(window, cx);
                 }
             }
             Event::Message(ToClient::Copied { text, .. }) => cx.write_to_clipboard(ClipboardItem::new_string(text)),

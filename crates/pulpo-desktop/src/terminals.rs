@@ -309,6 +309,23 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_terminal_tab_focuses_the_main_terminal(cx: &mut TestAppContext) {
+        let o = open(cx, vec![info(1, false, false)]);
+        o.click(cx, "tab-terminal");
+        assert!(o.focused(cx, 1));
+    }
+
+    #[gpui_kit::test]
+    fn plus_focuses_the_new_terminal_once_it_is_listed(cx: &mut TestAppContext) {
+        let o = open(cx, vec![info(1, false, false)]);
+        o.click(cx, "tab-terminal");
+        o.click(cx, "new-terminal");
+        o.apply(cx, Event::Message(ToClient::Spawned { workspace: 1, id: 2 }));
+        o.terminals(cx, vec![info(1, false, false), info(2, false, false)]);
+        assert!(o.focused(cx, 2));
+    }
+
+    #[gpui_kit::test]
     fn a_failed_spawn_leaves_no_focus_request_behind(cx: &mut TestAppContext) {
         let o = open(cx, vec![info(1, false, false)]);
         o.click(cx, "new-terminal");

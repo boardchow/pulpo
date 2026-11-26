@@ -199,6 +199,14 @@ impl Shell {
         cx.notify();
     }
 
+    fn focus_main_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        let main = m.current.and_then(|ws| self.layout.terminals.get(&ws)).map(terminals::main);
+        if let Some(view) = m.terminals.iter().find(|t| Some(t.tag.as_str()) == main).and_then(|t| m.views.get(&t.id)) {
+            window.focus(&view.focus_handle(cx), cx);
+        }
+    }
+
     fn close_focused_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
         let main = m.current.and_then(|ws| self.layout.terminals.get(&ws)).map(terminals::main);
@@ -380,8 +388,11 @@ impl Render for Shell {
             let tabs = TABS.iter().enumerate().map(|(ix, (label, icon, _))| {
                 let mark = if ix == TERMINAL { mark.take() } else { None };
                 tab(format!("tab-{}", label.to_lowercase()).into(), label, ix == self.tab, cx)
-                    .on_click(cx.listener(move |this, _, _, cx| {
+                    .on_click(cx.listener(move |this, _, window, cx| {
                         this.tab = ix;
+                        if ix == TERMINAL {
+                            this.focus_main_terminal(window, cx);
+                        }
                         this.sync(cx);
                         cx.notify();
                     }))
