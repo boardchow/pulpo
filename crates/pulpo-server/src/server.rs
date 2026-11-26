@@ -934,7 +934,7 @@ impl Server {
 }
 
 /// The whole group, TERM first so Compose and git can clean up, then KILL for what's left.
-fn stop(pid: i32) {
+pub(crate) fn stop(pid: i32) {
     unsafe { libc::kill(-pid, libc::SIGTERM) };
     let grace = Instant::now() + Duration::from_secs(2);
     while exited(pid).is_none() && Instant::now() < grace {

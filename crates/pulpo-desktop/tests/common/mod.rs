@@ -182,3 +182,15 @@ pub fn git_out(dir: &Path, args: &[&str]) -> String {
     assert!(out.status.success(), "git {args:?} failed: {}", String::from_utf8_lossy(&out.stderr));
     String::from_utf8(out.stdout).unwrap()
 }
+
+pub fn fake_agent() -> PathBuf {
+    PathBuf::from(env!("CARGO_BIN_EXE_fake-agent"))
+}
+
+pub fn agents_toml(state: &Path, extra_env: &[(&str, &str)]) {
+    let dir = state.join("config/pulpo-desktop");
+    std::fs::create_dir_all(&dir).unwrap();
+    let env: Vec<String> = extra_env.iter().map(|(k, v)| format!("{k} = {v:?}")).collect();
+    let toml = format!("[[agent]]\nname = \"Fake\"\ncommand = {:?}\nenv = {{ {} }}\n", fake_agent().display().to_string(), env.join(", "));
+    std::fs::write(dir.join("agents.toml"), toml).unwrap();
+}
