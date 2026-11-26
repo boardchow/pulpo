@@ -734,6 +734,27 @@ fn a_server_started_inside_a_terminal_uses_the_nested_folder() {
     let _ = std::fs::remove_dir_all(&state);
 }
 
+#[test]
+fn a_nested_server_leaves_the_workspaces_phases_to_the_main_one() {
+    let state = common::state();
+    let log = state.join("setup.log");
+    std::fs::write(&log, "\u{1b}[1;32m✓ Workspace one is ready\u{1b}[0m\n").unwrap();
+    let ws = Workspace { id: 1, label: "one".into(), repo: state.clone(), root: state.clone(), kind: Kind::Folder, phase: Phase::SettingUp { pid: 999_999, log }, worktree: None };
+    std::fs::create_dir_all(state.join("state/pulpo-desktop")).unwrap();
+    std::fs::write(state.join("state/pulpo-desktop/workspaces.json"), serde_json::to_vec(&[ws]).unwrap()).unwrap();
+    let server = common::serve_command(&state, &std::env::var("PATH").unwrap_or_default()).env("PULPO_DESKTOP_TAB", "1-1").spawn().unwrap();
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&state.join("state/pulpo-desktop/server-nested/sock"));
+    let ToClient::Workspaces { list } = conn.until(|m| matches!(m, ToClient::Workspaces { .. })) else { unreachable!() };
+    assert!(matches!(list[0].phase, Phase::SettingUp { .. }), "{:?}", list[0].phase);
+    std::thread::sleep(Duration::from_secs(1));
+    let mut other = common::Conn::open(&state.join("state/pulpo-desktop/server-nested/sock"));
+    let ToClient::Workspaces { list } = other.until(|m| matches!(m, ToClient::Workspaces { .. })) else { unreachable!() };
+    assert!(matches!(list[0].phase, Phase::SettingUp { .. }), "{:?}", list[0].phase);
+    drop(other);
+    stop(server, conn, &state);
+}
+
 fn upgrade(mut conn: common::Conn, state: &Path) -> common::Conn {
     conn.send(&ToServer::Upgrade { exe: common::newer_build(state) });
     conn.hung_up();

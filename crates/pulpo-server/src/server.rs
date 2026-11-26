@@ -39,9 +39,13 @@ const INPUT_BYTES: usize = 8 << 20;
 const FRAME: Duration = Duration::from_millis(16);
 const MAX_SOCKET_PATH: usize = 103;
 
-/// A Pulpo started in its own terminal must not attach to the server that owns that terminal.
+/// Started in one of our own terminals: a development build, which must not attach to the server that owns that terminal.
+pub fn nested() -> bool {
+    std::env::var_os("PULPO_DESKTOP_TAB").is_some()
+}
+
 pub fn dir() -> PathBuf {
-    paths::state_dir().join(if std::env::var_os("PULPO_DESKTOP_TAB").is_some() { "server-nested" } else { "server" })
+    paths::state_dir().join(if nested() { "server-nested" } else { "server" })
 }
 
 pub fn socket() -> PathBuf {
@@ -211,7 +215,10 @@ fn start() -> Result<()> {
     if unsafe { libc::flock(lock.as_raw_fd(), libc::LOCK_EX | libc::LOCK_NB) } != 0 {
         return Ok(());
     }
-    if let Err(e) = settle_at_start() {
+    // The workspaces are shared: only the main server decides their phases.
+    if !nested()
+        && let Err(e) = settle_at_start()
+    {
         eprintln!("{e:#}");
     }
     remove_buffer_files();
@@ -566,6 +573,9 @@ impl Server {
 
     /// A server that died left its scripts running: decided like at start once they end.
     fn watch(&mut self) {
+        if nested() {
+            return;
+        }
         let me = std::process::id() as i32;
         let ours = |pid: i32| pid == me || self.scripts.iter().chain(&self.stopping).any(|&(_, p)| p == pid);
         let orphans: Vec<(i32, PathBuf)> = workspaces::all()
