@@ -2,7 +2,7 @@
 
 > **For agentic workers:** REQUIRED SUB-SKILL: Use superpowers:subagent-driven-development (recommended) or superpowers:executing-plans to implement this plan task-by-task. Steps use checkbox (`- [ ]`) syntax for tracking.
 
-**Goal:** Every workspace gets a native chat with its own ACP agent (Claude, Codex, Gemini), run by the server, shown in the main column with Markdown, tool cards, plans, permission cards, command blocks and a composer.
+**Goal:** Every workspace gets a native chat with its own ACP agent (Claude for now; Codex and Gemini are later entries in `agents.toml`), run by the server, shown in the main column with Markdown, tool cards, plans, permission cards, command blocks and a composer.
 
 **Architecture:** The server is the ACP client. Each chat is a thread that spawns the agent in the workspace folder and drives an `agent-client-protocol` v1 connection on `smol` over the agent's stdio. The thread turns everything into transcript `Entry` values that the server appends to `chats/<workspace>/transcript.jsonl` and streams to the apps showing that chat. The app folds entries into display items with the same pure `Transcript` code and renders them with gpui-kit's Markdown `TextView` and `MessageScroller`.
 
@@ -19,10 +19,7 @@
 - Agents keep running for as long as their workspace exists. The agent is fixed for the life of the chat.
 - MVP offers no ACP file system or terminal client capabilities.
 - Status names and colors: working (blue, glowing), waiting (magenta), to read (magenta), quiet (grey).
-- Default `agents.toml` (verified 2026-11-26 on npm; Gemini's flag to verify when writing):
-  - Claude: `npx -y @agentclientprotocol/claude-agent-acp`, `resume = ["claude", "--resume", "{session}"]`
-  - Codex: `npx -y @agentclientprotocol/codex-acp`
-  - Gemini: `npx -y @google/gemini-cli --experimental-acp`
+- Claude only in this slice (owner, 2026-11-26). The default `agents.toml` holds one agent, Claude: `npx -y @agentclientprotocol/claude-agent-acp` (verified on npm 2026-11-26), `resume = ["claude", "--resume", "{session}"]`. Nothing in the code may name Claude: adding Codex or Gemini later is adding an `[[agent]]` entry. The file's header comment shows the Codex and Gemini entries commented out.
 - The server protocol stays backward compatible with the previous build: new request fields are `#[serde(default)]`; `PROTOCOL` becomes 3.
 - AGENTS.md rules: smallest complete change, zero comments by default, `shortcut:` notes for known limits, `make test` passes.
 
@@ -108,14 +105,14 @@ New `ToClient` variants: `Agents { names: Vec<String> }` (sent after `Hello`), `
 - Produces: `pub struct Agent { pub name: String, pub command: String, pub args: Vec<String>, pub env: BTreeMap<String, String>, pub resume: Option<Vec<String>> }` (serde, `env` and `resume` default); `pub fn load() -> anyhow::Result<Vec<Agent>>` reading `paths::config_dir().join("agents.toml")` (`[[agent]]` tables) and writing the defaults there first when the file is missing; `pub fn find(name: &str) -> anyhow::Result<Agent>`; `impl Agent { pub fn resume_command(&self, session: &str) -> Option<String> }` (replaces `{session}`, joins with spaces, shell-quoting arguments that need it).
 
 - [ ] **Step 1: Write the failing tests** in `agents.rs` (use `paths::use_test_root` like other modules):
-  - `writes_the_defaults_on_first_load`: `load()` returns names `["Claude", "Codex", "Gemini"]`, the file now exists, a second `load()` returns the same.
+  - `writes_the_defaults_on_first_load`: `load()` returns names `["Claude"]`, the file now exists and contains the commented Codex and Gemini examples, a second `load()` returns the same.
   - `reads_an_edited_file`: write one `[[agent]]` with `name = "Local"`, `command = "my-agent"`, `env = { A = "1" }`; `load()` returns exactly it.
   - `refuses_a_broken_file`: invalid TOML makes `load()` an `Err` whose message names the file, and the file is left untouched.
-  - `fills_the_session_into_the_resume_command`: Claude's default gives `Some("claude --resume abc")`; Codex gives `None`.
+  - `fills_the_session_into_the_resume_command`: Claude's default gives `Some("claude --resume abc")`; an agent without `resume` gives `None`.
 - [ ] **Step 2:** `cargo test -p pulpo-server agents` fails to compile.
 - [ ] **Step 3:** Implement with `toml` (already a dependency). Write the defaults with `write_private`-style tmp + rename.
 - [ ] **Step 4:** The four tests pass.
-- [ ] **Step 5:** Commit "Add agents.toml with Claude, Codex and Gemini".
+- [ ] **Step 5:** Commit "Add agents.toml with Claude".
 
 ### Task 2: Transcript entries and their fold
 
@@ -244,7 +241,7 @@ New `ToClient` variants: `Agents { names: Vec<String> }` (sent after `Hello`), `
   - Starting: "Starting <agent>..." centered.
 - Sidebar dot per spec colors from `ChatStatus` (`Starting` grey, `Failed` danger), placed where the row shows state today; the setup spinner and alert keep priority while the phase isn't Ready.
 - Top row: "Update pending: waiting for N agents to finish" in muted text when `upgrade_waiting > 0`.
-- New workspace dialog: an "Agent" select under the folder, listing `agents`, default the first; its value goes in `Create.agent`.
+- New workspace dialog: an "Agent" select under the folder, listing `agents`, default the first, shown only when there is more than one agent; its value goes in `Create.agent`.
 - The app sends `ChatSeen` when the current workspace's chat is `ToRead` and the window is focused.
 
 - [ ] **Step 1: Write the failing tests** (gpui-kit test harness, `client::recorder`, like `shell.rs` tests):
@@ -252,7 +249,7 @@ New `ToClient` variants: `Agents { names: Vec<String> }` (sent after `Hello`), `
   - `streams_into_the_last_row_only`: after 50 chunks, the scroller holds 2 items (user, agent).
   - `answers_a_permission`: a `Permission` entry renders buttons `allow` and `reject`; clicking `allow` sends `Answer { request, option: Some("allow") }`.
   - `marks_a_chat_seen`: a `ToRead` current chat in a focused window sends `ChatSeen`.
-  - `creates_with_the_chosen_agent`: the dialog with agents `["Claude", "Codex"]`, choosing Codex, sends `Create { agent: Some("Codex"), .. }`.
+  - `creates_with_the_chosen_agent`: the dialog with agents `["Claude", "Other"]`, choosing Other, sends `Create { agent: Some("Other"), .. }`; with only `["Claude"]` no select renders and `Create` carries `agent: Some("Claude")`.
   - `continues_a_read_only_chat`: read-only `ChatInfo` shows "Continue in a new session"; clicking sends `NewSession`.
 - [ ] **Step 2:** Tests fail.
 - [ ] **Step 3:** Implement. Render once offscreen with the existing screenshot approach and compare with Claude Desktop's chat for spacing.

@@ -227,27 +227,30 @@ folder" workspace only ends its chat and terminals.
 
 ### Agents
 
-Agents are entries in `~/.config/pulpo-desktop/agents.toml`, written on first run with Claude, Codex and Gemini:
+Agents are entries in `~/.config/pulpo-desktop/agents.toml`. The first run writes Claude alone (the owner's
+choice for the first chats slice); Codex and Gemini come later as more entries, shown commented out in the file:
 
 ```toml
 [[agent]]
 name = "Claude"
 command = "npx"
 args = ["-y", "@agentclientprotocol/claude-agent-acp"]
+resume = ["claude", "--resume", "{session}"]
 
-[[agent]]
-name = "Codex"
-command = "npx"
-args = ["-y", "@agentclientprotocol/codex-acp"]
+# [[agent]]
+# name = "Codex"
+# command = "npx"
+# args = ["-y", "@agentclientprotocol/codex-acp"]
 
-[[agent]]
-name = "Gemini"
-command = "npx"
-args = ["-y", "@google/gemini-cli", "--experimental-acp"]
+# [[agent]]
+# name = "Gemini"
+# command = "npx"
+# args = ["-y", "@google/gemini-cli", "--experimental-acp"]
 ```
 
-Fields: `name`, `command`, `args`, optional `env`. Package names and flags change; the builder verifies the
-current ones when writing the defaults. Adding an agent is editing this file.
+Fields: `name`, `command`, `args`, optional `env` and `resume`. Package names and flags change; the builder verifies
+the current ones when writing the defaults. Adding an agent is editing this file; no code names an agent. The New
+workspace dialog shows an agent picker once there is more than one.
 
 ### Chats (ACP)
 
