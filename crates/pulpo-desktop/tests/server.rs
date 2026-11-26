@@ -612,6 +612,17 @@ fn copies_the_selected_text() {
     conn.screen_until(id, Duration::from_secs(5), |s| !s.selection.is_empty());
     conn.send(&ToServer::Copy { id });
     assert_eq!(conn.until(|m| matches!(m, ToClient::Copied { .. })), ToClient::Copied { id, text: "alpha beta\n".into() });
+    let typed = common::text(&screen).lines().nth(row as usize - 1).unwrap().find("echo").unwrap() as u16;
+    for (start, end, text) in [
+        ((row, 0), (row, 6), "alpha b"),
+        ((row, 6), (row, 0), "alpha b"),
+        ((row, 1), (row, 0), "al"),
+        ((row, 4), (row - 1, typed), "echo alpha beta\nalpha"),
+    ] {
+        conn.send(&ToServer::Select { id, kind: SelectKind::Simple, start, end });
+        conn.send(&ToServer::Copy { id });
+        assert_eq!(conn.until(|m| matches!(m, ToClient::Copied { .. })), ToClient::Copied { id, text: text.into() }, "{start:?} to {end:?}");
+    }
     conn.send(&ToServer::ClearSelection { id });
     conn.screen_until(id, Duration::from_secs(5), |s| s.selection.is_empty());
     close(&mut conn, &[id]);

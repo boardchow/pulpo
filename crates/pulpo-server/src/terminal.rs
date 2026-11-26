@@ -206,8 +206,11 @@ impl Terminal {
             SelectKind::Word => SelectionType::Semantic,
             SelectKind::Line => SelectionType::Lines,
         };
-        let mut selection = Selection::new(ty, point(start), Side::Left);
-        selection.update(point(end), Side::Right);
+        let (start, end) = (point(start), point(end));
+        // Both end cells are in: alacritty drops a cell entered from its far side.
+        let (from, to) = if end < start { (Side::Right, Side::Left) } else { (Side::Left, Side::Right) };
+        let mut selection = Selection::new(ty, start, from);
+        selection.update(end, to);
         self.term.selection = Some(selection);
     }
 
