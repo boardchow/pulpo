@@ -18,8 +18,17 @@ pub fn terminal_text() -> Pixels {
     px(13.)
 }
 
+/// Lines terminal text up with the pane titles and the panel's tab icons.
+pub fn terminal_inset() -> Pixels {
+    px(16.)
+}
+
 pub fn terminal_cursor() -> Hsla {
     rgb(0xE3E4E7).into()
+}
+
+pub fn unread() -> Hsla {
+    rgb(0xF1ADE0).into()
 }
 
 pub fn terminal_selection() -> Hsla {

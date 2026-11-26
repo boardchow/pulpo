@@ -26,7 +26,7 @@ pub struct Link(Sink);
 enum Sink {
     Socket(Arc<Mutex<UnixStream>>),
     #[cfg(feature = "test-support")]
-    Recorder(Arc<Mutex<Vec<ToServer>>>),
+    Recorder(Arc<Mutex<Vec<ToServer>>>, Arc<Mutex<Vec<(u32, Vec<u8>)>>>),
 }
 
 impl Link {
@@ -38,7 +38,7 @@ impl Link {
                 }
             }
             #[cfg(feature = "test-support")]
-            Sink::Recorder(sent) => sent.lock().unwrap().push(message.clone()),
+            Sink::Recorder(sent, _) => sent.lock().unwrap().push(message.clone()),
         }
     }
 
@@ -50,15 +50,21 @@ impl Link {
                 }
             }
             #[cfg(feature = "test-support")]
-            Sink::Recorder(_) => {}
+            Sink::Recorder(_, typed) => typed.lock().unwrap().push((id, bytes.to_vec())),
         }
     }
 }
 
 #[cfg(feature = "test-support")]
 pub fn recorder() -> (Link, Arc<Mutex<Vec<ToServer>>>) {
-    let sent = Arc::new(Mutex::new(Vec::new()));
-    (Link(Sink::Recorder(sent.clone())), sent)
+    let (link, sent, _) = recorder_with_input();
+    (link, sent)
+}
+
+#[cfg(feature = "test-support")]
+pub fn recorder_with_input() -> (Link, Arc<Mutex<Vec<ToServer>>>, Arc<Mutex<Vec<(u32, Vec<u8>)>>>) {
+    let (sent, typed) = (Arc::new(Mutex::new(Vec::new())), Arc::new(Mutex::new(Vec::new())));
+    (Link(Sink::Recorder(sent.clone(), typed.clone())), sent, typed)
 }
 
 pub fn connect(on_event: impl Fn(Event) + Send + 'static) -> Result<Link> {

@@ -1,8 +1,8 @@
-use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, actions};
+use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, NoAction, actions};
 
 use crate::model::Model;
 
-actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit]);
+actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste]);
 
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = pulpo, no_json)]
@@ -16,12 +16,30 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-down", NextWorkspace, None),
         KeyBinding::new("cmd-shift-up", PreviousWorkspace, None),
         KeyBinding::new("cmd-q", Quit, None),
+        KeyBinding::new("cmd-t", NewTerminal, None),
+        KeyBinding::new("cmd-w", CloseTerminal, None),
+        KeyBinding::new("cmd-c", CopySelection, Some("Terminal")),
+        KeyBinding::new("cmd-v", Paste, Some("Terminal")),
+        // The kit moves focus on Tab; in a terminal the program gets it.
+        KeyBinding::new("tab", NoAction, Some("Terminal")),
+        KeyBinding::new("shift-tab", NoAction, Some("Terminal")),
     ]);
     cx.bind_keys(DIGITS.iter().enumerate().map(|(n, key)| KeyBinding::new(key, SelectWorkspace(n), None)));
     cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus(vec![
         Menu { name: "Pulpo".into(), items: vec![MenuItem::action("Quit", Quit)], disabled: false },
-        Menu { name: "Workspace".into(), items: vec![MenuItem::action("New workspace", NewWorkspace), MenuItem::action("Next workspace", NextWorkspace), MenuItem::action("Previous workspace", PreviousWorkspace)], disabled: false },
+        Menu {
+            name: "Workspace".into(),
+            items: vec![
+                MenuItem::action("New workspace", NewWorkspace),
+                MenuItem::action("Next workspace", NextWorkspace),
+                MenuItem::action("Previous workspace", PreviousWorkspace),
+                MenuItem::separator(),
+                MenuItem::action("New terminal", NewTerminal),
+                MenuItem::action("Close terminal", CloseTerminal),
+            ],
+            disabled: false,
+        },
     ]);
 }
 

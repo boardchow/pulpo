@@ -1,25 +1,30 @@
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Size, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, div, px, rgb, svg};
+use pulpo_server::proto::ToServer;
 use pulpo_server::workspaces::Phase;
 
-use crate::keys::{NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace};
+use crate::keys::{CloseTerminal, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace};
 use crate::layout::{self, Layout, Panel};
 use crate::model::Model;
 use crate::new_workspace;
 use crate::setup_log::{self, LogView};
 use crate::sidebar::{self, repo_name};
+use crate::spin::Spin;
+use crate::terminals;
 
 // Room for the traffic lights when the panel is the only column.
 const TRAFFIC_LIGHTS_INSET: gpui_kit::Pixels = px(80.);
 
 const BRANCH_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 
-const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, "Arrives in slice 4"), ("Files", LucideIcon::Folder, "Arrives in slice 5"), ("Terminal", LucideIcon::SquareTerminal, "Arrives in slice 2")];
+const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, "Arrives in slice 4"), ("Files", LucideIcon::Folder, "Arrives in slice 5"), ("Terminal", LucideIcon::SquareTerminal, "No terminals")];
+const TERMINAL: usize = 2;
 
 pub struct Shell {
     model: Entity<Model>,
@@ -33,6 +38,8 @@ pub struct Shell {
     branch_root: Option<PathBuf>,
     _branch_poll: Option<Task<()>>,
     focus: FocusHandle,
+    watching: Option<Vec<u32>>,
+    first_shell: Option<u64>,
 }
 
 impl Shell {
@@ -46,10 +53,25 @@ impl Shell {
             }
             this.refresh_has_log(cx);
             this.watch_branch(cx);
+            this.sync(cx);
             cx.notify();
         })
         .detach();
-        let mut this = Self { model, tab: 0, layout: layout::load(), log: None, log_open: false, has_log: false, log_key: None, branch: None, branch_root: None, _branch_poll: None, focus: cx.focus_handle() };
+        let mut this = Self {
+            model,
+            tab: 0,
+            layout: layout::load(),
+            log: None,
+            log_open: false,
+            has_log: false,
+            log_key: None,
+            branch: None,
+            branch_root: None,
+            _branch_poll: None,
+            focus: cx.focus_handle(),
+            watching: None,
+            first_shell: None,
+        };
         this.refresh_has_log(cx);
         this.watch_branch(cx);
         this
@@ -115,7 +137,73 @@ impl Shell {
     fn set_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
         self.layout.panel = panel;
         layout::save(&self.layout);
+        self.sync(cx);
         cx.notify();
+    }
+
+    fn shown_terminals(&self, cx: &App) -> Vec<u32> {
+        let m = self.model.read(cx);
+        match m.current().filter(|_| self.tab == TERMINAL && self.layout.panel != Panel::Hidden) {
+            Some(ws) => m.terminals.iter().filter(|t| t.workspace == ws.id).map(|t| t.id).collect(),
+            None => vec![],
+        }
+    }
+
+    /// Keeps the splits, the watched screens, the read marks and the first shell in step with the model.
+    fn sync(&mut self, cx: &mut Context<Self>) {
+        let shown = self.shown_terminals(cx);
+        let m = self.model.read(cx);
+        if m.listed {
+            let workspaces: BTreeSet<u64> = self.layout.terminals.keys().copied().chain(m.terminals.iter().map(|t| t.workspace)).collect();
+            let trees: BTreeMap<u64, terminals::Node> = workspaces
+                .into_iter()
+                .filter_map(|ws| {
+                    let live: Vec<&str> = m.terminals.iter().filter(|t| t.workspace == ws).map(|t| t.tag.as_str()).collect();
+                    terminals::arrange(self.layout.terminals.get(&ws).cloned(), &live).map(|tree| (ws, tree))
+                })
+                .collect();
+            if trees != self.layout.terminals {
+                self.layout.terminals = trees;
+                layout::save(&self.layout);
+            }
+        }
+        if m.link.is_none() {
+            self.watching = None;
+        } else if self.watching.as_ref() != Some(&shown) {
+            m.send(&ToServer::Watch { ids: shown.clone() });
+            self.watching = Some(shown.clone());
+        }
+        for t in m.terminals.iter().filter(|t| t.unread && shown.contains(&t.id)) {
+            m.send(&ToServer::Seen { id: t.id });
+        }
+        if let Some(ws) = m.current().filter(|ws| m.listed && m.link.is_some() && ws.phase == Phase::Ready && self.first_shell != Some(ws.id)) {
+            self.first_shell = Some(ws.id);
+            if !m.terminals.iter().any(|t| t.workspace == ws.id) {
+                m.spawn(ws.id, cx);
+            }
+        }
+    }
+
+    fn new_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.model.read(cx).current().map(|ws| ws.id) else { return };
+        self.tab = TERMINAL;
+        if self.layout.panel == Panel::Hidden {
+            self.layout.panel = Panel::Shown;
+            layout::save(&self.layout);
+        }
+        self.model.update(cx, |m, cx| {
+            m.focus_spawned = true;
+            m.spawn(ws, cx);
+        });
+        self.sync(cx);
+        cx.notify();
+    }
+
+    fn close_focused_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let m = self.model.read(cx);
+        if let Some((&id, _)) = m.views.iter().find(|(_, view)| view.focus_handle(cx).is_focused(window)) {
+            m.send(&ToServer::Close { id });
+        }
     }
 
     fn change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Model)) {
@@ -141,7 +229,13 @@ fn placeholder(text: impl Into<SharedString>, cx: &Context<Shell>) -> impl IntoE
 }
 
 impl Render for Shell {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let shown = self.shown_terminals(cx);
+        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window));
+        if hidden_focus || window.focused(cx).is_none() {
+            let focus = self.focus.clone();
+            window.defer(cx, move |window, cx| window.focus(&focus, cx));
+        }
         let m = self.model.read(cx);
         let muted = cx.theme().muted_foreground;
         let current = m.current().cloned();
@@ -232,8 +326,18 @@ impl Render for Shell {
                 .into_any_element()
         } else {
             let theme = cx.theme();
+            let current_terminals = || m.terminals.iter().filter(|t| Some(t.workspace) == m.current);
+            let activity = if current_terminals().any(|t| t.working) {
+                Some(("Working", Spin::new("terminal-spin", Size::Size(crate::theme::icon_size()), muted).into_any_element()))
+            } else if current_terminals().any(|t| t.unread) {
+                Some(("Unread", div().size(px(6.)).rounded_full().bg(crate::theme::unread()).into_any_element()))
+            } else {
+                None
+            };
+            let mut activity = activity.filter(|_| self.tab != TERMINAL);
             let tabs = TABS.iter().enumerate().map(|(ix, (label, icon, _))| {
                 let active = ix == self.tab;
+                let activity = if ix == TERMINAL { activity.take() } else { None };
                 h_flex()
                     .id(format!("tab-{}", label.to_lowercase()))
                     .test_support()
@@ -249,17 +353,24 @@ impl Render for Shell {
                     .map(|el| if active { el.bg(theme.accent).text_color(theme.foreground) } else { el.text_color(theme.muted_foreground).hover(|el| el.text_color(theme.foreground)) })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = ix;
+                        this.sync(cx);
                         cx.notify();
                     }))
                     .child(Icon::new(*icon).size(crate::theme::icon_size()))
                     .child(*label)
+                    .when_some(activity, |el, (label, mark)| el.child(h_flex().id("terminal-activity").test_support().aria_label(label).size(crate::theme::icon_size()).justify_center().child(mark)))
             });
             let expanded = self.layout.panel == Panel::Expanded;
             let panel_row = TitleBar::new()
                 .pl(if expanded { TRAFFIC_LIGHTS_INSET } else { px(8.) })
                 .pr_2()
                 .bg(theme.title_bar)
-                .child(h_flex().gap_0p5().children(tabs).child(Button::new("new-terminal").ghost().small().ml_1().icon(Icon::new(IconName::Plus).size(crate::theme::icon_size())).disabled(true)))
+                .child(
+                    h_flex()
+                        .gap_0p5()
+                        .children(tabs)
+                        .child(Button::new("new-terminal").ghost().small().ml_1().icon(Icon::new(IconName::Plus).size(crate::theme::icon_size()).text_color(muted)).tooltip("New terminal").on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
+                )
                 .child(
                     h_flex()
                         .gap_0p5()
@@ -273,7 +384,12 @@ impl Render for Shell {
                         )
                         .child(Button::new("hide-panel").ghost().small().icon(Icon::new(IconName::PanelRightClose).size(crate::theme::icon_size()).text_color(muted)).tooltip("Hide panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Hidden, cx)))),
                 );
-            let panel = v_flex().size_full().bg(theme.title_bar).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(placeholder(TABS[self.tab].2, cx)));
+            let tree = m.current.filter(|_| self.tab == TERMINAL).and_then(|ws| self.layout.terminals.get(&ws));
+            let content = match tree {
+                Some(tree) => terminals::render(tree, &self.model, window, cx),
+                None => placeholder(TABS[self.tab].2, cx).into_any_element(),
+            };
+            let panel = v_flex().size_full().bg(theme.title_bar).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(content));
             let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(theme.sidebar))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, cx)));
             let chat = v_flex().size_full().child(top("main-header", main_row)).child(div().flex_1().min_h_0().child(chat));
             let size = |ix: usize| self.layout.divider.get(ix).copied().filter(|_| self.layout.divider.len() == 3).map(px);
@@ -304,6 +420,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &NextWorkspace, _, cx| this.change(cx, |m| m.step(1))))
             .on_action(cx.listener(|this, _: &PreviousWorkspace, _, cx| this.change(cx, |m| m.step(-1))))
             .on_action(cx.listener(|this, action: &SelectWorkspace, _, cx| this.change(cx, |m| m.select_nth(action.0))))
+            .on_action(cx.listener(|this, _: &NewTerminal, _, cx| this.new_terminal(cx)))
+            .on_action(cx.listener(|this, _: &CloseTerminal, window, cx| this.close_focused_terminal(window, cx)))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -499,7 +617,7 @@ mod tests {
             assert_eq!(window.find("tab-changes").selected(), Some(false));
         })
         .unwrap();
-        assert_eq!(shell.read_with(cx, |shell, _| TABS[shell.tab].2), "Arrives in slice 2");
+        assert_eq!(shell.read_with(cx, |shell, _| shell.tab), TERMINAL);
     }
 
     #[gpui_kit::test]

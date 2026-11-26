@@ -1,5 +1,3 @@
-#![cfg_attr(not(test), expect(dead_code, reason = "the Terminal tab calls these to encode input"))]
-
 use gpui_kit::{Keystroke, Modifiers};
 use pulpo_server::screen::{Modes, MouseMode};
 
@@ -63,15 +61,17 @@ pub fn key(keystroke: &Keystroke, modes: &Modes) -> Option<Vec<u8>> {
             tilde([15, 17, 18, 19, 20, 21, 23, 24][name[1..].parse::<usize>().ok()? - 5])
         }
         _ => {
+            if !ctrl && !alt {
+                return keystroke.key_char.as_ref().map(|text| text.clone().into_bytes());
+            }
             let base = if name == "space" { ' ' } else { single_char(name)? };
             if ctrl {
                 return Some([esc.as_bytes(), &[control_byte(base)?]].concat());
             }
-            if alt {
-                let base = if shift { base.to_ascii_uppercase() } else { base };
-                return Some(format!("\x1b{base}").into_bytes());
+            if shift && !base.is_ascii_alphabetic() {
+                return keystroke.key_char.as_ref().map(|text| format!("\x1b{text}").into_bytes());
             }
-            return keystroke.key_char.as_ref().map(|text| text.clone().into_bytes());
+            return Some(format!("\x1b{}", if shift { base.to_ascii_uppercase() } else { base }).into_bytes());
         }
     };
     Some(seq.into_bytes())
@@ -91,7 +91,7 @@ fn control_byte(c: char) -> Option<u8> {
         '\\' | '4' => 0x1c,
         ']' | '5' => 0x1d,
         '^' | '6' => 0x1e,
-        '_' | '-' | '7' => 0x1f,
+        '_' | '-' | '/' | '7' => 0x1f,
         '?' | '8' => 0x7f,
         _ => return None,
     })
@@ -206,6 +206,7 @@ mod tests {
         assert_eq!(k("ctrl-\\"), Some(vec![0x1c]));
         assert_eq!(k("ctrl-]"), Some(vec![0x1d]));
         assert_eq!(k("ctrl-_"), Some(vec![0x1f]));
+        assert_eq!(k("ctrl-/"), Some(vec![0x1f]));
         assert_eq!(k("ctrl-?"), Some(vec![0x7f]));
         assert_eq!(k("ctrl-alt-c"), Some(vec![0x1b, 3]));
         assert_eq!(k("ctrl-;"), None);
@@ -221,8 +222,18 @@ mod tests {
             key_char: Some("∫".into()),
         };
         assert_eq!(key(&option_b, &Modes::default()), bytes("\x1bb"));
+        let option_bang = Keystroke { modifiers: Modifiers { alt: true, shift: true, ..Default::default() }, key: "1".into(), key_char: Some("!".into()) };
+        assert_eq!(key(&option_bang, &Modes::default()), bytes("\x1b!"));
         assert_eq!(k("alt-backspace"), bytes("\x1b\x7f"));
         assert_eq!(k("alt-enter"), bytes("\x1b\r"));
+    }
+
+    #[test]
+    fn typed_text_passes_through_as_utf8() {
+        assert_eq!(k("é"), bytes("é"));
+        assert_eq!(k("😀"), bytes("😀"));
+        let ime = Keystroke { modifiers: Modifiers::default(), key: "日本".into(), key_char: Some("日本".into()) };
+        assert_eq!(key(&ime, &Modes::default()), bytes("日本"));
     }
 
     #[test]

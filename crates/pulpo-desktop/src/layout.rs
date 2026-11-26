@@ -1,8 +1,11 @@
+use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
 use pulpo_server::paths::state_dir;
 use serde::{Deserialize, Serialize};
+
+use crate::terminals::Node;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Panel {
@@ -19,6 +22,7 @@ pub struct Layout {
     pub divider: Vec<f32>,
     pub collapsed: Vec<PathBuf>,
     pub panel: Panel,
+    pub terminals: BTreeMap<u64, Node>,
 }
 
 pub fn load() -> Layout {
@@ -48,7 +52,17 @@ mod tests {
     #[test]
     fn layout_round_trips() {
         pulpo_server::paths::use_test_root(&scratch("layout"));
-        let layout = Layout { current: Some(4), divider: vec![220., 640., 420.], collapsed: vec!["/code/shop".into()], panel: Panel::Expanded };
+        let layout = Layout { current: Some(4), divider: vec![220., 640., 420.], collapsed: vec!["/code/shop".into()], panel: Panel::Expanded, ..Layout::default() };
+        save(&layout);
+        assert_eq!(load(), layout);
+    }
+
+    #[test]
+    fn layout_keeps_the_splits_per_workspace() {
+        pulpo_server::paths::use_test_root(&scratch("layout-splits"));
+        let leaf = |tag: &str| Box::new(Node::Leaf(tag.into()));
+        let terminals = BTreeMap::from([(3, Node::Split { down: true, a: leaf("a"), b: leaf("b") }), (7, Node::Leaf("c".into()))]);
+        let layout = Layout { terminals, ..Layout::default() };
         save(&layout);
         assert_eq!(load(), layout);
     }

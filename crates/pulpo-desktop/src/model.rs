@@ -4,7 +4,7 @@ use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{AppContext as _, ClipboardItem, Context, Entity, Window};
+use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, Window};
 use pulpo_server::client::{self, Event, Link};
 use pulpo_server::proto::{TermInfo, ToClient, ToServer};
 use pulpo_server::server;
@@ -25,6 +25,9 @@ pub struct Model {
     /// The repository and label of the workspace this app asked for: selected once it shows.
     pub pending: Option<(PathBuf, String)>,
     pub terminals: Vec<TermInfo>,
+    /// The server sent its terminals on this connection.
+    pub listed: bool,
+    pub focus_spawned: bool,
     pub views: HashMap<u32, Entity<TermView>>,
 }
 
@@ -62,9 +65,7 @@ impl Model {
                 if let Ok(mine) = std::env::current_exe() {
                     if !self.upgraded && upgrade::should_upgrade(&exe, built, protocol, &mine, server::built(&mine)) {
                         self.upgraded = true;
-                        if let Some(link) = &self.link {
-                            link.send(&ToServer::Upgrade { exe: mine });
-                        }
+                        self.send(&ToServer::Upgrade { exe: mine });
                     } else if upgrade::blocked_by_other_build(&exe, protocol, &mine) {
                         let message = "Another Pulpo build is running the server. Quit it to use this one.";
                         window.push_notification(Notification::warning(message), cx);
@@ -86,21 +87,30 @@ impl Model {
             Event::Message(ToClient::Error { message }) => window.push_notification(Notification::error(message), cx),
             Event::Message(ToClient::Terminals { list }) => {
                 self.views.retain(|id, _| list.iter().any(|t| t.id == *id));
-                self.terminals = list;
+                let model = cx.weak_entity();
+                for t in &list {
+                    self.views.entry(t.id).or_insert_with(|| cx.new(|cx| TermView::new(t.id, model.clone(), cx)));
+                }
+                (self.terminals, self.listed) = (list, true);
             }
             Event::Message(ToClient::Spawned { id, .. }) => {
-                self.view(id, cx);
+                if let Some(view) = self.views.get(&id).filter(|_| std::mem::take(&mut self.focus_spawned)) {
+                    window.focus(&view.focus_handle(cx), cx);
+                }
             }
             Event::Message(ToClient::Copied { text, .. }) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Event::Screen(id, frame) => {
-                self.view(id, cx).update(cx, |view, cx| {
-                    view.apply(frame);
-                    cx.notify();
-                });
+                if let Some(view) = self.views.get(&id) {
+                    view.update(cx, |view, cx| {
+                        view.apply(frame);
+                        cx.notify();
+                    });
+                }
                 return;
             }
             Event::Gone => {
                 self.connected = false;
+                self.listed = false;
                 self.link = None;
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
@@ -126,9 +136,15 @@ impl Model {
         groups
     }
 
-    pub fn view(&mut self, id: u32, cx: &mut Context<Self>) -> Entity<TermView> {
-        let model = cx.weak_entity();
-        self.views.entry(id).or_insert_with(|| cx.new(|cx| TermView::new(id, model, cx))).clone()
+    pub fn send(&self, message: &ToServer) {
+        if let Some(link) = &self.link {
+            link.send(message);
+        }
+    }
+
+    pub fn spawn(&self, workspace: u64, cx: &App) {
+        let (rows, cols) = self.views.values().map(|v| v.read(cx).grid()).find(|&(rows, cols)| rows > 0 && cols > 0).unwrap_or((24, 80));
+        self.send(&ToServer::Spawn { workspace, rows, cols });
     }
 
     pub fn current(&self) -> Option<&Workspace> {
@@ -178,7 +194,7 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
-    fn keeps_a_screen_per_terminal_drops_closed_ones_and_copies(cx: &mut TestAppContext) {
+    fn keeps_a_screen_per_listed_terminal_drops_closed_ones_and_copies(cx: &mut TestAppContext) {
         let model = cx.new(|_| Model::default());
         let cx = cx.add_empty_window();
         let apply = |cx: &mut VisualTestContext, event| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(event, window, cx)));
@@ -186,14 +202,17 @@ pub(crate) mod tests {
             let lines = rows.iter().map(|&row| Line { row, runs: vec![Run { text: format!("{full}{row}"), cols: 6, fg: Paint::Default, bg: Paint::Default, flags: 0 }] }).collect();
             Screen { rows: 2, cols: 10, full, lines, cursor: None, modes: Default::default(), display_offset: 0, history: 0, selection: vec![] }
         };
+        let info = |id| TermInfo { id, tag: format!("t{id}"), workspace: 1, title: String::new(), cwd: "/".into(), working: false, unread: false };
+        apply(cx, Event::Message(ToClient::Terminals { list: vec![info(4)] }));
         apply(cx, Event::Screen(4, frame(true, &[0, 1])));
         apply(cx, Event::Screen(4, frame(false, &[1])));
+        apply(cx, Event::Screen(9, frame(true, &[0])));
         let view = model.read_with(cx, |m, _| m.views[&4].clone());
         let texts = view.read_with(cx, |v, _| v.screen().lines.iter().map(|l| l.runs[0].text.clone()).collect::<Vec<_>>());
         assert_eq!(texts, ["true0", "false1"]);
-        let info = TermInfo { id: 5, tag: "t".into(), workspace: 1, title: String::new(), cwd: "/".into(), working: false, unread: false };
-        apply(cx, Event::Message(ToClient::Terminals { list: vec![info.clone()] }));
-        assert_eq!(model.read_with(cx, |m, _| (m.views.keys().copied().collect::<Vec<_>>(), m.terminals.clone())), (vec![], vec![info]));
+        assert_eq!(model.read_with(cx, |m, _| m.views.keys().copied().collect::<Vec<_>>()), [4]);
+        apply(cx, Event::Message(ToClient::Terminals { list: vec![info(5)] }));
+        assert_eq!(model.read_with(cx, |m, _| (m.views.keys().copied().collect::<Vec<_>>(), m.terminals.clone())), (vec![5], vec![info(5)]));
         apply(cx, Event::Message(ToClient::Copied { id: 5, text: "picked".into() }));
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("picked".into()));
     }

@@ -9,6 +9,7 @@ mod sidebar;
 mod spin;
 mod term_input;
 mod term_view;
+mod terminals;
 mod theme;
 mod upgrade;
 
