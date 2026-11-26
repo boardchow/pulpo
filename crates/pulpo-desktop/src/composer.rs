@@ -3,7 +3,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use gpui_kit::component::attachment::{Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle};
-use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Enter, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
@@ -13,7 +13,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable a
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClipboardEntry, Context, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Task, TestSupportExt as _, Window, div, px,
+    Subscription, Task, TestSupportExt as _, TextRun, Window, div, px,
 };
 use pulpo_server::acp;
 use pulpo_server::proto::{ChatInfo, ChatStatus, ToServer};
@@ -332,6 +332,15 @@ fn workspace_files(root: &Path) -> Vec<String> {
         .collect()
 }
 
+const SEND: gpui_kit::Pixels = px(28.);
+/// The dropdown's padding, gap and arrow around its label.
+const PICKER_CHROME: gpui_kit::Pixels = px(58.);
+
+fn text_width(text: &SharedString, window: &mut Window, cx: &App) -> gpui_kit::Pixels {
+    let run = TextRun { len: text.len(), font: gpui_kit::font(cx.theme().font_family.clone()), color: Default::default(), background_color: None, underline: None, strikethrough: None };
+    window.text_system().shape_line(text.clone(), theme::text(), &[run], None).width
+}
+
 fn pickers(chat: &ChatInfo) -> Vec<Picker> {
     let mode = chat.modes.iter().map(|modes| Picker {
         option: None,
@@ -366,7 +375,7 @@ impl Render for Composer {
         let theme = cx.theme();
         let (muted, border, hover) = (theme.muted_foreground, theme.border, theme.accent);
         let menu = (!matches.is_empty()).then(|| {
-            v_flex().absolute().bottom_full().left_4().right_4().mb_1().p_1().rounded(px(8.)).border_1().border_color(border).bg(theme.popover).children(matches.into_iter().enumerate().map(|(ix, (name, detail))| {
+            v_flex().absolute().bottom_full().left_0().right_0().mb_1().p_1().rounded(px(8.)).border_1().border_color(border).bg(theme.popover).children(matches.into_iter().enumerate().map(|(ix, (name, detail))| {
                 h_flex()
                     .id(SharedString::from(format!("completion-{ix}")))
                     .test_support()
@@ -417,20 +426,30 @@ impl Render for Composer {
             }));
         let workspace = chat.workspace;
         let action = if busy(&chat) {
-            theme::icon_button("stop", Icon::new(IconName::Square)).tooltip_with_action("Stop", &Stop, Some("Composer")).on_click(cx.listener(move |this, _, _, cx| this.model.read(cx).send(&ToServer::Cancel { workspace })))
+            Button::new("stop")
+                .primary()
+                .size(SEND)
+                .rounded_full()
+                .child(div().size(px(10.)).rounded(px(2.)).bg(theme.button_primary_foreground))
+                .tooltip_with_action("Stop", &Stop, Some("Composer"))
+                .on_click(cx.listener(move |this, _, _, cx| this.model.read(cx).send(&ToServer::Cancel { workspace })))
         } else {
-            theme::icon_button("send", Icon::new(IconName::ArrowUp)).primary().tooltip_with_action("Send", &Enter { secondary: false, shift: false }, Some("Input")).on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
+            theme::icon_button("send", Icon::new(IconName::ArrowUp)).primary().size(SEND).rounded_full().tooltip_with_action("Send", &Enter { secondary: false, shift: false }, Some("Input")).on_click(cx.listener(|this, _, window, cx| this.send(window, cx)))
         };
-        let pickers = self.pickers.iter().map(|(picker, state, _)| {
-            let id = picker.option.as_ref().map_or("mode".into(), |option| SharedString::from(format!("option-{option}")));
-            Select::new(state).id(id).appearance(false).w(px(140.)).menu_width(px(240.))
-        });
+        let pickers: Vec<_> = self
+            .pickers
+            .iter()
+            .map(|(picker, state, _)| {
+                let id = picker.option.as_ref().map_or("mode".into(), |option| SharedString::from(format!("option-{option}")));
+                let title = picker.choices.iter().find(|c| c.value == picker.current).map_or(SharedString::default(), |c| c.name.clone());
+                Select::new(state).id(id).appearance(false).w(text_width(&title, window, cx) + PICKER_CHROME).menu_width(px(240.))
+            })
+            .collect();
         let queued = (chat.queued > 0).then(|| div().text_color(muted).child(format!("{} queued", chat.queued)));
         div()
             .key_context("Composer")
             .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
             .relative()
-            .px_4()
             .pb_3()
             .children(menu)
             .child(

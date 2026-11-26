@@ -11,7 +11,7 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, h_flex, v_flex
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, Image, ImageFormat, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledImage as _, Subscription, TestSupportExt as _, Window, div, img, px, relative,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledImage as _, StyledText, Subscription, TestSupportExt as _, Window, div, img, px, relative,
 };
 use pulpo_server::acp;
 use pulpo_server::proto::{ChatStatus, ToServer};
@@ -127,6 +127,7 @@ impl ChatView {
         let open = self.open.contains(&ix);
         let card = || v_flex().rounded(px(8.)).border_1().border_color(border).bg(theme.popover).overflow_hidden();
         let note = skipped_note(m.skipped).filter(|_| ix == 0).map(|note| div().id("skipped").test_support().aria_label(note.clone()).text_color(muted).child(note));
+        let queued = queued_from(&m.transcript.as_ref().map_or(&[][..], |(_, t)| &t.items[..]), m.current_chat().map_or(0, |c| c.queued));
         let element = match item {
             Item::User { text, files, .. } => {
                 let images = match self.rows.get(ix) {
@@ -146,8 +147,9 @@ impl ChatView {
                             .bg(theme.accent)
                             .when(!images.is_empty(), |el| el.child(h_flex().flex_wrap().gap_2().children(images.into_iter().map(|image| img(image).size(px(64.)).rounded(px(6.)).object_fit(ObjectFit::Cover)))))
                             .when(!files.is_empty(), |el| el.child(h_flex().flex_wrap().gap_1().children(files.iter().map(|path| file_chip(path, cx)))))
-                            .when(!text.is_empty(), |el| el.child(text.clone())),
+                            .when(!text.is_empty(), |el| el.child(StyledText::new(text.clone()).with_highlights(references(text)))),
                     )
+                    .when(ix >= queued, |el| el.flex_col().items_end().gap_1().child(div().id(SharedString::from(format!("queued-{ix}"))).test_support().aria_label("Queued").text_color(muted).child("Queued")))
                     .into_any_element()
             }
             Item::Agent { .. } => match self.rows.get(ix) {
@@ -277,8 +279,34 @@ fn code_block_actions(this: &Entity<ChatView>, block: &CodeBlock, cx: &App) -> i
         let (this, code) = (this.clone(), code.clone());
         theme::icon_button("run", Icon::new(IconName::Play).text_color(muted)).tooltip("Run in terminal").on_click(move |_, _, cx| this.update(cx, |_, cx| cx.emit(RunCommand(code.clone()))))
     });
+    let one_line = !code.trim_end().contains('\n');
     let copy = theme::icon_button("copy", Icon::new(IconName::Copy).text_color(muted)).tooltip("Copy").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.clone())));
-    h_flex().children(run).child(copy)
+    // The kit pins actions near the block's top: this centers them on a one-line block.
+    h_flex().when(one_line, |el| el.mt(px(5.))).children(run).child(copy)
+}
+
+/// Where the trailing prompts the server still queues start.
+fn queued_from(items: &[Item], queued: u32) -> usize {
+    let users = items.iter().enumerate().filter(|(_, item)| matches!(item, Item::User { .. })).map(|(ix, _)| ix);
+    users.rev().take(queued as usize).last().unwrap_or(usize::MAX)
+}
+
+/// A leading `/command` and any `@reference`, drawn in the accent color.
+fn references(text: &str) -> Vec<(std::ops::Range<usize>, gpui_kit::HighlightStyle)> {
+    let style = gpui_kit::HighlightStyle { color: Some(theme::working()), ..Default::default() };
+    let mut at = 0;
+    text.split_inclusive(char::is_whitespace)
+        .filter_map(|word| {
+            let start = at;
+            at += word.len();
+            let token = word.trim_end();
+            ((token.starts_with('/') && start == 0 || token.starts_with('@')) && token.len() > 1).then(|| (start..start + token.len(), style))
+        })
+        .collect()
+}
+
+fn busy(chat: &pulpo_server::proto::ChatInfo) -> bool {
+    matches!(chat.status, ChatStatus::Working | ChatStatus::Waiting)
 }
 
 fn column(child: impl IntoElement) -> Div {
@@ -370,7 +398,7 @@ impl Render for ChatView {
                 .with_list_style(StyleRefinement::default().pt_4().pb_0())
                 .into_any_element()
         };
-        let bar = || h_flex().justify_between().gap_3().mx_4().mb_3().px_3().py_2().rounded(px(8.)).border_1().border_color(border).bg(theme.popover);
+        let bar = || h_flex().justify_between().gap_3().mb_3().px_3().py_2().rounded(px(8.)).border_1().border_color(border).bg(theme.popover);
         let read_only = chat.as_ref().filter(|c| c.read_only).map(|c| {
             let (model, workspace) = (self.model.clone(), c.workspace);
             column(
@@ -395,8 +423,20 @@ impl Render for ChatView {
                     ),
             )
         });
+        let working = chat.as_ref().filter(|c| busy(c)).map(|c| {
+            let text = if c.status == ChatStatus::Waiting { format!("{} is waiting for you", c.agent) } else { format!("{} is working\u{2026}", c.agent) };
+            column(h_flex().id("working").test_support().aria_label(text.clone()).gap_2().mb_2().text_color(muted).child(Spin::new("working-spin", Size::Size(theme::icon_size()), muted)).child(text))
+        });
         let composer = self.composer(window, cx);
-        v_flex().size_full().text_size(theme::text()).child(div().flex_1().min_h_0().child(body)).child(column(composer)).children(read_only).children(failed)
+        let bottom = |el: Option<Div>| el.map(|el| div().px_4().child(el));
+        v_flex()
+            .size_full()
+            .text_size(theme::text())
+            .child(div().flex_1().min_h_0().child(body))
+            .children(bottom(working))
+            .child(div().px_4().child(column(composer)))
+            .children(bottom(read_only))
+            .children(bottom(failed))
     }
 }
 
@@ -524,6 +564,32 @@ mod tests {
             apply(cx, handle, &model, ToClient::ChatEntry { workspace: 1, entry: chunk(&format!("{n} ")) });
         }
         assert_eq!(view.read_with(cx, |view, cx| view.scroller.read(cx).item_count()), 2);
+    }
+
+    #[test]
+    fn marks_the_trailing_queued_prompts() {
+        let user = || Item::User { text: "hi".into(), images: vec![], files: vec![] };
+        let items = [user(), Item::Agent { markdown: "a".into() }, user(), user()];
+        assert_eq!((queued_from(&items, 2), queued_from(&items, 0)), (2, usize::MAX));
+    }
+
+    #[test]
+    fn colors_a_leading_command_and_references() {
+        let ranges: Vec<_> = references("/builder:start look at @src/x.rs now /not").into_iter().map(|(r, _)| r).collect();
+        assert_eq!(ranges, [0..14, 23..32]);
+    }
+
+    #[gpui_kit::test]
+    fn shows_queued_prompts_and_that_the_agent_works(cx: &mut TestAppContext) {
+        let (handle, _, model, _) = open(cx, vec![ChatInfo { queued: 1, ..chat(1, ChatStatus::Working) }]);
+        let prompt = |text: &str| Entry::Prompt { text: text.into(), images: vec![], files: vec![] };
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![prompt("first"), prompt("second")], skipped: 0 });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!((window.try_find("queued-0").is_some(), window.try_find("queued-1").is_some()), (false, true));
+            assert_eq!(window.find("working").label(), Some("Claude is working\u{2026}"));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
