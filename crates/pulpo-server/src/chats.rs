@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 
 use crate::agents::{self, Agent};
 use crate::chat::{Chat, ChatEvent, Command, Start};
-use crate::proto::{ChatInfo, ChatStatus, ToServer};
-use crate::transcript::{self, Entry};
+use crate::proto::{ChatInfo, ChatStatus, Queued, ToClient, ToServer};
+use crate::transcript::{self, Entry, Image};
 use crate::workspaces::{Phase, Workspace};
 use crate::{acp, paths, server};
 
@@ -43,6 +43,13 @@ pub struct SavedChat {
     pub unread: bool,
 }
 
+struct Pending {
+    id: u64,
+    text: String,
+    images: Vec<Image>,
+    files: Vec<PathBuf>,
+}
+
 struct Slot {
     ws: Workspace,
     agent: String,
@@ -57,7 +64,9 @@ struct Slot {
     read_only: bool,
     turn: bool,
     waiting: Vec<u64>,
-    queue: VecDeque<Vec<acp::ContentBlock>>,
+    // shortcut: the queue is in memory, a server crash loses it, persist it if that shows.
+    queue: VecDeque<Pending>,
+    last_id: u64,
     unread: bool,
     error: Option<String>,
     stopping: bool,
@@ -138,6 +147,7 @@ impl Slot {
             turn: false,
             waiting: Vec::new(),
             queue: VecDeque::new(),
+            last_id: 0,
             unread: false,
             error: None,
             stopping: false,
@@ -174,21 +184,31 @@ impl Slot {
         self.unsent.push(entry);
     }
 
-    /// The prompts already show in the transcript, so the user sees they weren't sent.
     fn drop_queue(&mut self) {
         if !self.queue.is_empty() {
-            self.queue.clear();
+            for Pending { text, images, files, .. } in std::mem::take(&mut self.queue) {
+                self.record(Entry::Prompt { text, images, files });
+            }
             self.record(Entry::Ended { stop_reason: None, error: Some("Not sent: the agent stopped before it could answer.".into()) });
         }
     }
 
     fn next(&mut self) {
-        if let Some(chat) = self.chat.as_ref().filter(|_| self.ready && !self.turn)
-            && let Some(prompt) = self.queue.pop_front()
-        {
-            chat.send(Command::Prompt(prompt));
-            self.turn = true;
+        if self.chat.is_none() || !self.ready || self.turn {
+            return;
         }
+        let Some(Pending { text, images, files, .. }) = self.queue.pop_front() else { return };
+        let mut prompt = vec![acp::ContentBlock::from(text.clone())];
+        prompt.extend(images.iter().map(|i| acp::ContentBlock::Image(acp::ImageContent::new(i.data.clone(), i.mime.clone()))));
+        prompt.extend(files.iter().map(|f| {
+            let name = f.file_name().unwrap_or_default().to_string_lossy();
+            acp::ContentBlock::ResourceLink(acp::ResourceLink::new(name, file_uri(&self.ws.root.join(f))))
+        }));
+        self.record(Entry::Prompt { text, images, files });
+        if let Some(chat) = &self.chat {
+            chat.send(Command::Prompt(prompt));
+        }
+        self.turn = true;
     }
 
     fn stop(&mut self) {
@@ -251,6 +271,7 @@ impl Chats {
                 read_only: s.read_only,
                 error: s.error.clone(),
                 queued: s.queue.len() as u32,
+                queue: s.queue.iter().map(|p| Queued { id: p.id, text: p.text.clone(), files: p.files.clone(), images: p.images.len() as u32 }).collect(),
                 commands: s.commands.clone(),
                 modes: s.modes.clone(),
                 options: s.options.clone(),
@@ -401,7 +422,8 @@ impl Chats {
         })
     }
 
-    pub fn request(&mut self, request: ToServer) -> Result<()> {
+    /// What to reply to the app that asked.
+    pub fn request(&mut self, request: ToServer) -> Result<Option<ToClient>> {
         self.dirty = true;
         let (held, notify) = (self.held, self.notify.clone());
         let workspace = match &request {
@@ -412,25 +434,27 @@ impl Chats {
             | ToServer::SetOption { workspace, .. }
             | ToServer::NewSession { workspace }
             | ToServer::ChatSeen { workspace }
-            | ToServer::RetryChat { workspace } => *workspace,
-            _ => return Ok(()),
+            | ToServer::RetryChat { workspace }
+            | ToServer::Unqueue { workspace, .. } => *workspace,
+            _ => return Ok(None),
         };
-        let Some(slot) = self.slots.iter_mut().find(|s| s.ws.id == workspace) else { return Ok(()) };
+        let Some(slot) = self.slots.iter_mut().find(|s| s.ws.id == workspace) else { return Ok(None) };
         let send = |command| slot.chat.as_ref().inspect(|chat| chat.send(command)).is_some();
         match request {
             ToServer::Prompt { .. } if slot.read_only => bail!("This session can't be continued here: continue in a new session."),
             ToServer::Prompt { text, images, files, .. } => {
-                let mut prompt = vec![acp::ContentBlock::from(text.clone())];
-                prompt.extend(images.iter().map(|i| acp::ContentBlock::Image(acp::ImageContent::new(i.data.clone(), i.mime.clone()))));
-                prompt.extend(files.iter().map(|f| {
-                    let name = f.file_name().unwrap_or_default().to_string_lossy();
-                    acp::ContentBlock::ResourceLink(acp::ResourceLink::new(name, file_uri(&slot.ws.root.join(f))))
-                }));
-                slot.queue.push_back(prompt);
-                slot.record(Entry::Prompt { text, images, files });
+                slot.last_id += 1;
+                slot.queue.push_back(Pending { id: slot.last_id, text, images, files });
                 slot.next();
                 if slot.chat.is_none() {
                     slot.drop_queue();
+                }
+            }
+            ToServer::Unqueue { id, edit, .. } => {
+                if let Some(Pending { text, images, files, .. }) = slot.queue.iter().position(|p| p.id == id).and_then(|i| slot.queue.remove(i))
+                    && edit
+                {
+                    return Ok(Some(ToClient::Unqueued { workspace, text, files, images }));
                 }
             }
             ToServer::Cancel { .. } => _ = send(Command::Cancel),
@@ -448,7 +472,7 @@ impl Chats {
             ToServer::RetryChat { .. } if !held && slot.chat.is_none() && slot.error.is_some() => slot.start(&notify),
             _ => {}
         }
-        Ok(())
+        Ok(None)
     }
 
     pub fn event(&mut self, workspace: u64, event: ChatEvent) {

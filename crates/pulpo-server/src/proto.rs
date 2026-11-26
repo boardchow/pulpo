@@ -46,6 +46,8 @@ pub enum ToServer {
     NewSession { workspace: u64 },
     ChatSeen { workspace: u64 },
     RetryChat { workspace: u64 },
+    /// With `edit`, the prompt comes back as `Unqueued` to this app alone.
+    Unqueue { workspace: u64, id: u64, edit: bool },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -69,6 +71,7 @@ pub enum ToClient {
     Chats { list: Vec<ChatInfo>, upgrade_waiting: u32 },
     Transcript { workspace: u64, entries: Vec<Entry>, #[serde(default)] skipped: usize },
     ChatEntry { workspace: u64, entry: Entry },
+    Unqueued { workspace: u64, text: String, files: Vec<PathBuf>, images: Vec<Image> },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -91,11 +94,21 @@ pub struct ChatInfo {
     pub read_only: bool,
     pub error: Option<String>,
     pub queued: u32,
+    #[serde(default)]
+    pub queue: Vec<Queued>,
     pub commands: Vec<acp::AvailableCommand>,
     pub modes: Option<acp::SessionModeState>,
     pub options: Vec<acp::SessionConfigOption>,
     /// The agent's CLI command on this session, from `agents.toml`'s `resume`.
     pub resume: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Queued {
+    pub id: u64,
+    pub text: String,
+    pub files: Vec<PathBuf>,
+    pub images: u32,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

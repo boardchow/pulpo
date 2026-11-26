@@ -529,11 +529,12 @@ impl Server {
             | ToServer::SetOption { .. }
             | ToServer::NewSession { .. }
             | ToServer::ChatSeen { .. }
-            | ToServer::RetryChat { .. }) => {
-                if let Err(e) = self.chats.request(request) {
-                    self.send(client, &ToClient::Error { message: format!("{e:#}") });
-                }
-            }
+            | ToServer::RetryChat { .. }
+            | ToServer::Unqueue { .. }) => match self.chats.request(request) {
+                Ok(Some(reply)) => self.send(client, &reply),
+                Ok(None) => {}
+                Err(e) => self.send(client, &ToClient::Error { message: format!("{e:#}") }),
+            },
             ToServer::Create { repo, name, branch, isolated: true, agent } => {
                 self.creating += 1;
                 let tx = self.events.clone();
@@ -617,7 +618,8 @@ impl Server {
             | ToServer::SetOption { .. }
             | ToServer::NewSession { .. }
             | ToServer::ChatSeen { .. }
-            | ToServer::RetryChat { .. } => {}
+            | ToServer::RetryChat { .. }
+            | ToServer::Unqueue { .. } => {}
         }
         Ok(())
     }

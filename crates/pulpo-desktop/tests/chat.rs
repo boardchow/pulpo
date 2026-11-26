@@ -9,7 +9,7 @@ use pulpo_server::acp;
 use pulpo_server::agents::Agent;
 use pulpo_server::chat::{Chat, ChatEvent, Command, Start};
 use pulpo_server::proto::{ChatInfo, ChatStatus, ToClient, ToServer};
-use pulpo_server::transcript::{Entry, Item, Transcript};
+use pulpo_server::transcript::{Entry, Image, Item, Transcript};
 
 struct Fake {
     chat: Chat,
@@ -242,6 +242,18 @@ impl Served {
         }
     }
 
+    /// Requests are handled in order: a reply to an earlier one comes first.
+    fn no_reply_before_the_transcript(&mut self, ws: u64) -> Vec<Entry> {
+        self.conn.send(&ToServer::Chat { workspace: Some(ws) });
+        loop {
+            match self.conn.until(|m| matches!(m, ToClient::Transcript { .. } | ToClient::Unqueued { .. } | ToClient::Error { .. })) {
+                ToClient::Transcript { workspace, entries, .. } if workspace == ws => return entries,
+                ToClient::Transcript { .. } => {}
+                reply => panic!("{reply:?}"),
+            }
+        }
+    }
+
     fn prompt(&mut self, ws: u64, text: &str) {
         self.conn.send(&ToServer::Prompt { workspace: ws, text: text.into(), images: vec![], files: vec![] });
     }
@@ -344,20 +356,67 @@ fn prompts_wait_for_start_and_for_the_turn() {
     let (mut s, ws) = served();
     s.prompt(ws, "wait");
     s.prompt(ws, "second");
-    s.chat(ws, |c| c.queued == 1 && c.status == ChatStatus::Working);
+    s.chat(ws, |c| c.queued == 1 && c.queue.iter().map(|q| q.text.as_str()).eq(["second"]) && c.status == ChatStatus::Working);
     s.conn.send(&ToServer::Cancel { workspace: ws });
     s.chat(ws, |c| c.queued == 0 && c.status == ChatStatus::ToRead);
-    let user = |text: &str| Item::User { text: text.into(), images: vec![], files: vec![] };
     assert_eq!(
         Transcript::from_entries(&s.show(ws)).items,
         [
             user("wait"),
-            user("second"),
             Item::Ended { stop_reason: Some(acp::StopReason::Cancelled), error: None },
+            user("second"),
             Item::Agent { markdown: "echo: second".into() },
             Item::Ended { stop_reason: Some(acp::StopReason::EndTurn), error: None }
         ]
     );
+}
+
+fn user(text: &str) -> Item {
+    Item::User { text: text.into(), images: vec![], files: vec![] }
+}
+
+#[test]
+fn a_removed_prompt_is_never_sent_nor_recorded() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    s.prompt(ws, "wait");
+    s.prompt(ws, "second");
+    let id = s.chat(ws, |c| c.queue.len() == 1).queue[0].id;
+    s.conn.send(&ToServer::Unqueue { workspace: ws, id, edit: false });
+    s.chat(ws, |c| c.queue.is_empty() && c.queued == 0 && c.status == ChatStatus::Working);
+    s.conn.send(&ToServer::Cancel { workspace: ws });
+    s.chat(ws, |c| c.status == ChatStatus::ToRead);
+    assert_eq!(Transcript::from_entries(&s.show(ws)).items, [user("wait"), Item::Ended { stop_reason: Some(acp::StopReason::Cancelled), error: None }]);
+}
+
+#[test]
+fn a_prompt_taken_back_to_edit_returns_whole_and_only_once() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    s.prompt(ws, "wait");
+    let image = Image { mime: "image/png".into(), data: "AA==".into() };
+    s.conn.send(&ToServer::Prompt { workspace: ws, text: "second".into(), images: vec![image.clone()], files: vec!["src/main.rs".into()] });
+    let queued = s.chat(ws, |c| c.queue.len() == 1).queue.remove(0);
+    assert_eq!((queued.text.as_str(), &queued.files[..], queued.images), ("second", &[PathBuf::from("src/main.rs")][..], 1));
+    s.conn.send(&ToServer::Unqueue { workspace: ws, id: queued.id, edit: true });
+    let back = s.conn.until(|m| matches!(m, ToClient::Unqueued { .. }));
+    assert_eq!(back, ToClient::Unqueued { workspace: ws, text: "second".into(), files: vec!["src/main.rs".into()], images: vec![image] });
+    s.conn.send(&ToServer::Unqueue { workspace: ws, id: queued.id, edit: true });
+    s.no_reply_before_the_transcript(ws);
+}
+
+#[test]
+fn taking_back_a_prompt_already_sent_does_nothing() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    s.prompt(ws, "wait");
+    s.prompt(ws, "second");
+    let id = s.chat(ws, |c| c.queue.len() == 1).queue[0].id;
+    s.conn.send(&ToServer::Cancel { workspace: ws });
+    s.chat(ws, |c| c.status == ChatStatus::ToRead && c.queue.is_empty());
+    s.conn.send(&ToServer::Unqueue { workspace: ws, id, edit: true });
+    let items = Transcript::from_entries(&s.no_reply_before_the_transcript(ws)).items;
+    assert_eq!(items[2..], [user("second"), Item::Agent { markdown: "echo: second".into() }, Item::Ended { stop_reason: Some(acp::StopReason::EndTurn), error: None }]);
 }
 
 #[test]
@@ -445,7 +504,6 @@ fn an_upgrade_keeps_the_agent_and_its_session() {
     s.show(ws);
     s.prompt(ws, "again");
     s.turn(ws);
-    let user = |text: &str| Item::User { text: text.into(), images: vec![], files: vec![] };
     let ended = || Item::Ended { stop_reason: Some(acp::StopReason::EndTurn), error: None };
     assert_eq!(
         Transcript::from_entries(&s.show(ws)).items,
@@ -524,9 +582,10 @@ fn prompts_an_agent_never_answers_end_with_an_error() {
     s.prompt(ws, "again");
     s.upgrade();
     let not_sent = Entry::Ended { stop_reason: None, error: Some("Not sent: the agent stopped before it could answer.".into()) };
+    let prompt = |text: &str| Entry::Prompt { text: text.into(), images: vec![], files: vec![] };
     let entries = s.show(ws);
-    assert_eq!(entries.iter().filter(|e| **e == not_sent).count(), 2, "{entries:?}");
-    assert_eq!(entries.last(), Some(&not_sent));
+    assert!(entries.windows(2).any(|w| w == [prompt("hello"), not_sent.clone()]), "{entries:?}");
+    assert!(entries.ends_with(&[prompt("again"), not_sent]), "{entries:?}");
 }
 
 #[test]

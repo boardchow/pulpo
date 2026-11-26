@@ -126,7 +126,7 @@ mod tests {
         let o = open(cx, vec![info(1, false, false)]);
         o.click(cx, "tab-terminal");
         assert!(o.window(cx, |window, _| window.try_find("open-in-terminal").is_none()));
-        let chat = ChatInfo { workspace: 1, agent: "Claude".into(), status: ChatStatus::Quiet, session: Some("s1".into()), read_only: false, error: None, queued: 0, commands: vec![], modes: None, options: vec![], resume: Some("claude --resume s1".into()) };
+        let chat = ChatInfo { workspace: 1, agent: "Claude".into(), status: ChatStatus::Quiet, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: Some("claude --resume s1".into()) };
         o.apply(cx, Event::Message(ToClient::Chats { list: vec![chat], upgrade_waiting: 0 }));
         o.window(cx, |window, _| assert_eq!(window.find("open-in-terminal").description(), Some("Open in terminal")));
         o.take();

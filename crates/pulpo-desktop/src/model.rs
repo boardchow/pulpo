@@ -48,6 +48,9 @@ pub struct Model {
 
 impl EventEmitter<Change> for Model {}
 
+/// Only `Unqueued`, for the composer.
+impl EventEmitter<ToClient> for Model {}
+
 impl Model {
     pub fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.upgraded = false;
@@ -146,6 +149,7 @@ impl Model {
                 }
                 return;
             }
+            Event::Message(unqueued @ ToClient::Unqueued { .. }) => cx.emit(unqueued),
             Event::Screen(id, frame) => {
                 if let Some(view) = self.views.get(&id) {
                     view.update(cx, |view, cx| {

@@ -484,7 +484,7 @@ mod tests {
     use crate::model::tests::ws;
 
     fn chat(status: ChatStatus) -> ChatInfo {
-        ChatInfo { workspace: 1, agent: "Claude".into(), status, session: Some("s1".into()), read_only: false, error: None, queued: 0, commands: vec![], modes: None, options: vec![], resume: None }
+        ChatInfo { workspace: 1, agent: "Claude".into(), status, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None }
     }
 
     fn options() -> WindowOptions {
