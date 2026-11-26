@@ -30,7 +30,9 @@ fn not_connected(offline: &Rc<Cell<bool>>, cx: &App) -> Option<impl IntoElement 
 }
 
 fn run(mut command: Command) {
-    let _ = command.spawn();
+    if let Ok(mut child) = command.spawn() {
+        std::thread::spawn(move || child.wait());
+    }
 }
 
 fn finder_command(root: &Path) -> Command {
@@ -115,6 +117,22 @@ mod tests {
     use std::ffi::OsStr;
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
+
+    #[test]
+    fn reaps_what_it_runs() {
+        run(Command::new("/usr/bin/true"));
+        let me = std::process::id().to_string();
+        let zombie = || {
+            let ps = Command::new("ps").args(["-axo", "ppid=,stat="]).output().unwrap();
+            String::from_utf8_lossy(&ps.stdout).lines().any(|l| matches!(l.split_whitespace().collect::<Vec<_>>()[..], [ppid, stat] if ppid == me && stat.starts_with('Z')))
+        };
+        std::thread::sleep(std::time::Duration::from_millis(300));
+        let started = std::time::Instant::now();
+        while zombie() {
+            assert!(started.elapsed() < std::time::Duration::from_secs(3), "a child was never reaped");
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        }
+    }
 
     fn temp_dir(name: &str) -> PathBuf {
         static NEXT: AtomicUsize = AtomicUsize::new(0);

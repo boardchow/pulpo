@@ -1,5 +1,4 @@
 use std::ops::Range;
-use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -154,7 +153,7 @@ impl TermView {
         let (row, col) = self.cell_at(event.position);
         if event.modifiers.platform {
             if let Some(url) = url_at(&self.screen, row, col) {
-                let _ = Command::new("open").arg(url).spawn();
+                cx.open_url(&url);
             }
             return;
         }
