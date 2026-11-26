@@ -5,8 +5,8 @@ use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::test::TermSize;
-use alacritty_terminal::term::{Config, Term};
-use alacritty_terminal::vte::ansi::{Processor, Rgb};
+use alacritty_terminal::term::{Config, Term, TermMode};
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor, Rgb};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -214,10 +214,26 @@ impl Terminal {
         self.term.selection = Some(selection);
     }
 
-    /// After an upgrade: the answers to old queries are dropped, and a resize nudge makes full-screen programs redraw.
-    pub fn replay(&mut self, output: &[u8]) {
+    /// The mode bits and the cursor style (a DECSCUSR number, 0 for the default): set long ago, they may be older than the buffer.
+    pub fn modes(&self) -> (u32, u8) {
+        let style = self.term.cursor_style();
+        let shape = match style.shape {
+            CursorShape::Underline => 3,
+            CursorShape::Beam => 5,
+            _ => 1,
+        };
+        let cursor = if style == CursorStyle::default() { 0 } else { shape + u8::from(!style.blinking) };
+        (self.term.mode().bits(), cursor)
+    }
+
+    /// After an upgrade: the answers to old queries are dropped, the modes the output no longer holds are set again
+    /// (`None` from an older server), and a resize nudge makes full-screen programs redraw.
+    pub fn replay(&mut self, output: &[u8], modes: Option<(u32, u8)>) {
         let (rows, cols) = self.size();
         let _ = self.feed(output);
+        if let Some((mode, cursor)) = modes {
+            let _ = self.feed(&restore(*self.term.mode(), TermMode::from_bits_truncate(mode), cursor));
+        }
         self.resize(rows - 1, cols);
         self.resize(rows, cols);
     }
@@ -234,6 +250,36 @@ impl Terminal {
         let line = &self.term.grid()[Line(row)];
         (0..self.term.columns()).map(|c| line[Column(c)].c).collect::<String>().trim_end().to_string()
     }
+}
+
+/// The private modes a program sets, with their DECSET numbers; resets go first, as some exclude others.
+const PRIVATE_MODES: [(TermMode, u16); 12] = [
+    (TermMode::APP_CURSOR, 1),
+    (TermMode::LINE_WRAP, 7),
+    (TermMode::SHOW_CURSOR, 25),
+    (TermMode::MOUSE_REPORT_CLICK, 1000),
+    (TermMode::MOUSE_DRAG, 1002),
+    (TermMode::MOUSE_MOTION, 1003),
+    (TermMode::FOCUS_IN_OUT, 1004),
+    (TermMode::UTF8_MOUSE, 1005),
+    (TermMode::SGR_MOUSE, 1006),
+    (TermMode::ALTERNATE_SCROLL, 1007),
+    (TermMode::ALT_SCREEN, 1049),
+    (TermMode::BRACKETED_PASTE, 2004),
+];
+
+fn restore(now: TermMode, saved: TermMode, cursor: u8) -> Vec<u8> {
+    let mut out = String::new();
+    for (_, n) in PRIVATE_MODES.iter().filter(|(flag, _)| now.contains(*flag) && !saved.contains(*flag)) {
+        out += &format!("\x1b[?{n}l");
+    }
+    for (_, n) in PRIVATE_MODES.iter().filter(|(flag, _)| saved.contains(*flag) && !now.contains(*flag)) {
+        out += &format!("\x1b[?{n}h");
+    }
+    if cursor != 0 {
+        out += &format!("\x1b[{cursor} q");
+    }
+    out.into_bytes()
 }
 
 /// Sizes come from the apps: a huge one would have the emulator allocate billions of cells.
@@ -369,6 +415,19 @@ mod tests {
             t.feed(&vec![b'x'; 1 << 20]);
         }
         assert_eq!(t.buffer().len(), 4 << 20);
+    }
+
+    #[test]
+    fn a_replay_restores_the_modes_and_cursor_its_output_no_longer_holds() {
+        let mut old = idle_terminal(5, 20);
+        old.feed(b"\x1b[?2004h\x1b[?1002h\x1b[?1006h\x1b[?1h\x1b[?25l\x1b[?1049h\x1b[5 q");
+        let mut new = idle_terminal(5, 20);
+        new.feed(b"\x1b[?1000h\x1b[?1005h");
+        new.replay(b"plain output", Some(old.modes()));
+        assert_eq!((*new.term().mode(), new.term().cursor_style()), (*old.term().mode(), old.term().cursor_style()));
+        let mut older = idle_terminal(5, 20);
+        older.replay(b"plain output", None);
+        assert_eq!(*older.term().mode(), *idle_terminal(5, 20).term().mode());
     }
 
     #[test]

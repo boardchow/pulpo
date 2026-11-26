@@ -810,6 +810,24 @@ fn refuses_an_upgrade_to_the_build_it_runs() {
 }
 
 #[test]
+fn keeps_terminal_modes_set_long_before_an_upgrade() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    conn.screen_until(id, Duration::from_secs(5), prompt);
+    conn.input(id, b"printf '\\033[?2004h'; head -c 5000000 /dev/zero | tr '\\0' x; echo; echo flood''ed\r");
+    conn.screen_until(id, Duration::from_secs(30), |s| s.modes.bracketed_paste && common::text(s).lines().any(|l| l.trim_end() == "flooded"));
+    let mut conn = upgrade(conn, &state);
+    let first = reconnect_to(&mut conn, &server, id);
+    assert!(first.modes.bracketed_paste);
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
+#[test]
 fn a_failing_upgrade_keeps_its_terminals_reading() {
     let state = common::state();
     let server = common::serve(&state);

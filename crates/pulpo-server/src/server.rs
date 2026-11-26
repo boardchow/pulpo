@@ -185,6 +185,8 @@ struct SavedTerminal {
     rows: u16,
     cols: u16,
     buffer_file: PathBuf,
+    #[serde(default)]
+    modes: Option<(u32, u8)>,
 }
 
 pub fn serve(args: &[String]) -> Result<()> {
@@ -249,7 +251,7 @@ fn resume(file: &Path) -> Result<()> {
     server.next_terminal = saved.next_terminal.max(1);
     for (pty, t) in kept {
         let mut terminal = Terminal::new(t.id, t.tag, t.workspace, t.cwd, pty, t.rows, t.cols);
-        terminal.replay(&fs::read(&t.buffer_file).unwrap_or_default());
+        terminal.replay(&fs::read(&t.buffer_file).unwrap_or_default(), t.modes);
         (terminal.title, terminal.unread) = (t.title, t.unread);
         if let Err(e) = server.add(terminal) {
             eprintln!("terminal {} not kept: {e}", t.id);
@@ -661,7 +663,7 @@ impl Server {
             write_private(&buffer_file, t.buffer())?;
             let (rows, cols) = t.size();
             let (master, pid) = (t.pty.master.as_raw_fd(), t.pty.pid);
-            terminals.push(SavedTerminal { id: t.id, tag: t.tag.clone(), workspace: t.workspace, cwd: t.cwd.clone(), title: t.title.clone(), unread: t.unread, master, pid, rows, cols, buffer_file });
+            terminals.push(SavedTerminal { id: t.id, tag: t.tag.clone(), workspace: t.workspace, cwd: t.cwd.clone(), title: t.title.clone(), unread: t.unread, master, pid, rows, cols, buffer_file, modes: Some(t.modes()) });
         }
         let (lock, listener, scripts, next_terminal) = (self.lock.as_raw_fd(), self.listener, self.scripts.clone(), self.next_terminal);
         let saved = Resume { version: RESUME, lock, listener, scripts, next_terminal, terminals };
