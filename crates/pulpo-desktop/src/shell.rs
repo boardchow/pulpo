@@ -8,6 +8,7 @@ use gpui_kit::{Action, AnyElement, AnyView, App, AppContext as _, Context, Eleme
 use pulpo_server::proto::{TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
+use crate::chat_view::ChatView;
 use crate::keys::{CloseTerminal, ExpandPanel, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ToggleSetupLog};
 use crate::layout::{self, Layout, Panel};
 use crate::model::Model;
@@ -43,6 +44,7 @@ pub struct Shell {
     tab_scroll: ScrollHandle,
     form: Option<Entity<new_workspace::Form>>,
     scrolled_to: Option<u32>,
+    chat: Entity<ChatView>,
 }
 
 impl Shell {
@@ -60,6 +62,7 @@ impl Shell {
             cx.notify();
         })
         .detach();
+        let chat = cx.new(|cx| ChatView::new(model.clone(), cx));
         let mut this = Self {
             model,
             tab: 0,
@@ -77,6 +80,7 @@ impl Shell {
             tab_scroll: ScrollHandle::new(),
             form: None,
             scrolled_to: None,
+            chat,
         };
         this.refresh_has_log(cx);
         this.watch_branch(cx);
@@ -349,7 +353,7 @@ impl Render for Shell {
         let chat = match &self.log {
             Some((_, view)) => view.clone().into_any_element(),
             None if shows_log.is_some() => div().into_any_element(),
-            None => placeholder("Chat arrives in slice 3", cx).into_any_element(),
+            None => self.chat.clone().into_any_element(),
         };
         let m = self.model.read(cx);
         let title = h_flex()
@@ -391,7 +395,9 @@ impl Render for Shell {
         let show_panel = hidden.then(|| {
             crate::theme::icon_button("show-panel", Icon::new(IconName::PanelRightOpen).text_color(muted)).tooltip_with_action("Show panel", &TogglePanel, None).on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Shown, cx)))
         });
-        let main_row = TitleBar::new().pl_3().pr_2().bg(cx.theme().background).child(title).child(h_flex().gap_2().children(status).children(setup_log_tab).children(show_panel));
+        let waiting = m.upgrade_waiting;
+        let update_pending = (waiting > 0).then(|| div().text_size(crate::theme::text()).text_color(muted).child(format!("Update pending: waiting for {waiting} agent{} to finish", if waiting == 1 { "" } else { "s" })));
+        let main_row = TitleBar::new().pl_3().pr_2().bg(cx.theme().background).child(title).child(h_flex().gap_2().children(update_pending).children(status).children(setup_log_tab).children(show_panel));
         let body = if let Some(form) = self.form.clone() {
             let page_row = TitleBar::new().pl_3().bg(cx.theme().background).child(div().text_size(crate::theme::text()).child("New workspace"));
             let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(cx.theme().sidebar))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, cx)));

@@ -4,9 +4,10 @@ use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, Window};
+use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, Window};
 use pulpo_server::client::{self, Event, Link};
-use pulpo_server::proto::{TermInfo, ToClient, ToServer};
+use pulpo_server::proto::{ChatInfo, TermInfo, ToClient, ToServer};
+use pulpo_server::transcript::{Change, Transcript};
 use pulpo_server::workspaces::Workspace;
 
 use crate::term_view::TermView;
@@ -35,7 +36,15 @@ pub struct Model {
     pub shown_terminal: HashMap<u64, u32>,
     pub new_workspace: bool,
     pub views: HashMap<u32, Entity<TermView>>,
+    pub agents: Vec<String>,
+    pub chats: Vec<ChatInfo>,
+    pub upgrade_waiting: u32,
+    pub transcript: Option<(u64, Transcript)>,
+    /// The chat asked for on this connection.
+    pub shown_chat: Option<Option<u64>>,
 }
+
+impl EventEmitter<Change> for Model {}
 
 impl Model {
     pub fn connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -121,7 +130,19 @@ impl Model {
                 }
             }
             Event::Message(ToClient::Copied { text, .. }) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
-            Event::Message(ToClient::Agents { .. } | ToClient::Chats { .. } | ToClient::Transcript { .. } | ToClient::ChatEntry { .. }) => {}
+            Event::Message(ToClient::Agents { names }) => self.agents = names,
+            Event::Message(ToClient::Chats { list, upgrade_waiting }) => (self.chats, self.upgrade_waiting) = (list, upgrade_waiting),
+            Event::Message(ToClient::Transcript { workspace, entries }) => {
+                if self.shown_chat == Some(Some(workspace)) {
+                    self.transcript = Some((workspace, Transcript::from_entries(&entries)));
+                    cx.emit(Change::Reset);
+                }
+            }
+            Event::Message(ToClient::ChatEntry { workspace, entry }) => {
+                if let Some((_, transcript)) = self.transcript.as_mut().filter(|(w, _)| *w == workspace) {
+                    cx.emit(transcript.apply(&entry));
+                }
+            }
             Event::Screen(id, frame) => {
                 if let Some(view) = self.views.get(&id) {
                     view.update(cx, |view, cx| {
@@ -134,7 +155,7 @@ impl Model {
             Event::Gone => {
                 // A restarted server hands the ids out again, to other terminals.
                 self.views.clear();
-                (self.connected, self.listed, self.link) = (false, false, None);
+                (self.connected, self.listed, self.link, self.shown_chat) = (false, false, None, None);
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
                     cx.update(|window, cx| this.update(cx, |m, cx| m.connect(window, cx)))
@@ -172,6 +193,22 @@ impl Model {
 
     pub fn current(&self) -> Option<&Workspace> {
         self.workspaces.iter().find(|w| Some(w.id) == self.current)
+    }
+
+    pub fn current_chat(&self) -> Option<&ChatInfo> {
+        self.chats.iter().find(|c| Some(c.workspace) == self.current)
+    }
+
+    pub fn show_chat(&mut self, workspace: Option<u64>, cx: &mut Context<Self>) {
+        if self.link.is_none() || self.shown_chat == Some(workspace) {
+            return;
+        }
+        self.shown_chat = Some(workspace);
+        if self.transcript.as_ref().is_some_and(|(w, _)| Some(*w) != workspace) {
+            self.transcript = None;
+            cx.emit(Change::Reset);
+        }
+        self.send(&ToServer::Chat { workspace });
     }
 }
 

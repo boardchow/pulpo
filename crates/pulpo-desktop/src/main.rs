@@ -1,4 +1,5 @@
 mod actions;
+mod chat_view;
 mod keys;
 mod layout;
 mod model;
@@ -44,7 +45,7 @@ fn main() -> ExitCode {
 
 struct Assets;
 
-icon_assets!(Icons, [FileDiff, GitBranch, Maximize, Minimize]);
+icon_assets!(Icons, [Brain, Circle, CircleDot, FileDiff, GitBranch, Maximize, Minimize, Pencil, Wrench]);
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {

@@ -1,0 +1,492 @@
+use std::collections::HashSet;
+use std::path::Path;
+use std::sync::Arc;
+
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
+use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{
+    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, Render, SharedString,
+    StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledImage as _, Subscription, TestSupportExt as _, Window, div, img, px, relative,
+};
+use pulpo_server::acp;
+use pulpo_server::proto::{ChatStatus, ToServer};
+use pulpo_server::transcript::{self, Change, Item};
+
+use crate::model::Model;
+use crate::spin::Spin;
+use crate::theme;
+
+const WIDTH: Pixels = px(720.);
+
+/// What a transcript item needs kept between frames.
+enum Row {
+    Plain,
+    Markdown(Entity<TextViewState>),
+    Images(Vec<Arc<Image>>),
+}
+
+pub struct ChatView {
+    model: Entity<Model>,
+    scroller: Entity<MessageScrollerState>,
+    rows: Vec<Row>,
+    open: HashSet<usize>,
+    seen: Option<u64>,
+    _subscriptions: [Subscription; 2],
+}
+
+impl ChatView {
+    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
+        let _subscriptions = [
+            cx.observe(&model, |_, model, cx| {
+                model.update(cx, |m, cx| m.show_chat(m.current, cx));
+                cx.notify();
+            }),
+            cx.subscribe(&model, |this, _, change: &Change, cx| this.apply(*change, cx)),
+        ];
+        let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
+        let mut this = Self { model, scroller, rows: vec![], open: HashSet::new(), seen: None, _subscriptions };
+        this.apply(Change::Reset, cx);
+        this
+    }
+
+    fn items<'a>(&self, cx: &'a App) -> &'a [Item] {
+        self.model.read(cx).transcript.as_ref().map_or(&[], |(_, t)| &t.items)
+    }
+
+    fn apply(&mut self, change: Change, cx: &mut Context<Self>) {
+        match change {
+            Change::None => {}
+            Change::Appended => {
+                let item = self.items(cx).last().cloned();
+                let row = row(item.as_ref(), cx);
+                self.rows.push(row);
+                self.scroller.update(cx, |s, cx| s.append(1, cx));
+            }
+            Change::Updated(ix) => {
+                let markdown = match self.items(cx).get(ix) {
+                    Some(Item::Agent { markdown }) => Some(markdown.clone()),
+                    _ => None,
+                };
+                if let (Some(markdown), Some(Row::Markdown(state))) = (markdown, self.rows.get(ix)) {
+                    state.update(cx, |state, cx| state.set_text(&markdown, cx));
+                }
+                self.scroller.update(cx, |s, cx| s.remeasure_items(ix..ix + 1, cx));
+            }
+            Change::Reset => {
+                let items = self.items(cx).to_vec();
+                self.rows = items.iter().map(|item| row(Some(item), cx)).collect();
+                self.open.clear();
+                let count = self.rows.len();
+                self.scroller.update(cx, |s, cx| s.reset(count, cx));
+            }
+        }
+        cx.notify();
+    }
+
+    fn toggle(this: &Entity<Self>, ix: usize) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+        let this = this.clone();
+        move |_, _, cx| {
+            this.update(cx, |view, cx| {
+                if !view.open.remove(&ix) {
+                    view.open.insert(ix);
+                }
+                view.scroller.update(cx, |s, cx| s.remeasure_items(ix..ix + 1, cx));
+                cx.notify();
+            })
+        }
+    }
+
+    fn item(&self, this: &Entity<Self>, ix: usize, cx: &App) -> AnyElement {
+        let m = self.model.read(cx);
+        let Some((workspace, item)) = m.transcript.as_ref().and_then(|(w, t)| Some((*w, t.items.get(ix)?))) else { return div().into_any_element() };
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let open = self.open.contains(&ix);
+        let card = || v_flex().rounded(px(8.)).border_1().border_color(border).bg(theme.popover).overflow_hidden();
+        let element = match item {
+            Item::User { text, files, .. } => {
+                let images = match self.rows.get(ix) {
+                    Some(Row::Images(images)) => images.clone(),
+                    _ => vec![],
+                };
+                h_flex()
+                    .w_full()
+                    .justify_end()
+                    .child(
+                        v_flex()
+                            .max_w(relative(0.8))
+                            .gap_2()
+                            .px_4()
+                            .py_2p5()
+                            .rounded(px(16.))
+                            .bg(theme.accent)
+                            .when(!images.is_empty(), |el| el.child(h_flex().flex_wrap().gap_2().children(images.into_iter().map(|image| img(image).size(px(64.)).rounded(px(6.)).object_fit(ObjectFit::Cover)))))
+                            .when(!files.is_empty(), |el| el.child(h_flex().flex_wrap().gap_1().children(files.iter().map(|path| file_chip(path, cx)))))
+                            .when(!text.is_empty(), |el| el.child(text.clone())),
+                    )
+                    .into_any_element()
+            }
+            Item::Agent { .. } => match self.rows.get(ix) {
+                Some(Row::Markdown(state)) => div().id(SharedString::from(format!("agent-{ix}"))).test_support().aria_label("Agent message").child(TextView::new(state)).into_any_element(),
+                _ => div().into_any_element(),
+            },
+            Item::Thought { text } => v_flex()
+                .gap_1()
+                .text_color(muted)
+                .child(
+                    h_flex()
+                        .id(SharedString::from(format!("thought-{ix}")))
+                        .test_support()
+                        .aria_label("Thinking")
+                        .aria_expanded(open)
+                        .gap_1()
+                        .cursor_pointer()
+                        .on_click(Self::toggle(this, ix))
+                        .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(theme::icon_size()))
+                        .child("Thinking"),
+                )
+                .when(open, |el| el.child(div().pl_5().child(text.clone())))
+                .into_any_element(),
+            Item::Tool { title, kind, status, content, .. } => {
+                let status = match status {
+                    acp::ToolCallStatus::Completed => Icon::new(IconName::Check).size(theme::icon_size()).text_color(muted).into_any_element(),
+                    acp::ToolCallStatus::Failed => Icon::new(IconName::Close).size(theme::icon_size()).text_color(theme.danger).into_any_element(),
+                    _ => Spin::new(SharedString::from(format!("tool-spin-{ix}")), Size::Size(theme::icon_size()), muted).into_any_element(),
+                };
+                card()
+                    .child(
+                        h_flex()
+                            .id(SharedString::from(format!("tool-{ix}")))
+                            .test_support()
+                            .aria_label(title.clone())
+                            .aria_expanded(open)
+                            .h(px(32.))
+                            .px_3()
+                            .gap_2()
+                            .cursor_pointer()
+                            .on_click(Self::toggle(this, ix))
+                            .child(kind_icon(*kind).size(theme::icon_size()).text_color(muted))
+                            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title.clone()))
+                            .child(status),
+                    )
+                    .when(open && !content.is_empty(), |el| {
+                        el.child(
+                            v_flex()
+                                .id(SharedString::from(format!("tool-output-{ix}")))
+                                .max_h(px(400.))
+                                .overflow_y_scroll()
+                                .py_1()
+                                .border_t_1()
+                                .border_color(border)
+                                .font_family(theme.mono_font_family.clone())
+                                .text_size(px(12.))
+                                .children(content.iter().filter_map(|content| tool_output(content, muted))),
+                        )
+                    })
+                    .into_any_element()
+            }
+            Item::Plan { entries } => v_flex()
+                .gap_1()
+                .children(entries.iter().map(|entry| {
+                    let (icon, done) = match entry.status {
+                        acp::PlanEntryStatus::Completed => (Icon::new(IconName::CircleCheck), true),
+                        acp::PlanEntryStatus::InProgress => (Icon::new(LucideIcon::CircleDot), false),
+                        _ => (Icon::new(LucideIcon::Circle), false),
+                    };
+                    h_flex().gap_2().child(icon.size(theme::icon_size()).text_color(muted)).child(div().when(done, |el| el.text_color(muted)).child(entry.content.clone()))
+                }))
+                .into_any_element(),
+            Item::Permission { request, title, options, answer } => {
+                let mut options = options.clone();
+                options.sort_by_key(|o| !matches!(o.kind, acp::PermissionOptionKind::AllowOnce | acp::PermissionOptionKind::AllowAlways));
+                let body = match answer {
+                    None => h_flex()
+                        .gap_2()
+                        .children(options.iter().enumerate().map(|(n, o)| {
+                            let (model, request, option) = (self.model.clone(), *request, o.option_id.to_string());
+                            Button::new(SharedString::from(format!("answer-{request}-{option}")))
+                                .label(o.name.clone())
+                                .map(|button| if n == 0 { button.primary() } else { button.outline() })
+                                .on_click(move |_, _, cx| model.read(cx).send(&ToServer::Answer { workspace, request, option: Some(option.clone()) }))
+                        }))
+                        .into_any_element(),
+                    Some(chosen) => {
+                        let name = chosen.as_ref().and_then(|id| options.iter().find(|o| o.option_id.to_string() == *id)).map_or("Cancelled".into(), |o| o.name.clone());
+                        div().text_color(muted).child(name).into_any_element()
+                    }
+                };
+                card().gap_2().p_3().child(title.clone()).child(body).into_any_element()
+            }
+            Item::Ended { error: Some(error), .. } => div().text_color(theme.danger).child(error.clone()).into_any_element(),
+            Item::Session { .. } if ix > 0 => {
+                let line = || div().h_px().flex_1().bg(border);
+                h_flex().gap_3().text_color(muted).child(line()).child("New session").child(line()).into_any_element()
+            }
+            Item::Ended { .. } | Item::Session { .. } => div().into_any_element(),
+        };
+        column(element).id(SharedString::from(format!("chat-item-{ix}"))).into_any_element()
+    }
+}
+
+fn row(item: Option<&Item>, cx: &mut Context<ChatView>) -> Row {
+    match item {
+        Some(Item::Agent { markdown }) => Row::Markdown(cx.new(|cx| TextViewState::markdown(markdown, cx))),
+        Some(Item::User { images, .. }) if !images.is_empty() => Row::Images(images.iter().filter_map(decode).collect()),
+        _ => Row::Plain,
+    }
+}
+
+fn column(child: impl IntoElement) -> Div {
+    h_flex().w_full().justify_center().child(div().w_full().max_w(WIDTH).child(child))
+}
+
+fn kind_icon(kind: acp::ToolKind) -> Icon {
+    match kind {
+        acp::ToolKind::Read => Icon::new(IconName::FileText),
+        acp::ToolKind::Edit => Icon::new(LucideIcon::Pencil),
+        acp::ToolKind::Delete => Icon::new(IconName::Delete),
+        acp::ToolKind::Move => Icon::new(IconName::ArrowRight),
+        acp::ToolKind::Search => Icon::new(IconName::Search),
+        acp::ToolKind::Execute => Icon::new(IconName::SquareTerminal),
+        acp::ToolKind::Think => Icon::new(LucideIcon::Brain),
+        acp::ToolKind::Fetch => Icon::new(IconName::Globe),
+        _ => Icon::new(LucideIcon::Wrench),
+    }
+}
+
+fn tool_output(content: &acp::ToolCallContent, muted: gpui_kit::Hsla) -> Option<AnyElement> {
+    match content {
+        acp::ToolCallContent::Diff(diff) => Some(
+            v_flex()
+                .child(div().px_3().py_1().text_color(muted).child(diff.path.display().to_string()))
+                .children(diff.old_text.iter().flat_map(|old| old.lines()).map(|line| div().px_3().bg(theme::removed()).child(format!("- {line}"))))
+                .children(diff.new_text.lines().map(|line| div().px_3().bg(theme::added()).child(format!("+ {line}"))))
+                .into_any_element(),
+        ),
+        acp::ToolCallContent::Content(acp::Content { content: acp::ContentBlock::Text(text), .. }) => Some(div().px_3().py_1().child(text.text.clone()).into_any_element()),
+        _ => None,
+    }
+}
+
+fn file_chip(path: &Path, cx: &App) -> Div {
+    h_flex()
+        .gap_1()
+        .h(px(24.))
+        .px_2()
+        .rounded(px(6.))
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(Icon::new(IconName::File).size(theme::icon_size()).text_color(cx.theme().muted_foreground))
+        .child(path.display().to_string())
+}
+
+fn decode(image: &transcript::Image) -> Option<Arc<Image>> {
+    let format = ImageFormat::from_mime_type(&image.mime)?;
+    Some(Arc::new(Image::from_bytes(format, unbase64(&image.data))))
+}
+
+fn unbase64(text: &str) -> Vec<u8> {
+    const ALPHABET: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let digits: Vec<u32> = text.bytes().filter_map(|b| ALPHABET.iter().position(|a| *a == b)).map(|d| d as u32).collect();
+    digits
+        .chunks(4)
+        .flat_map(|chunk| {
+            let n = chunk.iter().enumerate().fold(0, |n, (i, d)| n | d << (18 - 6 * i));
+            (0..chunk.len() - 1).map(move |i| (n >> (16 - 8 * i)) as u8)
+        })
+        .collect()
+}
+
+impl Render for ChatView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let m = self.model.read(cx);
+        let chat = m.current_chat().cloned();
+        let to_read = chat.as_ref().filter(|c| c.status == ChatStatus::ToRead && window.is_window_active()).map(|c| c.workspace);
+        if let Some(workspace) = to_read.filter(|_| to_read != self.seen) {
+            m.send(&ToServer::ChatSeen { workspace });
+        }
+        self.seen = to_read;
+        let theme = cx.theme();
+        let (muted, border) = (theme.muted_foreground, theme.border);
+        let body = if self.rows.is_empty() {
+            let starting = chat.as_ref().filter(|c| c.status == ChatStatus::Starting).map(|c| format!("Starting {}\u{2026}", c.agent));
+            v_flex().size_full().items_center().justify_center().text_color(muted).children(starting).into_any_element()
+        } else {
+            let view = cx.entity();
+            MessageScroller::new("chat", self.scroller.clone(), move |ix, _, cx| view.read(cx).item(&view, ix, cx))
+                .with_row_style(StyleRefinement::default().px_4().pb_4())
+                .into_any_element()
+        };
+        let bar = || h_flex().justify_between().gap_3().mx_4().mb_3().px_3().py_2().rounded(px(8.)).border_1().border_color(border).bg(theme.popover);
+        let queued = chat.as_ref().filter(|c| c.queued > 0).map(|c| column(div().px_4().pb_2().text_color(muted).child(format!("{} queued", c.queued))));
+        let read_only = chat.as_ref().filter(|c| c.read_only).map(|c| {
+            let (model, workspace) = (self.model.clone(), c.workspace);
+            column(
+                bar()
+                    .child(div().text_color(muted).child("This session can't be continued here."))
+                    .child(Button::new("new-session").primary().label("Continue in a new session").on_click(move |_, _, cx| model.read(cx).send(&ToServer::NewSession { workspace }))),
+            )
+        });
+        let failed = chat.as_ref().filter(|c| c.status == ChatStatus::Failed).map(|c| {
+            let (model, workspace) = (self.model.clone(), c.workspace);
+            column(
+                bar()
+                    .child(div().min_w_0().text_color(theme.danger).child(c.error.clone().unwrap_or_default()))
+                    .child(Button::new("retry-chat").label("Retry").on_click(move |_, _, cx| model.read(cx).send(&ToServer::RetryChat { workspace }))),
+            )
+        });
+        v_flex().size_full().text_size(theme::text()).child(div().flex_1().min_h_0().child(body)).children(queued).children(read_only).children(failed)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::{Arc, Mutex};
+
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::{AnyWindowHandle, Bounds, Entity, Point, TestAppContext, Window, WindowBounds, WindowOptions, px, size};
+    use pulpo_server::client::{self, Event};
+    use pulpo_server::proto::{ChatInfo, ChatStatus, ToClient, ToServer};
+    use pulpo_server::transcript::Entry;
+    use serde_json::json;
+
+    use super::*;
+    use crate::model::Model;
+    use crate::model::tests::ws;
+
+    fn chat(workspace: u64, status: ChatStatus) -> ChatInfo {
+        ChatInfo { workspace, agent: "Claude".into(), status, session: Some("s1".into()), read_only: false, error: None, queued: 0, commands: vec![], modes: None, options: vec![], resume: None }
+    }
+
+    fn chunk(text: &str) -> Entry {
+        Entry::Update { update: serde_json::from_value(json!({"sessionUpdate": "agent_message_chunk", "content": {"type": "text", "text": text}})).unwrap() }
+    }
+
+    fn prompt(text: &str) -> Entry {
+        Entry::Prompt { text: text.into(), images: vec![], files: vec![] }
+    }
+
+    fn setup(cx: &mut TestAppContext, chats: Vec<ChatInfo>) -> (Arc<Mutex<Vec<ToServer>>>, Entity<Model>) {
+        pulpo_server::paths::use_test_root(&crate::layout::scratch("chat"));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let (link, sent) = client::recorder();
+        let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![ws(1, "/a"), ws(2, "/a")], current: Some(1), link: Some(link), connected: true, chats, ..Default::default() }));
+        (sent, model)
+    }
+
+    fn options() -> WindowOptions {
+        WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) })), ..Default::default() }
+    }
+
+    /// A window showing only the chat, after the server listed the workspaces.
+    fn open(cx: &mut TestAppContext, chats: Vec<ChatInfo>) -> (AnyWindowHandle, Arc<Mutex<Vec<ToServer>>>, Entity<Model>, Entity<ChatView>) {
+        let (sent, model) = setup(cx, chats);
+        let (handle, view) = cx.update(|cx| gpui_kit::open_window(options(), cx, |_, cx| cx.new(|cx| ChatView::new(model.clone(), cx))).unwrap());
+        let list = model.read_with(cx, |m, _| m.workspaces.clone());
+        apply(cx, handle, &model, ToClient::Workspaces { list });
+        (handle, sent, model, view)
+    }
+
+    fn apply(cx: &mut TestAppContext, handle: AnyWindowHandle, model: &Entity<Model>, message: ToClient) {
+        cx.update_window(handle, |_, window, cx| model.update(cx, |m, cx| m.apply(Event::Message(message), window, cx))).unwrap();
+        cx.run_until_parked();
+    }
+
+    fn agent_rows(window: &Window) -> Vec<String> {
+        let texts = gpui_kit::base::test_support::texts(window);
+        window.find_all_by_label("Agent message").iter().map(|row| texts.iter().filter(|t| t.path().starts_with(row.path())).map(|t| t.text()).collect()).collect()
+    }
+
+    #[gpui_kit::test]
+    fn shows_the_current_workspace_chat(cx: &mut TestAppContext) {
+        let (sent, model) = setup(cx, vec![chat(1, ChatStatus::Quiet), chat(2, ChatStatus::Quiet)]);
+        let (handle, _) = cx.update(|cx| gpui_kit::open_window(options(), cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model.clone(), cx))).unwrap());
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("workspace-2", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(sent.lock().unwrap().contains(&ToServer::Chat { workspace: Some(2) }));
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 2, entries: vec![Entry::Started { agent: "Claude".into(), session: "s1".into() }, prompt("hello")] });
+        for text in ["echo: ", "hello"] {
+            apply(cx, handle, &model, ToClient::ChatEntry { workspace: 2, entry: chunk(text) });
+        }
+        let rows = cx
+            .update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                agent_rows(window)
+            })
+            .unwrap();
+        assert_eq!(rows.len(), 1, "{rows:?}");
+        assert!(rows[0].contains("echo: hello"), "{rows:?}");
+    }
+
+    #[gpui_kit::test]
+    fn streams_into_the_last_row_only(cx: &mut TestAppContext) {
+        let (handle, _, model, view) = open(cx, vec![chat(1, ChatStatus::Working)]);
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![prompt("count")] });
+        for n in 0..50 {
+            apply(cx, handle, &model, ToClient::ChatEntry { workspace: 1, entry: chunk(&format!("{n} ")) });
+        }
+        assert_eq!(view.read_with(cx, |view, cx| view.scroller.read(cx).item_count()), 2);
+    }
+
+    #[gpui_kit::test]
+    fn answers_a_permission(cx: &mut TestAppContext) {
+        let (handle, sent, model, _) = open(cx, vec![chat(1, ChatStatus::Waiting)]);
+        let option = |id: &str, kind: &str| serde_json::from_value(json!({"optionId": id, "name": id, "kind": kind})).unwrap();
+        let ask = Entry::Permission { request: 7, tool_call: serde_json::from_value(json!({"toolCallId": "t1", "title": "Run ls"})).unwrap(), options: vec![option("reject", "reject_once"), option("allow", "allow_once")] };
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![ask] });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("answer-7-reject").is_some());
+            assert!(window.find("answer-7-allow").bounds().left() < window.find("answer-7-reject").bounds().left(), "allow comes first");
+            window.click("answer-7-allow", cx);
+        })
+        .unwrap();
+        assert!(sent.lock().unwrap().contains(&ToServer::Answer { workspace: 1, request: 7, option: Some("allow".into()) }));
+    }
+
+    #[gpui_kit::test]
+    fn marks_a_chat_seen(cx: &mut TestAppContext) {
+        let (handle, sent, _, _) = open(cx, vec![chat(1, ChatStatus::ToRead)]);
+        let seen = || sent.lock().unwrap().iter().filter(|m| **m == ToServer::ChatSeen { workspace: 1 }).count();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        assert_eq!(seen(), 0, "not while the window is in the background");
+        cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert_eq!(seen(), 1);
+    }
+
+    #[test]
+    fn decodes_base64() {
+        for text in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
+            assert_eq!(unbase64(&transcript::base64(text.as_bytes())), text.as_bytes());
+        }
+    }
+
+    #[gpui_kit::test]
+    fn continues_a_read_only_chat(cx: &mut TestAppContext) {
+        let (handle, sent, _, _) = open(cx, vec![ChatInfo { read_only: true, ..chat(1, ChatStatus::Quiet) }]);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("new-session").label(), Some("Continue in a new session"));
+            window.click("new-session", cx);
+        })
+        .unwrap();
+        assert!(sent.lock().unwrap().contains(&ToServer::NewSession { workspace: 1 }));
+    }
+}

@@ -2,8 +2,9 @@ use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Input, InputEvent, InputState};
+use gpui_kit::component::select::{Select, SelectState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
     App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
@@ -44,6 +45,7 @@ pub struct Form {
     selected: Option<usize>,
     home: PathBuf,
     isolated: bool,
+    agent: Option<(Vec<String>, Entity<SelectState<Vec<String>>>)>,
     error: Option<(&'static str, &'static str)>,
     focus: FocusHandle,
     _enter: [Subscription; 2],
@@ -76,7 +78,7 @@ impl Form {
         .detach();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { model, name, branch, repos, selected, home, isolated: false, error: None, focus, _enter }
+        Self { model, name, branch, repos, selected, home, isolated: false, agent: None, error: None, focus, _enter }
     }
 
     fn add_discovered(&mut self, found: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -93,6 +95,7 @@ impl Form {
         let repo = self.selected.and_then(|ix| self.repos.get(ix)).map(|r| r.path.clone());
         let name = self.name.read(cx).value().trim().to_string();
         let branch = self.branch.read(cx).value().trim().to_string();
+        let agent = self.agent.as_ref().and_then(|(_, select)| select.read(cx).selected_value().cloned());
         let result = match repo {
             None => Err(("repo-error", "Pick a repository.")),
             Some(_) if self.isolated && name.is_empty() => Err(("name-error", "Name the workspace.")),
@@ -100,10 +103,10 @@ impl Form {
                 None => Err(("form-error", NOT_CONNECTED)),
                 Some(link) => {
                     let (message, label) = if self.isolated {
-                        (ToServer::Create { repo: repo.clone(), name: name.clone(), branch: (!branch.is_empty()).then_some(branch), isolated: true, agent: None }, name)
+                        (ToServer::Create { repo: repo.clone(), name: name.clone(), branch: (!branch.is_empty()).then_some(branch), isolated: true, agent: agent.clone() }, name)
                     } else {
                         let label = repo.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                        (ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false, agent: None }, label)
+                        (ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false, agent }, label)
                     };
                     link.send(&message);
                     Ok((repo, label))
@@ -142,7 +145,12 @@ fn field(label: &'static str, cx: &App) -> gpui_kit::Div {
 }
 
 impl Render for Form {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let agents = &self.model.read(cx).agents;
+        if self.agent.as_ref().map(|(shown, _)| shown) != Some(agents) {
+            let agents = agents.clone();
+            self.agent = Some((agents.clone(), cx.new(|cx| SelectState::new(agents, Some(IndexPath::new(0)), window, cx))));
+        }
         let theme = cx.theme();
         let (muted, hover, border) = (theme.muted_foreground, theme.accent, theme.border);
         let isolated = self.isolated;
@@ -209,6 +217,18 @@ impl Render for Form {
                                 .child(field("Name", cx).child(Input::new(&self.name).id("name")))
                                 .children(self.error("name-error", cx))
                                 .child(field("Branch", cx).child(Input::new(&self.branch).id("branch"))),
+                        )
+                    })
+                    .when_some(self.agent.as_ref().filter(|(agents, _)| agents.len() > 1), |el, (_, select)| {
+                        el.child(
+                            h_flex()
+                                .px_3()
+                                .py_2()
+                                .justify_between()
+                                .border_t_1()
+                                .border_color(border)
+                                .child(div().text_color(muted).child("Agent"))
+                                .child(Select::new(select).id("agent").w(px(200.))),
                         )
                     })
                     .child(
@@ -353,6 +373,38 @@ mod tests {
         .unwrap();
         assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: String::new(), branch: None, isolated: false, agent: None }));
         assert_eq!(model.read_with(cx, |m, _| m.pending.clone()), Some(("/code/shop".into(), "shop".into())));
+    }
+
+    #[gpui_kit::test]
+    fn creates_with_the_chosen_agent(cx: &mut TestAppContext) {
+        let (handle, sent, model) = open_page(cx, &["/code/shop"], true);
+        model.update(cx, |m, cx| {
+            m.agents = vec!["Claude".into(), "Other".into()];
+            cx.notify();
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.within("agent").click("input", cx);
+            window.press("down", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.click("create", cx)).unwrap();
+        assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: String::new(), branch: None, isolated: false, agent: Some("Other".into()) }));
+
+        let (handle, sent, model) = open_page(cx, &["/code/shop"], true);
+        model.update(cx, |m, cx| {
+            m.agents = vec!["Claude".into()];
+            cx.notify();
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("agent").is_none());
+            window.click("create", cx);
+        })
+        .unwrap();
+        assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: String::new(), branch: None, isolated: false, agent: Some("Claude".into()) }));
     }
 
     #[gpui_kit::test]

@@ -42,6 +42,23 @@ pub fn unread() -> Hsla {
     rgb(0xF1ADE0).into()
 }
 
+pub fn working() -> Hsla {
+    rgb(0x8FA4FF).into()
+}
+
+pub fn quiet() -> Hsla {
+    rgb(0x595A5C).into()
+}
+
+/// Pulpo's ANSI green and red at 0x26 over the panel color.
+pub fn added() -> Hsla {
+    rgb(0x182822).into()
+}
+
+pub fn removed() -> Hsla {
+    rgb(0x301A1C).into()
+}
+
 pub fn terminal_selection() -> Hsla {
     rgba(0x5E6AD270).into()
 }
