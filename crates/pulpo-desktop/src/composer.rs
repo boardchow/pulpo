@@ -511,7 +511,8 @@ impl Render for Composer {
         let pickers: Vec<_> = self
             .pickers
             .iter()
-            .map(|(picker, state, _)| {
+            .enumerate()
+            .map(|(ix, (picker, state, _))| {
                 let id = picker.option.as_ref().map_or("mode".into(), |option| SharedString::from(format!("option-{option}")));
                 let title = picker.choices.iter().find(|c| c.value == picker.current).map_or(SharedString::default(), |c| c.name.clone());
                 Select::new(state)
@@ -520,7 +521,7 @@ impl Render for Composer {
                     .icon(Icon::empty())
                     .cursor_pointer()
                     .px_0()
-                    .when(picker.option.is_none(), |el| el.ml_2())
+                    .when(ix > 0 && !picker.muted, |el| el.ml_2())
                     .when(picker.muted, |el| el.text_color(muted).ml(px(-10.)))
                     .w(text_width(&title, window, cx) + PICKER_CHROME)
                     .menu_width(px(240.))
@@ -766,6 +767,20 @@ mod tests {
         press(cx, handle, "enter");
         assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: "hi".into(), images: vec![], files: vec![] }]);
         assert_eq!(crate::layout::load().panel, crate::layout::Panel::Shown, "the expanded panel gives way to the chat");
+    }
+
+    #[gpui_kit::test]
+    fn cmd_shift_e_restores_the_panel_it_expanded_from_the_composer(cx: &mut TestAppContext) {
+        let (model, _) = self::model(cx, vec![chat(ChatStatus::Quiet)], Path::new("/a"));
+        crate::layout::save(&crate::layout::Layout::default());
+        let (handle, _) = cx.update(|cx| gpui_kit::open_window(options(), cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model, cx))).unwrap());
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        cx.run_until_parked();
+        press(cx, handle, "cmd-l");
+        press(cx, handle, "cmd-shift-e");
+        assert_eq!(crate::layout::load().panel, crate::layout::Panel::Expanded);
+        press(cx, handle, "cmd-shift-e");
+        assert_eq!(crate::layout::load().panel, crate::layout::Panel::Shown);
     }
 
     fn text(cx: &mut TestAppContext, composer: &Entity<Composer>) -> String {

@@ -168,6 +168,15 @@ impl Shell {
         cx.notify();
     }
 
+    /// The chat hides when the panel expands, and its focus would leave the window's keys with nowhere to go.
+    fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let expand = self.layout.panel != Panel::Expanded;
+        if expand && !self.model.read(cx).views.values().any(|view| view.focus_handle(cx).is_focused(window)) {
+            window.focus(&self.focus, cx);
+        }
+        self.set_panel(if expand { Panel::Expanded } else { Panel::Shown }, cx);
+    }
+
     fn shown_terminals(&self, cx: &App) -> Vec<u32> {
         selected_terminal(self.model.read(cx)).filter(|_| self.tab == TERMINAL && self.layout.panel != Panel::Hidden).into_iter().collect()
     }
@@ -530,7 +539,7 @@ impl Render for Shell {
                             .child(
                                 crate::theme::icon_button("expand-panel", Icon::new(if expanded { LucideIcon::Minimize } else { LucideIcon::Maximize }).text_color(muted))
                                     .tooltip_with_action(if expanded { "Restore" } else { "Expand" }, &ExpandPanel, None)
-                                    .on_click(cx.listener(move |this, _, _, cx| this.set_panel(if expanded { Panel::Shown } else { Panel::Expanded }, cx))),
+                                    .on_click(cx.listener(|this, _, window, cx| this.toggle_expanded(window, cx))),
                             )
                             .child(crate::theme::icon_button("hide-panel", Icon::new(IconName::PanelRightClose).text_color(muted)).tooltip_with_action("Hide panel", &TogglePanel, None).on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Hidden, cx)))),
                     ),
@@ -579,7 +588,7 @@ impl Render for Shell {
                 this.show_terminal(None, window, cx);
             }))
             .on_action(cx.listener(|this, _: &TogglePanel, _, cx| this.set_panel(if this.layout.panel == Panel::Hidden { Panel::Shown } else { Panel::Hidden }, cx)))
-            .on_action(cx.listener(|this, _: &ExpandPanel, _, cx| this.set_panel(if this.layout.panel == Panel::Expanded { Panel::Shown } else { Panel::Expanded }, cx)))
+            .on_action(cx.listener(|this, _: &ExpandPanel, window, cx| this.toggle_expanded(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSetupLog, _, cx| this.toggle_setup_log(cx)))
             .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
                 if this.log.is_none() && this.form.is_none() {
