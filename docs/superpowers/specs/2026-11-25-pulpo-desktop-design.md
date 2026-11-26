@@ -196,7 +196,7 @@ the window shows. Dialogs are kept for alerts, like the delete confirmation.
 - Isolated: a switch, off by default (the workspace is then the repo folder). On, it shows:
   - Name.
   - Branch: optional; defaults to `<user>/<name>`.
-- Agent: defaults to the last one used.
+- Agent: the first in `agents.toml`; the picker shows only when there is more than one.
 - Create, in the card's footer with the Isolated switch; Enter creates too.
 
 The workspace appears at once and sets up in the background, showing a spinner and then an alert icon if it
@@ -310,8 +310,10 @@ chat, started when the workspace is created.
   - `@` to attach a file from the workspace;
   - images by paste;
   - Enter to send, Shift-Enter for a new line;
-  - a stop button while a turn runs (`session/cancel`).
-- Messages sent while a turn runs are queued and sent when it ends. *(My call.)*
+  - a stop button while a turn runs (`session/cancel`), also Esc in the composer;
+  - a draft kept per workspace, chips included.
+- Messages sent while a turn runs are queued and sent when it ends. *(My call.)* If the agent stops first, they
+  end with a "Not sent" note so they can be sent again.
 
 ### The screen
 
