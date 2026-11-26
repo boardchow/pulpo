@@ -5,7 +5,10 @@ use gpui_kit::component::{Icon, IconName, Sizable as _, Size};
 use gpui_kit::{Context, ElementId, Hsla, IntoElement, ParentElement as _, Render, RenderOnce, Styled as _, Transformation, Window, div, percentage, px};
 
 const TURN: Duration = Duration::from_millis(800);
-const WAVE: Duration = Duration::from_millis(1200);
+const PULSE: Duration = Duration::from_millis(630);
+const STILL: f32 = 0.3;
+const DOT: f32 = 4.;
+const GAP: f32 = 9.;
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Spins whatever the reduce-motion setting says: the kit's Spinner stops with it.
@@ -42,7 +45,7 @@ impl RenderOnce for Spin {
     }
 }
 
-/// Pulses whatever the reduce-motion setting says.
+/// Four dots in a square that line up on one diagonal, then the other, whatever the reduce-motion setting says.
 #[derive(IntoElement)]
 pub struct Dots {
     id: ElementId,
@@ -59,14 +62,25 @@ struct Waving {
     color: Hsla,
 }
 
+/// Each dot's place in a unit square, `pulses` after the start.
+fn square(pulses: f32) -> [(f32, f32); 4] {
+    let moving = (pulses.fract() / (1. - STILL)).min(1.);
+    let reach = (1. - (std::f32::consts::TAU * moving).cos()) / 2.;
+    let slash = pulses as u32 % 2 == 0;
+    let corners = [(0., 0.), (1., 0.), (0., 1.), (1., 1.)];
+    corners.map(|(x, y)| {
+        let on_line = if slash { x != y } else { x == y };
+        let t = (1. + x) / 3.;
+        let to = if on_line { (x, y) } else if slash { (t, 1. - t) } else { (t, t) };
+        (x + (to.0 - x) * reach, y + (to.1 - y) * reach)
+    })
+}
+
 impl Render for Waving {
     fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         window.request_animation_frame();
-        let waves = START.elapsed().as_secs_f32() / WAVE.as_secs_f32();
-        div().flex().items_center().gap(px(4.)).children((0..3).map(|dot| {
-            let height = (std::f32::consts::TAU * (waves - dot as f32 / 6.)).sin() * 0.5 + 0.5;
-            div().size(px(5.)).rounded_full().bg(self.color).opacity(0.3 + 0.7 * height)
-        }))
+        let dots = square(START.elapsed().as_secs_f32() / PULSE.as_secs_f32());
+        div().relative().size(px(DOT + GAP)).children(dots.map(|(x, y)| div().absolute().left(px(x * GAP)).top(px(y * GAP)).size(px(DOT)).rounded_full().bg(self.color)))
     }
 }
 
@@ -123,6 +137,18 @@ mod tests {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
             Spin::new("spin", Size::Small, gpui_kit::rgb(0xffffff).into())
         }
+    }
+
+    #[test]
+    fn the_dots_line_up_on_one_diagonal_then_the_other_and_rest_as_a_square() {
+        let near = |a: f32, b: f32| (a - b).abs() < 1e-4;
+        let peak = (1. - STILL) / 2.;
+        assert!(square(peak).iter().all(|&(x, y)| near(x + y, 1.)), "{:?}", square(peak));
+        assert!(square(1. + peak).iter().all(|&(x, y)| near(x, y)), "{:?}", square(1. + peak));
+        let mut xs: Vec<f32> = square(peak).iter().map(|p| p.0).collect();
+        xs.sort_by(f32::total_cmp);
+        assert!(xs.windows(2).all(|w| near(w[1] - w[0], 1. / 3.)), "evenly spaced: {xs:?}");
+        assert_eq!(square(0.9), [(0., 0.), (1., 0.), (0., 1.), (1., 1.)]);
     }
 
     #[gpui_kit::test]
