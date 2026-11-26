@@ -240,8 +240,9 @@ impl Terminal {
             let _ = self.feed(&restore(*self.term.mode(), TermMode::from_bits_truncate(mode), cursor));
         }
         self.copied = None;
-        self.resize(rows - 1, cols);
-        self.resize(rows, cols);
+        // Only the PTY: shrinking the emulator and growing it back would pull scrollback onto the screen.
+        self.pty.resize(rows - 1, cols);
+        self.pty.resize(rows, cols);
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) {
@@ -443,6 +444,13 @@ mod tests {
         let mut older = idle_terminal(5, 20);
         older.replay(b"plain output", None);
         assert_eq!(*older.term().mode(), *idle_terminal(5, 20).term().mode());
+    }
+
+    #[test]
+    fn a_replay_keeps_cleared_lines_off_the_screen() {
+        let mut t = idle_terminal(5, 20);
+        t.replay(b"$ clear\r\n\x1b[3J\x1b[H\x1b[2J$ ", None);
+        assert_eq!((0..5).map(|row| t.line_text(row)).collect::<Vec<_>>(), ["$", "", "", "", ""]);
     }
 
     #[test]
