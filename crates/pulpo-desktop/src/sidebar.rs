@@ -202,7 +202,7 @@ mod tests {
             crate::theme::apply(cx);
         });
         let ws = Workspace { id: 1, label: "fix".into(), repo: "/a".into(), root: "/a".into(), kind, phase, worktree: None };
-        let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![ws.clone(), Workspace { id: 2, label: "other".into(), ..ws }], current: Some(1), link: None, connected: true, upgraded: false, pending: None }));
+        let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![ws.clone(), Workspace { id: 2, label: "other".into(), ..ws }], current: Some(1), link: None, connected: true, upgraded: false, pending: None, ..Default::default() }));
         (window(cx, &model), model)
     }
 

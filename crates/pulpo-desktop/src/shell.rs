@@ -329,7 +329,7 @@ mod tests {
             crate::theme::apply(cx);
         });
         let (handle, _) = cx.update(|cx| {
-            let model = cx.new(|_| Model { workspaces: vec![], current: None, link: None, connected: true, upgraded: false, pending: None });
+            let model = cx.new(|_| Model { workspaces: vec![], current: None, link: None, connected: true, upgraded: false, pending: None, ..Default::default() });
             let bounds = Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) };
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
             gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| Shell::new(model, cx))).unwrap()
@@ -356,7 +356,7 @@ mod tests {
             std::fs::write(&setup_log, text).unwrap();
         }
         let opened = cx.update(|cx| {
-            let model = cx.new(|_| Model { workspaces: vec![ws], current: Some(1), link: None, connected: true, upgraded: false, pending: None });
+            let model = cx.new(|_| Model { workspaces: vec![ws], current: Some(1), link: None, connected: true, upgraded: false, pending: None, ..Default::default() });
             let bounds = Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) };
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
             gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| Shell::new(model, cx))).unwrap()

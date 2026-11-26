@@ -1,6 +1,6 @@
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Div, ParentElement as _, Pixels, SharedString, Styled as _, div, hsla, px, rgb};
+use gpui_kit::{App, Div, Hsla, ParentElement as _, Pixels, SharedString, Styled as _, div, hsla, px, rgb, rgba};
 
 pub fn pane_header() -> Pixels {
     px(40.)
@@ -12,6 +12,18 @@ pub fn text() -> Pixels {
 
 pub fn icon_size() -> Pixels {
     px(16.)
+}
+
+pub fn terminal_text() -> Pixels {
+    px(13.)
+}
+
+pub fn terminal_cursor() -> Hsla {
+    rgb(0xE3E4E7).into()
+}
+
+pub fn terminal_selection() -> Hsla {
+    rgba(0x5E6AD270).into()
 }
 
 /// The kit's dialog titles are bigger than the rest of the text.

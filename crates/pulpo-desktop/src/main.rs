@@ -7,6 +7,7 @@ mod setup_log;
 mod shell;
 mod sidebar;
 mod spin;
+mod term_view;
 mod theme;
 mod upgrade;
 
@@ -85,7 +86,7 @@ fn gui() {
         };
         gpui_kit::open_window(options, cx, |window, cx| {
             let model = cx.new(|cx| {
-                let mut model = Model { workspaces: vec![], current: layout::load().current, link: None, connected: false, upgraded: false, pending: None };
+                let mut model = Model { workspaces: vec![], current: layout::load().current, link: None, connected: false, upgraded: false, pending: None, ..Default::default() };
                 model.connect(window, cx);
                 model
             });

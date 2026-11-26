@@ -1,18 +1,21 @@
+use std::collections::HashMap;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{AppContext as _, Context, Window};
+use gpui_kit::{AppContext as _, ClipboardItem, Context, Entity, Window};
 use pulpo_server::client::{self, Event, Link};
-use pulpo_server::proto::{ToClient, ToServer};
+use pulpo_server::proto::{TermInfo, ToClient, ToServer};
 use pulpo_server::server;
 use pulpo_server::workspaces::Workspace;
 
+use crate::term_view::TermView;
 use crate::upgrade;
 
 pub const NOT_CONNECTED: &str = "Not connected to the server yet.";
 
+#[derive(Default)]
 pub struct Model {
     pub workspaces: Vec<Workspace>,
     pub current: Option<u64>,
@@ -21,6 +24,8 @@ pub struct Model {
     pub upgraded: bool,
     /// The repository and label of the workspace this app asked for: selected once it shows.
     pub pending: Option<(PathBuf, String)>,
+    pub terminals: Vec<TermInfo>,
+    pub views: HashMap<u32, Entity<TermView>>,
 }
 
 impl Model {
@@ -79,7 +84,21 @@ impl Model {
                 }
             }
             Event::Message(ToClient::Error { message }) => window.push_notification(Notification::error(message), cx),
-            Event::Message(ToClient::Terminals { .. } | ToClient::Spawned { .. } | ToClient::Copied { .. }) | Event::Screen(..) => {}
+            Event::Message(ToClient::Terminals { list }) => {
+                self.views.retain(|id, _| list.iter().any(|t| t.id == *id));
+                self.terminals = list;
+            }
+            Event::Message(ToClient::Spawned { id, .. }) => {
+                self.view(id, cx);
+            }
+            Event::Message(ToClient::Copied { text, .. }) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Event::Screen(id, frame) => {
+                self.view(id, cx).update(cx, |view, cx| {
+                    view.apply(frame);
+                    cx.notify();
+                });
+                return;
+            }
             Event::Gone => {
                 self.connected = false;
                 self.link = None;
@@ -107,6 +126,11 @@ impl Model {
         groups
     }
 
+    pub fn view(&mut self, id: u32, cx: &mut Context<Self>) -> Entity<TermView> {
+        let model = cx.weak_entity();
+        self.views.entry(id).or_insert_with(|| cx.new(|cx| TermView::new(id, model, cx))).clone()
+    }
+
     pub fn current(&self) -> Option<&Workspace> {
         self.workspaces.iter().find(|w| Some(w.id) == self.current)
     }
@@ -116,6 +140,7 @@ impl Model {
 pub(crate) mod tests {
     use super::*;
     use gpui_kit::{TestAppContext, VisualTestContext};
+    use pulpo_server::screen::{Line, Paint, Run, Screen};
     use pulpo_server::workspaces::{Kind, Phase};
 
     pub(crate) fn ws(id: u64, repo: &str) -> Workspace {
@@ -124,14 +149,14 @@ pub(crate) mod tests {
 
     #[test]
     fn groups_by_repo_newest_first() {
-        let m = Model { workspaces: vec![ws(1, "/a"), ws(2, "/b"), ws(3, "/a")], current: None, link: None, connected: true, upgraded: false, pending: None };
+        let m = Model { workspaces: vec![ws(1, "/a"), ws(2, "/b"), ws(3, "/a")], current: None, link: None, connected: true, upgraded: false, pending: None, ..Default::default() };
         let g: Vec<(PathBuf, Vec<u64>)> = m.groups().into_iter().map(|(r, l)| (r, l.iter().map(|w| w.id).collect())).collect();
         assert_eq!(g, vec![("/a".into(), vec![3, 1]), ("/b".into(), vec![2])]);
     }
 
     #[gpui_kit::test]
     fn keeps_the_current_workspace_across_updates_and_falls_back(cx: &mut TestAppContext) {
-        let model = cx.new(|_| Model { workspaces: vec![ws(1, "/a"), ws(2, "/a")], current: Some(2), link: None, connected: true, upgraded: false, pending: None });
+        let model = cx.new(|_| Model { workspaces: vec![ws(1, "/a"), ws(2, "/a")], current: Some(2), link: None, connected: true, upgraded: false, pending: None, ..Default::default() });
         let cx = cx.add_empty_window();
         let apply = |cx: &mut VisualTestContext, list| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(ToClient::Workspaces { list }), window, cx)));
         apply(cx, vec![ws(1, "/a"), ws(2, "/a"), ws(3, "/a")]);
@@ -143,7 +168,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn selects_the_workspace_it_asked_for_once_it_shows(cx: &mut TestAppContext) {
         let old = Workspace { label: "fix".into(), ..ws(1, "/a") };
-        let model = cx.new(|_| Model { workspaces: vec![old.clone()], current: Some(1), link: None, connected: true, upgraded: false, pending: Some(("/a".into(), "fix".into())) });
+        let model = cx.new(|_| Model { workspaces: vec![old.clone()], current: Some(1), link: None, connected: true, upgraded: false, pending: Some(("/a".into(), "fix".into())), ..Default::default() });
         let cx = cx.add_empty_window();
         let apply = |cx: &mut VisualTestContext, list| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(ToClient::Workspaces { list }), window, cx)));
         apply(cx, vec![old.clone(), ws(2, "/a")]);
@@ -153,9 +178,30 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn keeps_a_screen_per_terminal_drops_closed_ones_and_copies(cx: &mut TestAppContext) {
+        let model = cx.new(|_| Model::default());
+        let cx = cx.add_empty_window();
+        let apply = |cx: &mut VisualTestContext, event| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(event, window, cx)));
+        let frame = |full, rows: &[u16]| {
+            let lines = rows.iter().map(|&row| Line { row, runs: vec![Run { text: format!("{full}{row}"), cols: 6, fg: Paint::Default, bg: Paint::Default, flags: 0 }] }).collect();
+            Screen { rows: 2, cols: 10, full, lines, cursor: None, modes: Default::default(), display_offset: 0, history: 0, selection: vec![] }
+        };
+        apply(cx, Event::Screen(4, frame(true, &[0, 1])));
+        apply(cx, Event::Screen(4, frame(false, &[1])));
+        let view = model.read_with(cx, |m, _| m.views[&4].clone());
+        let texts = view.read_with(cx, |v, _| v.screen().lines.iter().map(|l| l.runs[0].text.clone()).collect::<Vec<_>>());
+        assert_eq!(texts, ["true0", "false1"]);
+        let info = TermInfo { id: 5, tag: "t".into(), workspace: 1, title: String::new(), cwd: "/".into(), working: false, unread: false };
+        apply(cx, Event::Message(ToClient::Terminals { list: vec![info.clone()] }));
+        assert_eq!(model.read_with(cx, |m, _| (m.views.keys().copied().collect::<Vec<_>>(), m.terminals.clone())), (vec![], vec![info]));
+        apply(cx, Event::Message(ToClient::Copied { id: 5, text: "picked".into() }));
+        assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("picked".into()));
+    }
+
+    #[gpui_kit::test]
     fn sends_upgrade_once_per_connection(cx: &mut TestAppContext) {
         let (link, sent) = pulpo_server::client::recorder();
-        let model = cx.new(|_| Model { workspaces: vec![], current: None, link: Some(link), connected: false, upgraded: false, pending: None });
+        let model = cx.new(|_| Model { workspaces: vec![], current: None, link: Some(link), connected: false, upgraded: false, pending: None, ..Default::default() });
         let cx = cx.add_empty_window();
         let me = std::env::current_exe().unwrap();
         let hello = || Event::Message(ToClient::Hello { protocol: 1, pid: 1, exe: me.clone(), built: 0 });
