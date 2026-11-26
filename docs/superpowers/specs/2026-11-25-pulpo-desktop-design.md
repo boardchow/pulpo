@@ -389,10 +389,11 @@ Claude Desktop's model.
   - more keep splitting the last pane.
 
   Dividers are draggable. Split sizes are not saved across restarts.
-- **+** (or ⌘T) adds a shell in the workspace's folder, with the workspace's environment. ⌘W or the pane's × closes
+- **+** (or ⌘T, which also opens the Terminal tab) adds a shell in the workspace's folder, with the workspace's
+  environment. ⌘W or the pane's × closes
   one (Pulpo's stop sequence: Ctrl-C, wait, hang up the process groups).
-- Each pane has a header with its title (from the program) and a close button. A mark on the Terminal tab shows
-  activity in a terminal you are not looking at.
+- Each pane has a header with its title (from the program), a spinner while it works, and a close button. A mark on
+  the Terminal tab shows activity in a terminal you are not looking at.
 - A workspace gets its first shell lazily, when it becomes current and has none.
 - A terminal watches the server only while it is visible.
 - Keys: ⌘C copies the selection, ⌘V pastes, everything else goes to the program. Option is Meta (it sends Esc
@@ -445,7 +446,7 @@ Clicking one opens the workspace. At most one per workspace every 10 s.
 ### Keys
 
 - ⌘N new workspace, ⌘1–9 switch workspace, ⌘⇧↑ / ⌘⇧↓ previous / next workspace.
-- ⌘T new terminal, ⌘W close the focused terminal.
+- ⌘T new terminal (opening the Terminal tab), ⌘W close the focused terminal.
 - ⌘⇧C, ⌘⇧F, ⌘⇧T the Changes, Files, Terminal tabs.
 - ⌘L focus the composer. ⌘P find a file (Files' filter), ⌘F find in the open file.
 - ⌘K the command palette, listing every action.
@@ -473,7 +474,7 @@ Pulpo Dark, from Pulpo's `theme.rs`:
   and terminals.
 - One UI text size: 13px in the system font everywhere (titles, rows, project names, tabs, buttons, dialogs,
   hints); hierarchy comes from color (text, muted, dim), dialog titles only add weight. Monospace only for
-  code-like content (the live log, later terminals, Changes and Files), at 12px.
+  code-like content: terminals at 13px, the one text size; the live log, Changes and Files at 12px.
 - One icon size: 16px for every icon. Sidebar rows are 28px with 6px corners; the selected row takes the hover
   color, not the accent. Borders are 1px and quiet. Dialogs open centered, without animation and without dimming
   the window behind them.
