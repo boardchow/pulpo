@@ -155,6 +155,14 @@ impl Slot {
         self.unsent.push(entry);
     }
 
+    /// The prompts already show in the transcript, so the user sees they weren't sent.
+    fn drop_queue(&mut self) {
+        if !self.queue.is_empty() {
+            self.queue.clear();
+            self.record(Entry::Ended { stop_reason: None, error: Some("Not sent: the agent stopped before it could answer.".into()) });
+        }
+    }
+
     fn next(&mut self) {
         if let Some(chat) = self.chat.as_ref().filter(|_| self.ready && !self.turn)
             && let Some(prompt) = self.queue.pop_front()
@@ -174,7 +182,10 @@ impl Slot {
     fn start(&mut self, notify: &Notify) {
         match self.spawn(notify) {
             Ok(chat) => (self.chat, self.error) = (Some(chat), None),
-            Err(e) => self.error = Some(format!("{e:#}")),
+            Err(e) => {
+                self.error = Some(format!("{e:#}"));
+                self.drop_queue();
+            }
         }
     }
 
@@ -244,16 +255,18 @@ impl Chats {
         }
     }
 
-    /// The chats ready on a session; the others stop, and the next server starts them again.
-    pub fn hand_over(&mut self) -> Vec<SavedChat> {
+    /// Stops the chats that aren't ready on a session, which the next server starts again; true once only ready ones run.
+    pub fn hold(&mut self) -> bool {
         self.held = true;
+        let unready = |s: &Slot| s.chat.is_some() && (!s.ready || s.read_only);
+        self.slots.iter_mut().filter(|s| unready(s) && !s.stopping).for_each(Slot::stop);
+        !self.slots.iter().any(unready)
+    }
+
+    pub fn hand_over(&mut self) -> Vec<SavedChat> {
         let mut saved = Vec::new();
-        for slot in &mut self.slots {
+        for slot in &self.slots {
             let Some(chat) = &slot.chat else { continue };
-            if !slot.ready || slot.read_only {
-                slot.stop();
-                continue;
-            }
             chat.send(Command::HandOver);
             saved.push(SavedChat {
                 workspace: slot.ws.id,
@@ -278,6 +291,7 @@ impl Chats {
     /// Its agent stops when its workspace isn't in `list`.
     pub fn adopt(&mut self, saved: SavedChat, list: &[Workspace]) {
         let (notify, id) = (self.notify.clone(), saved.workspace);
+        self.slots.retain(|s| s.ws.id != id);
         let chat = match Chat::adopt(&saved, &dir(id).join("agent.log"), move |event| notify(id, event)) {
             Ok(chat) => chat,
             Err(e) => return eprintln!("the agent of workspace {id} not kept: {e}"),
@@ -286,7 +300,6 @@ impl Chats {
         let mut slot = Slot::new(ws.clone(), saved.agent, Some(saved.session));
         slot.found = agents::find(&slot.agent).ok();
         (slot.chat, slot.ready, slot.modes, slot.options, slot.commands, slot.unread) = (Some(chat), true, saved.modes, saved.options, saved.commands, saved.unread);
-        self.slots.retain(|s| s.ws.id != id);
         self.slots.push(slot);
     }
 
@@ -366,6 +379,9 @@ impl Chats {
                 slot.queue.push_back(prompt);
                 slot.record(Entry::Prompt { text, images, files });
                 slot.next();
+                if slot.chat.is_none() {
+                    slot.drop_queue();
+                }
             }
             ToServer::Cancel { .. } => _ = send(Command::Cancel),
             ToServer::Answer { request, option, .. } => _ = send(Command::Answer { request, option }),
@@ -433,9 +449,13 @@ impl Chats {
                     slot.record(Entry::Ended { stop_reason: None, error: error.clone() });
                 }
                 slot.error = error;
-                if held {
+                let restart = !held && stopped && slot.fresh;
+                if !restart {
+                    slot.drop_queue();
+                }
+                if held && stopped {
                     self.slots.remove(i);
-                } else if stopped && slot.fresh {
+                } else if restart {
                     slot.start(&notify);
                 }
             }

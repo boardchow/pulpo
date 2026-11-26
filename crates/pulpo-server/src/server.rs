@@ -260,8 +260,12 @@ fn resume(file: &Path) -> Result<()> {
             Err(e) => eprintln!("terminal {} not kept: {e}", t.id),
         }
     }
-    for c in &saved.chats {
-        let _ = set_cloexec(c.stdin, true).and_then(|()| set_cloexec(c.stdout, true));
+    let mut chats = Vec::new();
+    for c in saved.chats {
+        match set_cloexec(c.stdin, true).and_then(|()| set_cloexec(c.stdout, true)) {
+            Ok(()) => chats.push(c),
+            Err(e) => eprintln!("the agent of workspace {} not kept: {e}", c.workspace),
+        }
     }
     scripts::capture_login_env();
     let (mut server, rx) = Server::new(lock, listener)?;
@@ -277,7 +281,7 @@ fn resume(file: &Path) -> Result<()> {
     }
     remove_buffer_files();
     let list = workspaces::load().unwrap_or_default();
-    for chat in saved.chats {
+    for chat in chats {
         server.chats.adopt(chat, &list);
     }
     let (scripts, terminals, chats) = (server.scripts.len(), server.terminals.len(), server.chats.running().count());
@@ -360,6 +364,7 @@ impl Server {
                 && self.terminals.iter().all(|t| t.stopping.is_none())
                 && self.upgrade.is_some()
                 && self.chats.busy() == 0
+                && self.chats.hold()
                 && let Some((client, exe)) = self.upgrade.take()
             {
                 self.push_chats();

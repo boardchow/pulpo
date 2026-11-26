@@ -113,7 +113,8 @@ impl Chat {
         events: impl Fn(ChatEvent) + Send + 'static,
     ) -> io::Result<Chat> {
         // Async over copies: once dropped, nothing reads from or closes the pipes a handover keeps.
-        let transport = ByteStreams::new(Async::new(File::from(stdin.try_clone()?))?, Async::new(File::from(stdout.try_clone()?))?);
+        let copies = || io::Result::Ok(ByteStreams::new(Async::new(File::from(stdin.try_clone()?))?, Async::new(File::from(stdout.try_clone()?))?));
+        let transport = copies().inspect_err(|_| server::stop(pid))?;
         let (commands, rx) = smol::channel::unbounded();
         let (cwd, log) = (cwd.to_path_buf(), log.to_path_buf());
         let events = Mutex::new(events);
@@ -203,12 +204,13 @@ async fn run(
     waiting: &Waiting,
     replaying: &AtomicBool,
 ) -> Result<End, Error> {
-    let session = match start {
-        Start::Adopt { session } => session,
-        Start::New => open(&cx, &cwd, None, emit, replaying).await?,
-        Start::Load(id) => open(&cx, &cwd, Some((id, false)), emit, replaying).await?,
-        Start::Resume(id) => open(&cx, &cwd, Some((id, true)), emit, replaying).await?,
+    let opened = match start {
+        Start::Adopt { session } => Some(session),
+        Start::New => open(&cx, &cwd, None, commands, emit, replaying).await?,
+        Start::Load(id) => open(&cx, &cwd, Some((id, false)), commands, emit, replaying).await?,
+        Start::Resume(id) => open(&cx, &cwd, Some((id, true)), commands, emit, replaying).await?,
     };
+    let Some(session) = opened else { return Ok(End::Stopped) };
     // shortcut: a Prompt during a turn drops it without Ended, queue here if the server stops queuing.
     let mut turn: Option<future::Boxed<Result<acp::PromptResponse, Error>>> = None;
     loop {
@@ -236,7 +238,7 @@ async fn run(
             }
             Step::Closed => return Ok(End::Closed),
             Step::Command(None | Some(Command::Stop)) => return Ok(End::Stopped),
-            // shortcut: what the agent sends between this reader stopping and the next server's starting is lost; the window is milliseconds and only idle chats are handed over.
+            // shortcut: what the agent sends after the hand-over starts is lost, carry it over in the resume file if agents write while idle.
             Step::Command(Some(Command::HandOver)) => return Ok(End::HandedOver),
             Step::Command(Some(Command::Prompt(prompt))) => {
                 turn = Some(cx.send_request(acp::PromptRequest::new(session.clone(), prompt)).block_task().boxed());
@@ -280,34 +282,43 @@ async fn run(
     }
 }
 
+/// None when stopped first: an agent may never answer while starting.
 async fn open(
     cx: &ConnectionTo<agent_client_protocol::Agent>,
     cwd: &Path,
     restore: Option<(String, bool)>,
+    commands: &Receiver<Command>,
     emit: &Emit,
     replaying: &AtomicBool,
-) -> Result<String, Error> {
-    let caps = cx.send_request(acp::InitializeRequest::new(ProtocolVersion::V1)).block_task().await?.agent_capabilities;
-    let (session, read_only, modes, options) = match restore {
-        None => {
-            let new = cx.send_request(acp::NewSessionRequest::new(cwd)).block_task().await?;
-            (new.session_id.to_string(), false, new.modes, new.config_options)
-        }
-        Some((id, prefer_resume)) if caps.session_capabilities.resume.is_some() && (prefer_resume || !caps.load_session) => {
-            let resumed = cx.send_request(acp::ResumeSessionRequest::new(id.clone(), cwd)).block_task().await?;
-            (id, false, resumed.modes, resumed.config_options)
-        }
-        Some((id, _)) if caps.load_session => {
-            replaying.store(true, Ordering::SeqCst);
-            let loaded = cx.send_request(acp::LoadSessionRequest::new(id.clone(), cwd)).block_task().await;
-            replaying.store(false, Ordering::SeqCst);
-            let loaded = loaded?;
-            (id, false, loaded.modes, loaded.config_options)
-        }
-        Some((id, _)) => (id, true, None, None),
+) -> Result<Option<String>, Error> {
+    let opening = async {
+        let caps = cx.send_request(acp::InitializeRequest::new(ProtocolVersion::V1)).block_task().await?.agent_capabilities;
+        let (session, read_only, modes, options) = match restore {
+            None => {
+                let new = cx.send_request(acp::NewSessionRequest::new(cwd)).block_task().await?;
+                (new.session_id.to_string(), false, new.modes, new.config_options)
+            }
+            Some((id, prefer_resume)) if caps.session_capabilities.resume.is_some() && (prefer_resume || !caps.load_session) => {
+                let resumed = cx.send_request(acp::ResumeSessionRequest::new(id.clone(), cwd)).block_task().await?;
+                (id, false, resumed.modes, resumed.config_options)
+            }
+            Some((id, _)) if caps.load_session => {
+                replaying.store(true, Ordering::SeqCst);
+                let loaded = cx.send_request(acp::LoadSessionRequest::new(id.clone(), cwd)).block_task().await;
+                replaying.store(false, Ordering::SeqCst);
+                let loaded = loaded?;
+                (id, false, loaded.modes, loaded.config_options)
+            }
+            Some((id, _)) => (id, true, None, None),
+        };
+        emit(ChatEvent::Ready { session: session.clone(), read_only, modes, options: options.unwrap_or_default() });
+        Ok(Some(session))
     };
-    emit(ChatEvent::Ready { session: session.clone(), read_only, modes, options: options.unwrap_or_default() });
-    Ok(session)
+    let stopped = async {
+        while commands.recv().await.is_ok_and(|c| !matches!(c, Command::Stop)) {}
+        Ok(None)
+    };
+    opening.or(stopped).await
 }
 
 fn drop_waiting(waiting: &Waiting, emit: &Emit) {

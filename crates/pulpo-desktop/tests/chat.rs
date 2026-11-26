@@ -286,6 +286,9 @@ impl Drop for Served {
     fn drop(&mut self) {
         let _ = self.server.kill();
         let _ = self.server.wait();
+        for pid in self.pids() {
+            let _ = std::process::Command::new("kill").args(["-9", &pid[4..]]).stderr(std::process::Stdio::null()).status();
+        }
         let _ = std::fs::remove_dir_all(&self.state);
     }
 }
@@ -471,6 +474,61 @@ fn a_failed_upgrade_keeps_the_agent() {
     let (entries, _) = s.turn(ws);
     assert!(entries.iter().any(|e| format!("{e:?}").contains("again")), "{entries:?}");
     assert_eq!(s.pids(), pids);
+}
+
+fn script_agent(head: &str, body: &str) -> (Served, u64) {
+    let state = common::state();
+    common::tool(&state, "agent", &format!("{head}\necho pid $$ >> {}\n{body}", state.join("fake-agent.log").display()));
+    std::fs::create_dir_all(state.join("config/pulpo-desktop")).unwrap();
+    std::fs::write(state.join("config/pulpo-desktop/agents.toml"), format!("[[agent]]\nname = \"Fake\"\ncommand = {:?}\n", state.join("agent").display().to_string())).unwrap();
+    let mut served = Served::start(state);
+    let ws = served.folder(Some("Fake"));
+    (served, ws)
+}
+
+#[test]
+fn an_upgrade_stops_an_agent_hung_while_starting() {
+    let (mut s, ws) = script_agent("trap '' TERM", "exec sleep 600");
+    s.chat(ws, |c| c.status == ChatStatus::Starting);
+    let wait_for = |s: &Served, n: usize| {
+        let started = Instant::now();
+        while s.pids().len() < n && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    };
+    wait_for(&s, 1);
+    let started = Instant::now();
+    s.upgrade();
+    assert!(started.elapsed() < Duration::from_secs(10), "{:?}", started.elapsed());
+    wait_for(&s, 2);
+    let hung = s.pids()[0][4..].to_string();
+    assert!(!std::process::Command::new("kill").args(["-0", &hung]).stderr(std::process::Stdio::null()).status().unwrap().success(), "the hung agent outlived the upgrade");
+}
+
+#[test]
+fn prompts_an_agent_never_answers_end_with_an_error() {
+    let (mut s, ws) = script_agent("", "sleep 1\nexit 1");
+    s.chat(ws, |c| c.status == ChatStatus::Starting);
+    s.prompt(ws, "hello");
+    s.chat(ws, |c| c.status == ChatStatus::Failed && c.queued == 0);
+    s.prompt(ws, "again");
+    s.upgrade();
+    let not_sent = Entry::Ended { stop_reason: None, error: Some("Not sent: the agent stopped before it could answer.".into()) };
+    let entries = s.show(ws);
+    assert_eq!(entries.iter().filter(|e| **e == not_sent).count(), 2, "{entries:?}");
+    assert_eq!(entries.last(), Some(&not_sent));
+}
+
+#[test]
+fn the_login_shell_of_an_upgraded_server_holds_no_chat_pipe() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    let fds = s.state.join("fds");
+    common::tool(&s.state, "login-shell", &format!("ls /dev/fd > {}\nexec /bin/sh -c \"$4\"", fds.display()));
+    s.upgrade();
+    s.chat(ws, quiet);
+    let clean = std::process::Command::new("/bin/sh").args(["-c", "ls /dev/fd"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().unwrap();
+    assert_eq!(std::fs::read_to_string(&fds).unwrap(), String::from_utf8(clean.stdout).unwrap());
 }
 
 #[test]
