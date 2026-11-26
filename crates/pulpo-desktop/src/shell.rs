@@ -8,6 +8,7 @@ use gpui_kit::{Action, AnyElement, AnyView, App, AppContext as _, Context, Eleme
 use pulpo_server::proto::{TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
+use crate::changes_view::ChangesView;
 use crate::chat_view::{ChatView, RunCommand};
 use crate::keys::{CloseTerminal, ExpandPanel, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ToggleSetupLog};
 use crate::layout::{self, Layout, Panel};
@@ -23,7 +24,7 @@ const TRAFFIC_LIGHTS_INSET: gpui_kit::Pixels = px(80.);
 
 const BRANCH_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 
-const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, "Arrives in slice 4"), ("Files", LucideIcon::Folder, "Arrives in slice 5"), ("Terminal", LucideIcon::SquareTerminal, "No terminals")];
+const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, ""), ("Files", LucideIcon::Folder, "Arrives in slice 5"), ("Terminal", LucideIcon::SquareTerminal, "No terminals")];
 const TERMINAL: usize = 2;
 const PANEL_BUTTONS: gpui_kit::Pixels = px(56.);
 
@@ -45,6 +46,7 @@ pub struct Shell {
     form: Option<Entity<new_workspace::Form>>,
     scrolled_to: Option<u32>,
     chat: Entity<ChatView>,
+    changes: Option<Entity<ChangesView>>,
 }
 
 impl Shell {
@@ -82,6 +84,7 @@ impl Shell {
             form: None,
             scrolled_to: None,
             chat,
+            changes: None,
         };
         this.refresh_has_log(cx);
         this.watch_branch(cx);
@@ -316,8 +319,12 @@ impl Render for Shell {
             let model = self.model.clone();
             self.form = Some(cx.new(|cx| new_workspace::Form::new(model, new_workspace::home(), window, cx)));
         }
+        let model = self.model.clone();
+        let changes = self.changes.get_or_insert_with(|| cx.new(|cx| ChangesView::new(model, window, cx))).clone();
+        let changed = changes.read(cx).files();
         let shown = self.shown_terminals(cx);
-        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window));
+        let changes_hidden = self.tab != 0 || self.layout.panel == Panel::Hidden || changed == 0;
+        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window)) || (changes_hidden && changes.focus_handle(cx).is_focused(window));
         if hidden_focus || window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
@@ -458,6 +465,7 @@ impl Render for Shell {
                     }))
                     .child(Icon::new(*icon).size(crate::theme::icon_size()))
                     .child(*label)
+                    .when(ix == 0 && changed > 0, |el| el.child(div().id("changes-count").test_support().aria_label(SharedString::from(changed.to_string())).text_color(muted).child(changed.to_string())))
                     .into_any_element()
             });
             if self.tab == TERMINAL && selected != self.scrolled_to {
@@ -546,6 +554,7 @@ impl Render for Shell {
             );
             let content = match selected.filter(|_| self.tab == TERMINAL) {
                 Some(id) => terminals::pane(id, &self.model, cx),
+                None if self.tab == 0 => changes.into_any_element(),
                 None => placeholder(TABS[self.tab].2, cx).into_any_element(),
             };
             let panel = v_flex().size_full().bg(theme.title_bar).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(content));
@@ -894,6 +903,38 @@ mod tests {
         cx.executor().advance_clock(BRANCH_POLL);
         cx.run_until_parked();
         assert_eq!(branch(cx).as_deref(), Some("feature"));
+    }
+
+    #[gpui_kit::test]
+    fn the_changes_tab_counts_the_changed_files_and_gives_back_its_focus(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        let count = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("changes-count").and_then(|c| c.label().map(String::from))
+            })
+            .unwrap()
+        };
+        assert_eq!(count(cx), None);
+        let repo = crate::changes_view::tests::repo(true);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.workspaces[0] = Workspace { root: repo.clone(), kind: Kind::Folder, worktree: None, ..m.workspaces[0].clone() };
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(count(cx).as_deref(), Some("2"));
+        cx.update_window(handle, |_, window, cx| {
+            let changes = shell.read(cx).changes.clone().unwrap();
+            window.focus(&changes.focus_handle(cx), cx);
+            window.click("tab-files", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.update_window(handle, |_, window, cx| shell.focus_handle(cx).is_focused(window)).unwrap(), "a hidden diff gives its focus back");
     }
 
     #[gpui_kit::test]

@@ -111,6 +111,7 @@ impl Model {
                     (self.current, self.pending) = (new, None);
                 }
                 self.workspaces = list;
+                self.comments.retain(|id, _| self.workspaces.iter().any(|w| w.id == *id));
                 if self.current().is_none() {
                     self.current = self.workspaces.first().map(|w| w.id);
                 }
@@ -259,13 +260,14 @@ pub(crate) mod tests {
 
     #[gpui_kit::test]
     fn keeps_the_current_workspace_across_updates_and_falls_back(cx: &mut TestAppContext) {
-        let model = cx.new(|_| Model { workspaces: vec![ws(1, "/a"), ws(2, "/a")], current: Some(2), link: None, connected: true, upgraded: false, pending: None, ..Default::default() });
+        let comments = HashMap::from([(1, vec![]), (2, vec![])]);
+        let model = cx.new(|_| Model { workspaces: vec![ws(1, "/a"), ws(2, "/a")], current: Some(2), link: None, connected: true, upgraded: false, pending: None, comments, ..Default::default() });
         let cx = cx.add_empty_window();
         let apply = |cx: &mut VisualTestContext, list| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(ToClient::Workspaces { list }), window, cx)));
         apply(cx, vec![ws(1, "/a"), ws(2, "/a"), ws(3, "/a")]);
         assert_eq!(model.read_with(cx, |m, _| m.current), Some(2));
         apply(cx, vec![ws(1, "/a")]);
-        assert_eq!(model.read_with(cx, |m, _| m.current), Some(1));
+        assert_eq!(model.read_with(cx, |m, _| (m.current, m.comments.keys().copied().collect::<Vec<_>>())), (Some(1), vec![1]));
     }
 
     #[gpui_kit::test]

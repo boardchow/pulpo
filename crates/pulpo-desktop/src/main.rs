@@ -1,4 +1,5 @@
 mod actions;
+mod changes_view;
 mod chat_view;
 mod composer;
 mod keys;
