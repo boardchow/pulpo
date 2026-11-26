@@ -84,9 +84,13 @@ impl Model {
                     self.current = self.workspaces.first().map(|w| w.id);
                 }
             }
-            Event::Message(ToClient::Error { message }) => window.push_notification(Notification::error(message), cx),
+            Event::Message(ToClient::Error { message }) => {
+                self.focus_spawned = false;
+                window.push_notification(Notification::error(message), cx);
+            }
             Event::Message(ToClient::Terminals { list }) => {
-                self.views.retain(|id, _| list.iter().any(|t| t.id == *id));
+                let known = |t: &TermInfo| self.terminals.iter().any(|old| old.id == t.id && old.tag == t.tag);
+                self.views.retain(|id, _| list.iter().any(|t| t.id == *id && known(t)));
                 let model = cx.weak_entity();
                 for t in &list {
                     self.views.entry(t.id).or_insert_with(|| cx.new(|cx| TermView::new(t.id, model.clone(), cx)));
@@ -109,9 +113,9 @@ impl Model {
                 return;
             }
             Event::Gone => {
-                self.connected = false;
-                self.listed = false;
-                self.link = None;
+                // A restarted server hands the ids out again, to other terminals.
+                self.views.clear();
+                (self.connected, self.listed, self.link) = (false, false, None);
                 cx.spawn_in(window, async move |this, cx| {
                     cx.background_executor().timer(Duration::from_secs(1)).await;
                     cx.update(|window, cx| this.update(cx, |m, cx| m.connect(window, cx)))
@@ -215,6 +219,21 @@ pub(crate) mod tests {
         assert_eq!(model.read_with(cx, |m, _| (m.views.keys().copied().collect::<Vec<_>>(), m.terminals.clone())), (vec![5], vec![info(5)]));
         apply(cx, Event::Message(ToClient::Copied { id: 5, text: "picked".into() }));
         assert_eq!(cx.read_from_clipboard().and_then(|c| c.text()), Some("picked".into()));
+    }
+
+    #[gpui_kit::test]
+    fn forgets_screens_when_the_server_goes_or_a_terminal_changes(cx: &mut TestAppContext) {
+        let model = cx.new(|_| Model::default());
+        let cx = cx.add_empty_window();
+        let apply = |cx: &mut VisualTestContext, event| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(event, window, cx)));
+        let info = |tag: &str| TermInfo { id: 4, tag: tag.into(), workspace: 1, title: String::new(), cwd: "/".into(), working: false, unread: false };
+        let view = |cx: &mut VisualTestContext| model.read_with(cx, |m, _| m.views.get(&4).map(|v| v.entity_id()));
+        apply(cx, Event::Message(ToClient::Terminals { list: vec![info("a")] }));
+        let first = view(cx);
+        apply(cx, Event::Message(ToClient::Terminals { list: vec![info("b")] }));
+        assert!(view(cx).is_some() && view(cx) != first, "a reused id gets a fresh screen");
+        apply(cx, Event::Gone);
+        assert_eq!(view(cx), None);
     }
 
     #[gpui_kit::test]

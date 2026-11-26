@@ -168,7 +168,7 @@ impl Shell {
             }
         }
         if m.link.is_none() {
-            self.watching = None;
+            (self.watching, self.first_shell) = (None, None);
         } else if self.watching.as_ref() != Some(&shown) {
             m.send(&ToServer::Watch { ids: shown.clone() });
             self.watching = Some(shown.clone());
@@ -192,7 +192,7 @@ impl Shell {
             layout::save(&self.layout);
         }
         self.model.update(cx, |m, cx| {
-            m.focus_spawned = true;
+            m.focus_spawned = m.link.is_some();
             m.spawn(ws, cx);
         });
         self.sync(cx);
@@ -334,10 +334,11 @@ impl Render for Shell {
             } else {
                 None
             };
-            let mut activity = activity.filter(|_| self.tab != TERMINAL);
+            let activity = activity.filter(|_| self.tab != TERMINAL);
+            // The mark keeps its slot when empty, so the "+" after it never moves.
+            let mark = h_flex().id("terminal-activity").test_support().size(crate::theme::icon_size()).justify_center().when_some(activity, |el, (label, mark)| el.aria_label(label).child(mark));
             let tabs = TABS.iter().enumerate().map(|(ix, (label, icon, _))| {
                 let active = ix == self.tab;
-                let activity = if ix == TERMINAL { activity.take() } else { None };
                 h_flex()
                     .id(format!("tab-{}", label.to_lowercase()))
                     .test_support()
@@ -358,7 +359,6 @@ impl Render for Shell {
                     }))
                     .child(Icon::new(*icon).size(crate::theme::icon_size()))
                     .child(*label)
-                    .when_some(activity, |el, (label, mark)| el.child(h_flex().id("terminal-activity").test_support().aria_label(label).size(crate::theme::icon_size()).justify_center().child(mark)))
             });
             let expanded = self.layout.panel == Panel::Expanded;
             let panel_row = TitleBar::new()
@@ -369,6 +369,7 @@ impl Render for Shell {
                     h_flex()
                         .gap_0p5()
                         .children(tabs)
+                        .child(mark)
                         .child(Button::new("new-terminal").ghost().small().ml_1().icon(Icon::new(IconName::Plus).size(crate::theme::icon_size()).text_color(muted)).tooltip("New terminal").on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
                 )
                 .child(

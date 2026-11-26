@@ -1,7 +1,7 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Size, h_flex, h_resizable, resizable_panel, v_flex, v_resizable};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, Styled as _, TestSupportExt as _, Window, div, px};
+use gpui_kit::{AnyElement, App, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, StyleRefinement, Styled as _, TestSupportExt as _, Window, div, px};
 use pulpo_server::proto::ToServer;
 use serde::{Deserialize, Serialize};
 
@@ -97,17 +97,20 @@ fn pane(tag: &str, model: &Entity<Model>, window: &Window, cx: &App) -> AnyEleme
                 .tooltip("Close terminal")
                 .on_click(move |_, _, cx| closer.read(cx).send(&ToServer::Close { id })),
         );
-    v_flex().id(format!("pane-{id}")).test_support().size_full().child(header).child(div().flex_1().min_h_0().child(view.clone())).into_any_element()
+    // Cached, so a spinner elsewhere redraws the window without repainting every terminal.
+    let body = view.clone().cached(StyleRefinement::default().size_full());
+    v_flex().id(format!("pane-{id}")).test_support().size_full().child(header).child(div().flex_1().min_h_0().child(body)).into_any_element()
 }
 
 #[cfg(test)]
 mod tests {
     use std::sync::{Arc, Mutex};
 
-    use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
+    use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, Entity, MouseButton, Point, TestAppContext, WindowBounds, WindowOptions, point, px, size};
     use pulpo_server::client::Event;
     use pulpo_server::proto::{TermInfo, ToClient, ToServer};
+    use pulpo_server::screen::{Modes, MouseMode, Screen};
 
     use super::*;
     use crate::layout;
@@ -291,5 +294,52 @@ mod tests {
         o.terminals(cx, vec![]);
         let spawns: Vec<ToServer> = o.take().into_iter().filter(|m| matches!(m, ToServer::Spawn { .. })).collect();
         assert_eq!(spawns, [ToServer::Spawn { workspace: 1, rows: 24, cols: 80 }]);
+        let link = o.model.read_with(cx, |m, _| m.link.clone());
+        o.model.update(cx, |m, cx| {
+            (m.link, m.listed) = (None, false);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        o.model.update(cx, |m, _| m.link = link);
+        o.terminals(cx, vec![]);
+        assert_eq!(o.take().into_iter().filter(|m| matches!(m, ToServer::Spawn { .. })).count(), 1, "a restarted server without terminals gets the shell again");
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_spawn_leaves_no_focus_request_behind(cx: &mut TestAppContext) {
+        let o = open(cx, vec![info(1, false, false)]);
+        o.click(cx, "new-terminal");
+        assert!(o.model.read_with(cx, |m, _| m.focus_spawned));
+        o.apply(cx, Event::Message(ToClient::Error { message: "could not start a terminal".into() }));
+        assert!(!o.model.read_with(cx, |m, _| m.focus_spawned));
+        o.model.update(cx, |m, _| m.link = None);
+        o.click(cx, "new-terminal");
+        assert!(!o.model.read_with(cx, |m, _| m.focus_spawned), "nothing was asked without a link");
+    }
+
+    #[gpui_kit::test]
+    fn a_reported_drag_released_outside_the_pane_still_ends(cx: &mut TestAppContext) {
+        let o = open(cx, vec![info(1, false, false)]);
+        o.click(cx, "tab-terminal");
+        let modes = Modes { mouse: MouseMode::Drag, sgr_mouse: true, ..Modes::default() };
+        o.apply(cx, Event::Screen(1, Screen { rows: 24, cols: 80, full: true, lines: vec![], cursor: None, modes, display_offset: 0, history: 0, selection: vec![] }));
+        let pane = o.window(cx, |window, _| window.find("term-1").bounds());
+        let outside = point(px(40.), px(400.));
+        o.window(cx, |window, cx| {
+            window.pointer_down(pane.center(), MouseButton::Left, cx);
+            window.pointer_move(outside, Some(MouseButton::Left), cx);
+            window.pointer_up(outside, MouseButton::Left, cx);
+        });
+        let reports: Vec<String> = o.typed.lock().unwrap().iter().map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned()).collect();
+        assert!(reports.len() == 3 && reports[0].ends_with('M') && reports[1].starts_with("\x1b[<32;1;") && reports[2].starts_with("\x1b[<0;1;") && reports[2].ends_with('m'), "{reports:?}");
+    }
+
+    #[gpui_kit::test]
+    fn the_plus_stays_put_when_the_tab_mark_comes_and_goes(cx: &mut TestAppContext) {
+        let o = open(cx, vec![info(1, false, false)]);
+        let plus = |cx: &mut TestAppContext| o.window(cx, |window, _| window.find("new-terminal").bounds().left());
+        let before = plus(cx);
+        o.terminals(cx, vec![info(1, true, false)]);
+        assert_eq!(plus(cx), before);
     }
 }

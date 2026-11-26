@@ -1,12 +1,13 @@
+use std::ops::Range;
 use std::process::Command;
 use std::sync::Arc;
 use std::time::Duration;
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
-    App, BorderStyle, Bounds, ContentMask, Context, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Modifiers, MouseButton, MouseDownEvent,
+    App, BorderStyle, Bounds, ClipboardItem, ContentMask, Context, DispatchPhase, ElementInputHandler, EntityInputHandler, FocusHandle, Focusable, FontStyle, FontWeight, Hsla, InteractiveElement as _, IntoElement, KeyDownEvent, Keystroke, Modifiers, MouseButton, MouseDownEvent,
     MouseMoveEvent, MouseUpEvent, ParentElement as _, Pixels, Point, Render, ScrollEvent, ShapedLine, SharedString, Size, StrikethroughStyle, Styled as _, Task,
-    TestSupportExt as _, TextAlign, TextRun, UnderlineStyle, WeakEntity, Window, canvas, div, fill, font, outline, point, px, rgb, size,
+    TestSupportExt as _, TextAlign, TextRun, UTF16Selection, UnderlineStyle, WeakEntity, Window, canvas, div, fill, font, outline, point, px, rgb, size,
 };
 use pulpo_server::proto::{SelectKind, ToServer};
 use pulpo_server::screen::{BOLD, Cursor, CursorShape, DIM, DOUBLE_UNDERLINE, HIDDEN, ITALIC, Line, Modes, MouseMode, Paint, Run, STRIKEOUT, Screen, UNDERCURL, UNDERLINE, WIDE};
@@ -17,6 +18,8 @@ use crate::term_input::{self, MouseKind, Wheel};
 use crate::theme;
 
 const RESIZE_AFTER: Duration = Duration::from_millis(50);
+/// One INPUT frame over the server's limit drops the connection, so big pastes go out in pieces.
+const INPUT_CHUNK: usize = 64 * 1024;
 
 pub struct TermView {
     pub id: u32,
@@ -29,14 +32,16 @@ pub struct TermView {
     sent: (u16, u16),
     resize: Option<((u16, u16), Task<()>)>,
     drag: Option<(SelectKind, (i32, u16))>,
+    pressed: Option<MouseButton>,
     hovered: Option<(u16, u16)>,
+    marked: Option<String>,
     scrolled: Pixels,
 }
 
 impl TermView {
     pub fn new(id: u32, model: WeakEntity<Model>, cx: &mut Context<Self>) -> Self {
         let screen = Arc::new(Screen { rows: 0, cols: 0, full: true, lines: vec![], cursor: None, modes: Modes::default(), display_offset: 0, history: 0, selection: vec![] });
-        Self { id, screen, focus: cx.focus_handle(), model, origin: Point::default(), cell: Size::default(), grid: (0, 0), sent: (0, 0), resize: None, drag: None, hovered: None, scrolled: px(0.) }
+        Self { id, screen, focus: cx.focus_handle(), model, origin: Point::default(), cell: Size::default(), grid: (0, 0), sent: (0, 0), resize: None, drag: None, pressed: None, hovered: None, marked: None, scrolled: px(0.) }
     }
 
     pub fn apply(&mut self, frame: Screen) {
@@ -93,12 +98,18 @@ impl TermView {
 
     fn input(&self, bytes: &[u8], cx: &App) {
         if let Some(link) = self.link(cx) {
-            link.input(self.id, bytes);
+            for chunk in bytes.chunks(INPUT_CHUNK) {
+                link.input(self.id, chunk);
+            }
         }
     }
 
-    // shortcut: no input handler, so dead keys and IME composition don't compose; add one when someone types that way.
+    /// Printable keys go on to the input handler, so dead keys, press-and-hold and IMEs compose.
     fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        let Keystroke { modifiers: m, key_char, .. } = &event.keystroke;
+        if !m.control && !m.alt && !m.platform && !m.function && key_char.as_ref().is_some_and(|text| !text.chars().any(char::is_control)) {
+            return;
+        }
         if let Some(bytes) = term_input::key(&event.keystroke, &self.screen.modes) {
             self.input(&bytes, cx);
             cx.stop_propagation();
@@ -133,6 +144,7 @@ impl TermView {
         window.focus(&self.focus, cx);
         let Some(button) = button(event.button) else { return };
         if self.reports(event.modifiers) {
+            self.pressed = Some(event.button);
             self.report(MouseKind::Down, button, event.position, event.modifiers, cx);
             return;
         }
@@ -152,7 +164,7 @@ impl TermView {
             _ => SelectKind::Line,
         };
         let at = (i32::from(row), col);
-        (self.drag, self.hovered) = (Some((kind, at)), Some((row, col)));
+        (self.drag, self.pressed, self.hovered) = (Some((kind, at)), Some(event.button), Some((row, col)));
         self.send(if kind == SelectKind::Simple { ToServer::ClearSelection { id: self.id } } else { ToServer::Select { id: self.id, kind, start: at, end: at } }, cx);
     }
 
@@ -162,17 +174,17 @@ impl TermView {
             return;
         }
         if self.reports(event.modifiers) {
-            let (kind, button) = event.pressed_button.and_then(button).map_or((MouseKind::Move, term_input::Button::None), |b| (MouseKind::Drag, b));
+            let (kind, button) = self.pressed.and_then(button).map_or((MouseKind::Move, term_input::Button::None), |b| (MouseKind::Drag, b));
             self.report(kind, button, event.position, event.modifiers, cx);
             return;
         }
-        if let (Some(MouseButton::Left), Some((kind, start))) = (event.pressed_button, self.drag) {
+        if let (Some(MouseButton::Left), Some((kind, start))) = (self.pressed, self.drag) {
             self.send(ToServer::Select { id: self.id, kind, start, end: (i32::from(cell.0), cell.1) }, cx);
         }
     }
 
     fn mouse_up(&mut self, event: &MouseUpEvent, _: &mut Window, cx: &mut Context<Self>) {
-        self.drag = None;
+        (self.drag, self.pressed) = (None, None);
         if let Some(button) = button(event.button).filter(|_| self.reports(event.modifiers)) {
             self.report(MouseKind::Up, button, event.position, event.modifiers, cx);
         }
@@ -344,6 +356,15 @@ fn paint(bounds: Bounds<Pixels>, screen: &Screen, cell: Size<Pixels>, focused: b
     }
 }
 
+/// The text an input method is still composing, underlined over the cursor.
+fn paint_marked(text: &str, at: Point<Pixels>, cell: Size<Pixels>, colors: &Colors, window: &mut Window, cx: &mut App) {
+    let underline = UnderlineStyle { thickness: px(1.), color: Some(colors.fg), wavy: false };
+    let run = TextRun { len: text.len(), font: font(colors.family.clone()), color: colors.fg, background_color: None, underline: Some(underline), strikethrough: None };
+    let line = window.text_system().shape_line(text.to_string().into(), theme::terminal_text(), &[run], None);
+    window.paint_quad(fill(Bounds::new(at, size(line.width(), cell.height)), colors.bg));
+    let _ = line.paint(at, cell.height, TextAlign::Left, None, window, cx);
+}
+
 fn run_at(screen: &Screen, row: u16, col: u16) -> Option<(u16, &Run)> {
     screen.lines.iter().find(|l| l.row == row).and_then(|line| columns(line).find(|(start, run)| (*start..start + run.cols).contains(&col)))
 }
@@ -352,6 +373,54 @@ fn cursor_block(screen: &Screen, cursor: Cursor) -> (u16, u16) {
     match run_at(screen, cursor.row, cursor.col) {
         Some((start, run)) if run.flags & WIDE != 0 => (start + (cursor.col - start) / 2 * 2, 2),
         _ => (cursor.col, 1),
+    }
+}
+
+impl EntityInputHandler for TermView {
+    fn text_for_range(&mut self, _: Range<usize>, _: &mut Option<Range<usize>>, _: &mut Window, _: &mut Context<Self>) -> Option<String> {
+        None
+    }
+
+    fn selected_text_range(&mut self, _: bool, _: &mut Window, _: &mut Context<Self>) -> Option<UTF16Selection> {
+        Some(UTF16Selection { range: 0..0, reversed: false })
+    }
+
+    fn marked_text_range(&self, _: &mut Window, _: &mut Context<Self>) -> Option<Range<usize>> {
+        self.marked.as_ref().map(|text| 0..text.encode_utf16().count())
+    }
+
+    fn unmark_text(&mut self, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        cx.notify();
+    }
+
+    fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked = None;
+        self.input(text.as_bytes(), cx);
+        cx.notify();
+    }
+
+    fn replace_and_mark_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: Option<Range<usize>>, _: &mut Window, cx: &mut Context<Self>) {
+        self.marked = Some(text.to_string()).filter(|text| !text.is_empty());
+        cx.notify();
+    }
+
+    fn bounds_for_range(&mut self, _: Range<usize>, _: Bounds<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<Bounds<Pixels>> {
+        let (row, col, cols) = self.screen.cursor.map_or((0, 0, 1), |cursor| {
+            let (col, cols) = cursor_block(&self.screen, cursor);
+            (cursor.row, col, cols)
+        });
+        Some(Bounds::new(self.origin + point(self.cell.width * col as f32, self.cell.height * row as f32), size(self.cell.width * cols as f32, self.cell.height)))
+    }
+
+    fn character_index_for_point(&mut self, _: Point<Pixels>, _: &mut Window, _: &mut Context<Self>) -> Option<usize> {
+        None
+    }
+
+    fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
+        if let Some(text) = item.text() {
+            self.input(&term_input::paste(&text, &self.screen.modes), cx);
+        }
     }
 }
 
@@ -366,14 +435,40 @@ impl Render for TermView {
         let theme = cx.theme();
         let colors = Colors { fg: theme.foreground, bg: theme.title_bar, family: theme.mono_font_family.clone() };
         let (screen, focused, view) = (self.screen.clone(), self.focus.is_focused(window), cx.entity());
-        let measure = move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
-            let cell = cell_size(window, cx);
-            let grid = ((bounds.size.height / cell.height) as u16, (bounds.size.width / cell.width) as u16);
-            view.update(cx, |view, cx| view.measured(bounds.origin, cell, grid, cx));
-            cell
+        let (focus, marked) = (self.focus.clone(), self.marked.clone());
+        let measure = {
+            let view = view.clone();
+            move |bounds: Bounds<Pixels>, window: &mut Window, cx: &mut App| {
+                let cell = cell_size(window, cx);
+                let grid = ((bounds.size.height / cell.height) as u16, (bounds.size.width / cell.width) as u16);
+                view.update(cx, |view, cx| view.measured(bounds.origin, cell, grid, cx));
+                cell
+            }
         };
         let bg = colors.bg;
-        let draw = move |bounds, cell, window: &mut Window, cx: &mut App| window.with_content_mask(Some(ContentMask { bounds }), |window| paint(bounds, &screen, cell, focused, &colors, window, cx));
+        let draw = move |bounds: Bounds<Pixels>, cell: Size<Pixels>, window: &mut Window, cx: &mut App| {
+            window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
+            window.with_content_mask(Some(ContentMask { bounds }), |window| {
+                paint(bounds, &screen, cell, focused, &colors, window, cx);
+                if let Some(text) = &marked {
+                    let (row, col) = screen.cursor.map_or((0, 0), |cursor| (cursor.row, cursor_block(&screen, cursor).0));
+                    paint_marked(text, bounds.origin + point(cell.width * col as f32, cell.height * row as f32), cell, &colors, window, cx);
+                }
+            });
+            // A press that started here is followed outside the pane too, so the program sees the drag end.
+            let moved = view.clone();
+            window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && moved.read(cx).pressed.is_some() {
+                    moved.update(cx, |view, cx| view.mouse_move(event, window, cx));
+                }
+            });
+            let released = view.clone();
+            window.on_mouse_event(move |event: &MouseUpEvent, phase, window, cx| {
+                if phase == DispatchPhase::Bubble && released.read(cx).pressed == Some(event.button) {
+                    released.update(cx, |view, cx| view.mouse_up(event, window, cx));
+                }
+            });
+        };
         div()
             .id(SharedString::from(format!("term-{}", self.id)))
             .test_support()
@@ -386,8 +481,11 @@ impl Render for TermView {
             .on_action(cx.listener(Self::copy))
             .on_action(cx.listener(Self::paste))
             .on_any_mouse_down(cx.listener(Self::mouse_down))
-            .on_mouse_move(cx.listener(Self::mouse_move))
-            .capture_any_mouse_up(cx.listener(Self::mouse_up))
+            .on_mouse_move(cx.listener(|this, event, window, cx| {
+                if this.pressed.is_none() {
+                    this.mouse_move(event, window, cx);
+                }
+            }))
             .on_scroll(cx.listener(Self::scroll))
             .child(canvas(measure, draw).size_full())
     }
@@ -458,6 +556,49 @@ mod tests {
         let weak = model.downgrade();
         let (view, cx) = cx.add_window_view(|_, cx| TermView::new(7, weak, cx));
         (model, view, cx)
+    }
+
+    fn typed(typed: &std::sync::Mutex<Vec<(u32, Vec<u8>)>>) -> Vec<String> {
+        typed.lock().unwrap().iter().map(|(_, bytes)| String::from_utf8_lossy(bytes).into_owned()).collect()
+    }
+
+    #[gpui_kit::test]
+    fn composed_text_is_sent_once_it_is_committed(cx: &mut TestAppContext) {
+        let (link, _, input) = pulpo_server::client::recorder_with_input();
+        let (_model, view, cx) = open(cx, Some(link));
+        view.update_in(cx, |v, window, cx| {
+            v.replace_and_mark_text_in_range(None, "´", None, window, cx);
+            assert_eq!(v.marked_text_range(window, cx), Some(0..1));
+            v.replace_and_mark_text_in_range(None, "ni", None, window, cx);
+            v.replace_text_in_range(None, "é你", window, cx);
+            assert_eq!(v.marked_text_range(window, cx), None);
+        });
+        assert_eq!(typed(&input), ["é你"]);
+    }
+
+    #[gpui_kit::test]
+    fn plain_keys_go_through_the_input_handler_once_and_control_keys_through_key_down(cx: &mut TestAppContext) {
+        let (link, _, input) = pulpo_server::client::recorder_with_input();
+        let (_model, view, cx) = open(cx, Some(link));
+        cx.update(|window, cx| {
+            window.focus(&view.focus_handle(cx), cx);
+            window.render_frame(cx);
+            for key in ["a", "shift-b", "space", "ctrl-c", "up", "alt-f"] {
+                window.press(key, cx);
+            }
+        });
+        assert_eq!(typed(&input), ["a", "B", " ", "\x03", "\x1b[A", "\x1bf"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_huge_paste_goes_out_in_frames_the_server_accepts(cx: &mut TestAppContext) {
+        let (link, _, input) = pulpo_server::client::recorder_with_input();
+        let (_model, view, cx) = open(cx, Some(link));
+        let text = "x".repeat(INPUT_CHUNK * 2 + 10);
+        view.update(cx, |v, cx| v.input(text.as_bytes(), cx));
+        let frames = typed(&input);
+        assert_eq!(frames.iter().map(String::len).collect::<Vec<_>>(), [INPUT_CHUNK, INPUT_CHUNK, 10]);
+        assert!(frames.concat() == text);
     }
 
     #[gpui_kit::test]
