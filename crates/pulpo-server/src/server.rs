@@ -16,13 +16,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
+use crate::chat::ChatEvent;
+use crate::chats::{self, Chats};
 use crate::proto::{self, Frame, TermInfo, ToClient, ToServer};
 use crate::pty::Pty;
 use crate::stopping::Stopping;
 use crate::terminal::{self, Terminal};
 use crate::workspaces::{self, Phase, Workspace};
 use crate::worktree::{self, Worktree};
-use crate::{paths, projects, pty, screen, scripts};
+use crate::{agents, paths, projects, pty, screen, scripts};
 
 /// Bumped when `Resume` changes so that an older server can't read it.
 const RESUME: u32 = 2;
@@ -61,6 +63,7 @@ enum Event {
     Stopped(u64, u64),
     Output(u32, Vec<u8>),
     Eof(u32),
+    Chat(u64, ChatEvent),
 }
 
 /// Ends the creation even when its thread panics: `creating` must come back to zero.
@@ -89,6 +92,7 @@ struct Client {
     stream: UnixStream,
     queued: Arc<AtomicUsize>,
     watching: Vec<u32>,
+    showing: Option<u64>,
 }
 
 struct Live {
@@ -153,6 +157,7 @@ struct Server {
     listener: RawFd,
     upgrade: Option<(u64, PathBuf)>,
     kept: Vec<Reopen>,
+    chats: Chats,
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -229,6 +234,7 @@ fn start() -> Result<()> {
     eprintln!("pulpo-desktop server started, pid {}", std::process::id());
     let (mut server, rx) = Server::new(lock, listener)?;
     server.reopen();
+    server.broadcast();
     server.serve(&rx);
     Ok(())
 }
@@ -267,6 +273,7 @@ fn resume(file: &Path) -> Result<()> {
     remove_buffer_files();
     let (scripts, terminals) = (server.scripts.len(), server.terminals.len());
     eprintln!("pulpo-desktop server upgraded, pid {}, {scripts} script(s) kept, {terminals} terminal(s) kept", std::process::id());
+    server.broadcast();
     server.serve(&rx);
     Ok(())
 }
@@ -291,6 +298,7 @@ impl Server {
                 }
             }
         });
+        let chat_tx = tx.clone();
         let idle = std::env::var("PULPO_DESKTOP_SERVER_IDLE_SECS").ok().and_then(|s| s.parse().ok()).map_or(IDLE, Duration::from_secs);
         let server = Server {
             clients: Vec::new(),
@@ -312,6 +320,9 @@ impl Server {
             listener: fd,
             upgrade: None,
             kept: Vec::new(),
+            chats: Chats::new(move |workspace, event| {
+                let _ = chat_tx.send(Event::Chat(workspace, event));
+            }),
         };
         Ok((server, rx))
     }
@@ -338,9 +349,14 @@ impl Server {
                 && self.stopping.is_empty()
                 && self.deleting.is_empty()
                 && self.terminals.iter().all(|t| t.stopping.is_none())
+                && self.upgrade.is_some()
+                // shortcut: an upgrade restarts the agents and ends their turns, hand their pipes over to keep them running.
+                && self.chats.hold()
                 && let Some((client, exe)) = self.upgrade.take()
             {
                 let error = self.upgrade_to(&exe, rx);
+                self.chats.release();
+                self.broadcast();
                 let _ = fs::remove_file(dir().join("upgrade.json"));
                 remove_buffer_files();
                 eprintln!("upgrade to {} failed: {error:#}", exe.display());
@@ -356,8 +372,10 @@ impl Server {
             }
             self.frames();
             self.push_terminals();
+            self.push_chats();
             if !self.clients.is_empty()
                 || !self.terminals.is_empty()
+                || self.chats.running().next().is_some()
                 || !self.scripts.is_empty()
                 || self.creating > 0
                 || !self.stopping.is_empty()
@@ -428,6 +446,7 @@ impl Server {
                 self.stopping.retain(|&(s, _)| s != id);
                 self.request(client, ToServer::Delete { id });
             }
+            Event::Chat(workspace, event) => self.chats.event(workspace, event),
         }
     }
 
@@ -441,6 +460,9 @@ impl Server {
                 if protocol == proto::PROTOCOL {
                     self.send(client, &ToClient::Workspaces { list: workspaces::all() });
                     self.send(client, &ToClient::Terminals { list: self.terminals.iter().map(Live::info).collect() });
+                    let names = agents::load().map(|list| list.into_iter().map(|a| a.name).collect()).unwrap_or_default();
+                    self.send(client, &ToClient::Agents { names });
+                    self.send(client, &ToClient::Chats { list: self.chats.info(), upgrade_waiting: 0 });
                 }
             }
             ToServer::Spawn { workspace, rows, cols } => match self.spawn(workspace, rows, cols) {
@@ -475,7 +497,24 @@ impl Server {
                 self.send(client, &ToClient::Error { message: "The Pulpo app server is already running this build or newer.".into() });
             }
             ToServer::Upgrade { exe } => self.upgrade = Some((client, exe)),
-            ToServer::Create { repo, name, branch, isolated: true } => {
+            ToServer::Chat { workspace } => {
+                self.push_chats();
+                if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
+                    c.showing = workspace;
+                }
+                if let Some(workspace) = workspace {
+                    self.send(client, &ToClient::Transcript { workspace, entries: self.chats.transcript(workspace) });
+                }
+            }
+            request @ (ToServer::Prompt { .. }
+            | ToServer::Cancel { .. }
+            | ToServer::Answer { .. }
+            | ToServer::SetMode { .. }
+            | ToServer::SetOption { .. }
+            | ToServer::NewSession { .. }
+            | ToServer::ChatSeen { .. }
+            | ToServer::RetryChat { .. }) => self.chats.request(request),
+            ToServer::Create { repo, name, branch, isolated: true, agent } => {
                 self.creating += 1;
                 let tx = self.events.clone();
                 std::thread::spawn(move || {
@@ -486,8 +525,9 @@ impl Server {
                             let _ = tx.send(Event::Reserved);
                         })
                     });
-                    if made.is_ok() {
+                    if let Ok((ws, _)) = &made {
                         projects::register(&repo);
+                        chats::choose(ws.id, agent);
                     }
                     creation.made = Some(made.map(Box::new).map_err(|e| format!("{e:#}")));
                 });
@@ -502,9 +542,10 @@ impl Server {
     fn change(&mut self, client: u64, request: ToServer) -> Result<()> {
         let find = |id| workspaces::all().into_iter().find(|w| w.id == id).with_context(|| format!("no workspace {id}"));
         match request {
-            ToServer::Create { repo, .. } => {
-                workspaces::add_folder(&repo)?;
+            ToServer::Create { repo, agent, .. } => {
+                let ws = workspaces::add_folder(&repo)?;
                 projects::register(&repo);
+                chats::choose(ws.id, agent);
             }
             ToServer::Rename { id, label } => workspaces::rename(id, &label)?,
             ToServer::Delete { id } => {
@@ -512,7 +553,8 @@ impl Server {
                 let open: Vec<u32> = self.terminals.iter().filter(|t| t.terminal.workspace == id).map(|t| t.terminal.id).collect();
                 open.into_iter().for_each(|t| self.close(t));
                 self.push_terminals();
-                if self.terminals.iter().any(|t| t.terminal.workspace == id) {
+                self.chats.stop(id);
+                if self.terminals.iter().any(|t| t.terminal.workspace == id) || self.chats.running().any(|w| w == id) {
                     if !self.deleting.contains(&(client, id)) {
                         self.deleting.push((client, id));
                     }
@@ -545,7 +587,16 @@ impl Server {
             | ToServer::Scroll { .. }
             | ToServer::Select { .. }
             | ToServer::ClearSelection { .. }
-            | ToServer::Copy { .. } => {}
+            | ToServer::Copy { .. }
+            | ToServer::Chat { .. }
+            | ToServer::Prompt { .. }
+            | ToServer::Cancel { .. }
+            | ToServer::Answer { .. }
+            | ToServer::SetMode { .. }
+            | ToServer::SetOption { .. }
+            | ToServer::NewSession { .. }
+            | ToServer::ChatSeen { .. }
+            | ToServer::RetryChat { .. } => {}
         }
         Ok(())
     }
@@ -865,7 +916,8 @@ impl Server {
             t.stopping.is_some() || t.exited.is_none_or(|at| !t.eof && at.elapsed() < Duration::from_secs(1))
         });
         self.push_terminals();
-        let ready: Vec<(u64, u64)> = self.deleting.extract_if(.., |(_, ws)| !self.terminals.iter().any(|t| t.terminal.workspace == *ws)).collect();
+        let ready: Vec<(u64, u64)> =
+            self.deleting.extract_if(.., |(_, ws)| !self.terminals.iter().any(|t| t.terminal.workspace == *ws) && !self.chats.running().any(|w| w == *ws)).collect();
         for (client, id) in ready {
             self.request(client, ToServer::Delete { id });
         }
@@ -880,8 +932,24 @@ impl Server {
         }
     }
 
+    fn push_chats(&mut self) {
+        for (workspace, entry) in self.chats.drain() {
+            let frame = proto::encode(&ToClient::ChatEntry { workspace, entry });
+            for i in (0..self.clients.len()).rev() {
+                if self.clients[i].showing == Some(workspace) {
+                    self.deliver(i, frame.clone());
+                }
+            }
+        }
+        if let Some(list) = self.chats.changed() {
+            self.send_all(proto::encode(&ToClient::Chats { list, upgrade_waiting: 0 }));
+        }
+    }
+
     fn broadcast(&mut self) {
-        self.send_all(proto::encode(&ToClient::Workspaces { list: workspaces::all() }));
+        let list = workspaces::all();
+        self.chats.sync(&list);
+        self.send_all(proto::encode(&ToClient::Workspaces { list }));
     }
 
     fn send_all(&mut self, frame: Vec<u8>) {
@@ -914,7 +982,7 @@ impl Server {
             }
             let _ = tx.send(Event::Disconnected(id));
         });
-        self.clients.push(Client { id, frames, stream, queued, watching: Vec::new() });
+        self.clients.push(Client { id, frames, stream, queued, watching: Vec::new(), showing: None });
     }
 
     fn send(&mut self, client: u64, message: &ToClient) {

@@ -5,9 +5,11 @@ use std::path::PathBuf;
 
 use serde::{Deserialize, Serialize};
 
+use crate::acp;
+use crate::transcript::{Entry, Image};
 use crate::workspaces::Workspace;
 
-pub const PROTOCOL: u32 = 2;
+pub const PROTOCOL: u32 = 3;
 const MAX_FRAME: usize = 64 << 20;
 
 const JSON: u8 = 0;
@@ -19,7 +21,7 @@ const INPUT: u8 = 2;
 pub enum ToServer {
     Hello { protocol: u32 },
     Upgrade { exe: PathBuf },
-    Create { repo: PathBuf, name: String, branch: Option<String>, isolated: bool },
+    Create { repo: PathBuf, name: String, branch: Option<String>, isolated: bool, #[serde(default)] agent: Option<String> },
     Delete { id: u64 },
     Rename { id: u64, label: String },
     Spawn { workspace: u64, rows: u16, cols: u16 },
@@ -33,6 +35,16 @@ pub enum ToServer {
     Select { id: u32, kind: SelectKind, start: (i32, u16), end: (i32, u16) },
     ClearSelection { id: u32 },
     Copy { id: u32 },
+    /// The chat this app shows.
+    Chat { workspace: Option<u64> },
+    Prompt { workspace: u64, text: String, images: Vec<Image>, files: Vec<PathBuf> },
+    Cancel { workspace: u64 },
+    Answer { workspace: u64, request: u64, option: Option<String> },
+    SetMode { workspace: u64, mode: String },
+    SetOption { workspace: u64, option: String, value: String },
+    NewSession { workspace: u64 },
+    ChatSeen { workspace: u64 },
+    RetryChat { workspace: u64 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -52,6 +64,37 @@ pub enum ToClient {
     Terminals { list: Vec<TermInfo> },
     Spawned { workspace: u64, id: u32 },
     Copied { id: u32, text: String },
+    Agents { names: Vec<String> },
+    Chats { list: Vec<ChatInfo>, upgrade_waiting: u32 },
+    Transcript { workspace: u64, entries: Vec<Entry> },
+    ChatEntry { workspace: u64, entry: Entry },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum ChatStatus {
+    Starting,
+    Working,
+    Waiting,
+    ToRead,
+    Quiet,
+    Failed,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct ChatInfo {
+    pub workspace: u64,
+    pub agent: String,
+    pub status: ChatStatus,
+    pub session: Option<String>,
+    pub read_only: bool,
+    pub error: Option<String>,
+    pub queued: u32,
+    pub commands: Vec<acp::AvailableCommand>,
+    pub modes: Option<acp::SessionModeState>,
+    pub options: Vec<acp::SessionConfigOption>,
+    /// The agent's CLI command on this session, from `agents.toml`'s `resume`.
+    pub resume: Option<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

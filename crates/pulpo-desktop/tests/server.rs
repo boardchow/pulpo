@@ -58,7 +58,7 @@ fn wait_for_none(conn: &mut common::Conn) {
 }
 
 fn create(conn: &mut common::Conn, repo: &Path, name: &str) {
-    conn.send(&ToServer::Create { repo: repo.to_path_buf(), name: name.into(), branch: None, isolated: true });
+    conn.send(&ToServer::Create { repo: repo.to_path_buf(), name: name.into(), branch: None, isolated: true, agent: None });
 }
 
 fn stop(mut server: Child, conn: common::Conn, state: &Path) {
@@ -159,7 +159,7 @@ fn folder_workspaces_come_and_go_without_touching_the_repo() {
     let repo = common::repo_with_origin(&state.join("code"));
     let server = common::serve(&state);
     let mut conn = common::Conn::open(&common::sock(&state));
-    conn.send(&ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false });
+    conn.send(&ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false, agent: None });
     let ws = wait_for(&mut conn, |w| w.kind == Kind::Folder);
     assert_eq!(ws.root, repo);
     conn.send(&ToServer::Rename { id: ws.id, label: "Questions".into() });
@@ -178,7 +178,7 @@ fn every_app_sees_a_change_made_from_another() {
     let mut a = common::Conn::open(&common::sock(&state));
     let mut b = common::Conn::open(&common::sock(&state));
     assert_eq!(b.until(|m| matches!(m, ToClient::Workspaces { .. })), ToClient::Workspaces { list: vec![] });
-    a.send(&ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false });
+    a.send(&ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false, agent: None });
     let ws = wait_for(&mut b, |w| w.kind == Kind::Folder);
     a.send(&ToServer::Rename { id: ws.id, label: "Questions".into() });
     wait_for(&mut b, |w| w.label == "Questions");
@@ -304,7 +304,7 @@ fn a_new_workspace_shows_at_once_while_git_works_without_holding_up_others() {
     common::tool(&repo.join(".git/hooks"), "post-checkout", "sleep 3");
     let server = common::serve(&state);
     let mut conn = common::Conn::open(&common::sock(&state));
-    conn.send(&ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false });
+    conn.send(&ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false, agent: None });
     let folder = wait_for(&mut conn, |w| w.kind == Kind::Folder);
     let started = Instant::now();
     create(&mut conn, &repo, "one");
@@ -383,7 +383,7 @@ fn folder(conn: &mut common::Conn, state: &Path) -> Workspace {
     let repo = state.join("code/shop");
     std::fs::create_dir_all(&repo).unwrap();
     common::git(&repo, &["init", "-q"]);
-    conn.send(&ToServer::Create { repo, name: String::new(), branch: None, isolated: false });
+    conn.send(&ToServer::Create { repo, name: String::new(), branch: None, isolated: false, agent: None });
     wait_for(conn, |w| w.kind == Kind::Folder)
 }
 

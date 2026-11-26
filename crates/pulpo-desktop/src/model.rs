@@ -120,6 +120,7 @@ impl Model {
                 }
             }
             Event::Message(ToClient::Copied { text, .. }) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
+            Event::Message(ToClient::Agents { .. } | ToClient::Chats { .. } | ToClient::Transcript { .. } | ToClient::ChatEntry { .. }) => {}
             Event::Screen(id, frame) => {
                 if let Some(view) = self.views.get(&id) {
                     view.update(cx, |view, cx| {

@@ -2,6 +2,7 @@ pub use agent_client_protocol::v1::schema as acp;
 
 pub mod agents;
 pub mod chat;
+pub mod chats;
 pub mod client;
 pub mod git;
 pub mod paths;

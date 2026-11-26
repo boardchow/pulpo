@@ -110,6 +110,11 @@ pub fn serve_command(state: &Path, path: &str) -> Command {
     let shell = state.join("login-shell");
     let interactive = "[ $# = 1 ] && PS1='pulpo$ ' BASH_SILENCE_DEPRECATION_WARNING=1 exec /bin/sh -i";
     tool(state, "login-shell", &format!("export PATH=\"{}:$PATH\"\n{interactive}\nexec /bin/sh -c \"$4\"", state.join("login-bin").display()));
+    // Not the default agent, which npx downloads.
+    if !state.join("config/pulpo-desktop/agents.toml").exists() {
+        std::fs::create_dir_all(state.join("config/pulpo-desktop")).unwrap();
+        std::fs::write(state.join("config/pulpo-desktop/agents.toml"), "[[agent]]\nname = \"None\"\ncommand = \"/nonexistent/agent\"\n").unwrap();
+    }
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pulpo-desktop"));
     cmd.arg("serve")
         .env_remove("PULPO_DESKTOP_TAB")

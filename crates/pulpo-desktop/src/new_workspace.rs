@@ -97,10 +97,10 @@ impl Form {
                 None => Err(("form-error", NOT_CONNECTED)),
                 Some(link) => {
                     let (message, label) = if self.isolated {
-                        (ToServer::Create { repo: repo.clone(), name: name.clone(), branch: (!branch.is_empty()).then_some(branch), isolated: true }, name)
+                        (ToServer::Create { repo: repo.clone(), name: name.clone(), branch: (!branch.is_empty()).then_some(branch), isolated: true, agent: None }, name)
                     } else {
                         let label = repo.file_name().unwrap_or_default().to_string_lossy().into_owned();
-                        (ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false }, label)
+                        (ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false, agent: None }, label)
                     };
                     link.send(&message);
                     Ok((repo, label))
@@ -216,7 +216,7 @@ mod tests {
             window.click("create", cx);
         })
         .unwrap();
-        assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: "fix-login".into(), branch: None, isolated: true }));
+        assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: "fix-login".into(), branch: None, isolated: true, agent: None }));
         assert_eq!(model.read_with(cx, |m, _| m.pending.clone()), Some(("/code/shop".into(), "fix-login".into())));
     }
 
@@ -242,7 +242,7 @@ mod tests {
             window.click("create", cx);
         })
         .unwrap();
-        assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: String::new(), branch: None, isolated: false }));
+        assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: String::new(), branch: None, isolated: false, agent: None }));
         assert_eq!(model.read_with(cx, |m, _| m.pending.clone()), Some(("/code/shop".into(), "shop".into())));
     }
 
