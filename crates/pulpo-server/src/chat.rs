@@ -97,6 +97,7 @@ impl Chat {
             let transport = ByteStreams::new(Unblock::new(stdin), Unblock::new(stdout));
             let outcome = smol::block_on(connect(transport, cwd, restore, &rx, emit.clone()));
             let stopped = matches!(outcome, Ok(true)) || std::iter::from_fn(|| rx.try_recv().ok()).any(|c| matches!(c, Command::Stop));
+            drop(rx);
             server::stop(pid);
             let tail = tail(&log);
             let error = match outcome {
@@ -112,8 +113,7 @@ impl Chat {
 
     pub fn send(&self, command: Command) {
         let stop = matches!(command, Command::Stop);
-        let _ = self.commands.try_send(command);
-        if stop {
+        if self.commands.try_send(command).is_ok() && stop {
             unsafe { libc::kill(-self.pid, libc::SIGTERM) };
         }
     }
@@ -191,7 +191,7 @@ async fn run(
         Some((id, _)) => (id, true, None, None),
     };
     emit(ChatEvent::Ready { session: session.clone(), read_only, modes, options: options.unwrap_or_default() });
-    // shortcut: one turn at a time, the server holds later prompts until this one's Ended.
+    // shortcut: a Prompt during a turn drops it without Ended, queue here if the server stops queuing.
     let mut turn: Option<future::Boxed<Result<acp::PromptResponse, Error>>> = None;
     loop {
         let step = async {
@@ -209,6 +209,7 @@ async fn run(
         match step {
             Step::Turn(result) => {
                 turn = None;
+                drop_waiting(waiting, emit);
                 let (stop_reason, error) = match result {
                     Ok(response) => (Some(response.stop_reason), None),
                     Err(e) => (None, Some(e.to_string())),
@@ -222,10 +223,7 @@ async fn run(
             }
             Step::Command(Some(Command::Cancel)) => {
                 let _ = cx.send_notification(acp::CancelNotification::new(session.clone()));
-                for (request, responder) in waiting.lock().unwrap().drain() {
-                    let _ = responder.respond(acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Cancelled));
-                    emit(ChatEvent::Entry(Entry::Answered { request, option: None }));
-                }
+                drop_waiting(waiting, emit);
             }
             Step::Command(Some(Command::Answer { request, option })) => {
                 let Some(responder) = waiting.lock().unwrap().remove(&request) else { continue };
@@ -236,11 +234,13 @@ async fn run(
                 let _ = responder.respond(acp::RequestPermissionResponse::new(outcome));
                 emit(ChatEvent::Entry(Entry::Answered { request, option }));
             }
+            // shortcut: a refused mode or option only reaches the server log, show it in the chat if agents refuse in practice.
             Step::Command(Some(Command::SetMode(mode))) => {
                 let (sent, emit) = (cx.send_request(acp::SetSessionModeRequest::new(session.clone(), mode.clone())), emit.clone());
                 let _ = cx.spawn(async move {
-                    if sent.block_task().await.is_ok() {
-                        emit(ChatEvent::Info(acp::SessionUpdate::CurrentModeUpdate(acp::CurrentModeUpdate::new(mode))));
+                    match sent.block_task().await {
+                        Ok(_) => emit(ChatEvent::Info(acp::SessionUpdate::CurrentModeUpdate(acp::CurrentModeUpdate::new(mode)))),
+                        Err(e) => eprintln!("the agent refused mode {mode}: {e}"),
                     }
                     Ok(())
                 });
@@ -249,13 +249,21 @@ async fn run(
                 let value = acp::SessionConfigValueId::new(value);
                 let (sent, emit) = (cx.send_request(acp::SetSessionConfigOptionRequest::new(session.clone(), option, value)), emit.clone());
                 let _ = cx.spawn(async move {
-                    if let Ok(set) = sent.block_task().await {
-                        emit(ChatEvent::Info(acp::SessionUpdate::ConfigOptionUpdate(acp::ConfigOptionUpdate::new(set.config_options))));
+                    match sent.block_task().await {
+                        Ok(set) => emit(ChatEvent::Info(acp::SessionUpdate::ConfigOptionUpdate(acp::ConfigOptionUpdate::new(set.config_options)))),
+                        Err(e) => eprintln!("the agent refused an option: {e}"),
                     }
                     Ok(())
                 });
             }
         }
+    }
+}
+
+fn drop_waiting(waiting: &Waiting, emit: &Emit) {
+    for (request, responder) in waiting.lock().unwrap().drain() {
+        let _ = responder.respond(acp::RequestPermissionResponse::new(acp::RequestPermissionOutcome::Cancelled));
+        emit(ChatEvent::Entry(Entry::Answered { request, option: None }));
     }
 }
 

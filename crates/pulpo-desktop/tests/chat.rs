@@ -1,7 +1,7 @@
 mod common;
 
 use std::path::PathBuf;
-use std::sync::mpsc::{self, Receiver};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
 
 use pulpo_server::acp;
@@ -57,6 +57,14 @@ impl Fake {
         }
     }
 
+    fn permission(&self) -> u64 {
+        loop {
+            if let Entry::Permission { request, .. } = self.entry() {
+                return request;
+            }
+        }
+    }
+
     fn until_ended(&self) -> Vec<Entry> {
         let mut entries = vec![];
         loop {
@@ -74,8 +82,13 @@ impl Drop for Fake {
     fn drop(&mut self) {
         self.chat.send(Command::Stop);
         let end = Instant::now() + Duration::from_secs(5);
-        let exited = std::iter::from_fn(|| self.events.recv_timeout(end.saturating_duration_since(Instant::now())).ok())
-            .any(|e| matches!(e, ChatEvent::Exited { .. }));
+        let exited = loop {
+            match self.events.recv_timeout(end.saturating_duration_since(Instant::now())) {
+                Ok(ChatEvent::Exited { .. }) | Err(RecvTimeoutError::Disconnected) => break true,
+                Err(RecvTimeoutError::Timeout) => break false,
+                Ok(_) => {}
+            }
+        };
         if !exited {
             let _ = std::process::Command::new("kill").args(["-9", &format!("-{}", self.chat.pid)]).status();
         }
@@ -112,6 +125,7 @@ fn a_permission_waits_for_its_answer() {
     }
     fake.chat.send(Command::Answer { request, option: Some("allow".into()) });
     let entries = fake.until_ended();
+    assert!(entries.contains(&Entry::Answered { request, option: Some("allow".into()) }), "{entries:?}");
     let completed = entries.iter().any(|e| {
         matches!(e, Entry::Update { update: acp::SessionUpdate::ToolCallUpdate(u) } if u.fields.status == Some(acp::ToolCallStatus::Completed))
     });
@@ -166,4 +180,15 @@ fn a_crash_ends_the_turn_and_exits_with_its_stderr() {
         }
     };
     assert_eq!(error.as_deref(), Some("boom"));
+}
+
+#[test]
+fn a_turn_ending_drops_its_pending_permission() {
+    let fake = fake(&[], Start::New);
+    fake.ready();
+    fake.chat.send(prompt("ask"));
+    let request = fake.permission();
+    std::process::Command::new("kill").args(["-9", &fake.chat.pid.to_string()]).status().unwrap();
+    let entries = fake.until_ended();
+    assert!(matches!(&entries[..], [.., Entry::Answered { request: r, option: None }, Entry::Ended { error: Some(_), .. }] if *r == request), "{entries:?}");
 }

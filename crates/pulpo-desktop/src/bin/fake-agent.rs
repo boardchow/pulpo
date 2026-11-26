@@ -40,7 +40,8 @@ fn main() {
         let (id, params) = (&message["id"], &message["params"]);
         let session = &params["sessionId"];
         let Some(method) = message["method"].as_str() else {
-            let (Some((prompt, session)), Some(outcome)) = (turn.take(), message["result"]["outcome"].as_object()) else { continue };
+            let Some(outcome) = message["result"]["outcome"].as_object() else { continue };
+            let Some((prompt, session)) = turn.take() else { continue };
             if outcome.get("optionId") == Some(&json!("allow")) {
                 update(&session, json!({
                     "sessionUpdate": "tool_call_update", "toolCallId": "t1", "status": "completed",
