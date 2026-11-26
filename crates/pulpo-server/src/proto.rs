@@ -6,10 +6,11 @@ use std::path::PathBuf;
 use serde::{Deserialize, Serialize};
 
 use crate::acp;
+use crate::changes::Comment;
 use crate::transcript::{Entry, Image};
 use crate::workspaces::Workspace;
 
-pub const PROTOCOL: u32 = 3;
+pub const PROTOCOL: u32 = 4;
 const MAX_FRAME: usize = 64 << 20;
 
 const JSON: u8 = 0;
@@ -48,6 +49,8 @@ pub enum ToServer {
     RetryChat { workspace: u64 },
     /// With `edit`, the prompt comes back as `Unqueued` to this app alone.
     Unqueue { workspace: u64, id: u64, edit: bool },
+    /// Replaces the workspace's comments; an empty list removes them.
+    Comments { workspace: u64, list: Vec<Comment> },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -72,6 +75,7 @@ pub enum ToClient {
     Transcript { workspace: u64, entries: Vec<Entry>, #[serde(default)] skipped: usize },
     ChatEntry { workspace: u64, entry: Entry },
     Unqueued { workspace: u64, text: String, files: Vec<PathBuf>, images: Vec<Image> },
+    Comments { workspace: u64, list: Vec<Comment> },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]

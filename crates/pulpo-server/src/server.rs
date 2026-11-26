@@ -1,3 +1,4 @@
+use std::collections::HashMap;
 use std::convert::Infallible;
 use std::fs::{self, File};
 use std::io::{self, Read, Write};
@@ -17,6 +18,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::chat::ChatEvent;
+use crate::changes::Comment;
 use crate::chats::{self, Chats, SavedChat};
 use crate::proto::{self, Frame, TermInfo, ToClient, ToServer};
 use crate::pty::Pty;
@@ -158,6 +160,7 @@ struct Server {
     upgrade: Option<(u64, PathBuf)>,
     kept: Vec<Reopen>,
     chats: Chats,
+    comments: HashMap<u64, Vec<Comment>>,
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -181,6 +184,8 @@ struct Resume {
     terminals: Vec<SavedTerminal>,
     #[serde(default)]
     chats: Vec<SavedChat>,
+    #[serde(default)]
+    comments: Vec<(u64, Vec<Comment>)>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -271,6 +276,7 @@ fn resume(file: &Path) -> Result<()> {
     let (mut server, rx) = Server::new(lock, listener)?;
     server.scripts = saved.scripts;
     server.next_terminal = saved.next_terminal.max(1);
+    server.comments = saved.comments.into_iter().collect();
     for (pty, t) in kept {
         let mut terminal = Terminal::new(t.id, t.tag, t.workspace, t.cwd, pty, t.rows, t.cols);
         terminal.replay(&fs::read(&t.buffer_file).unwrap_or_default(), t.modes);
@@ -336,6 +342,7 @@ impl Server {
             chats: Chats::new(move |workspace, event| {
                 let _ = chat_tx.send(Event::Chat(workspace, event));
             }),
+            comments: HashMap::new(),
         };
         Ok((server, rx))
     }
@@ -468,6 +475,9 @@ impl Server {
                     self.send(client, &ToClient::Terminals { list: self.terminals.iter().map(Live::info).collect() });
                     let names = agents::load().map(|list| list.into_iter().map(|a| a.name).collect()).unwrap_or_default();
                     self.send(client, &ToClient::Agents { names });
+                    for (workspace, list) in self.comments.clone() {
+                        self.send(client, &ToClient::Comments { workspace, list });
+                    }
                     self.send(client, &ToClient::Chats { list: self.chats.info(), upgrade_waiting: self.upgrade_waiting() });
                 }
             }
@@ -507,6 +517,16 @@ impl Server {
                 self.send(client, &ToClient::Error { message: "The Pulpo app server is already running this build or newer.".into() });
             }
             ToServer::Upgrade { exe } => self.upgrade = Some((client, exe)),
+            ToServer::Comments { workspace, list } => {
+                if workspaces::all().iter().any(|w| w.id == workspace) {
+                    if list.is_empty() {
+                        self.comments.remove(&workspace);
+                    } else {
+                        self.comments.insert(workspace, list.clone());
+                    }
+                    self.send_all(proto::encode(&ToClient::Comments { workspace, list }));
+                }
+            }
             ToServer::Chat { workspace } => {
                 self.push_chats();
                 if let Some(c) = self.clients.iter_mut().find(|c| c.id == client) {
@@ -619,7 +639,8 @@ impl Server {
             | ToServer::NewSession { .. }
             | ToServer::ChatSeen { .. }
             | ToServer::RetryChat { .. }
-            | ToServer::Unqueue { .. } => {}
+            | ToServer::Unqueue { .. }
+            | ToServer::Comments { .. } => {}
         }
         Ok(())
     }
@@ -759,7 +780,7 @@ impl Server {
             terminals.push(SavedTerminal { id: t.id, tag: t.tag.clone(), workspace: t.workspace, cwd: t.cwd.clone(), title: t.title.clone(), unread: t.unread, master, pid, rows, cols, buffer_file, modes: Some(t.modes()) });
         }
         let (lock, listener, scripts, next_terminal) = (self.lock.as_raw_fd(), self.listener, self.scripts.clone(), self.next_terminal);
-        let saved = Resume { version: RESUME, lock, listener, scripts, next_terminal, terminals, chats: chats.to_vec() };
+        let saved = Resume { version: RESUME, lock, listener, scripts, next_terminal, terminals, chats: chats.to_vec(), comments: self.comments.clone().into_iter().collect() };
         let file = dir().join("upgrade.json");
         write_private(&file, &serde_json::to_vec(&saved)?)?;
         // A build that can't read it would lose track of the running scripts and terminals: check first.
@@ -1014,6 +1035,7 @@ impl Server {
         let read = workspaces::load();
         if let Ok(list) = &read {
             self.chats.sync(list);
+            self.comments.retain(|id, _| list.iter().any(|w| w.id == *id));
         }
         self.send_all(proto::encode(&ToClient::Workspaces { list: read.unwrap_or_default() }));
     }

@@ -1002,3 +1002,52 @@ fn run_never_types_into_another_workspace() {
     close(&mut conn, &[theirs, id]);
     stop(server, conn, &state);
 }
+
+fn comment() -> pulpo_server::changes::Comment {
+    pulpo_server::changes::Comment { id: 1, path: "src/main.rs".into(), deleted: false, first: 2, last: 3, text: "Why?".into(), code: vec!["a".into()], outdated: false }
+}
+
+fn comments_on_hello(state: &Path) -> Vec<ToClient> {
+    let mut conn = common::Conn::open(&common::sock(state));
+    conn.until(|m| matches!(m, ToClient::Agents { .. }));
+    let mut found = Vec::new();
+    loop {
+        match conn.until(|m| matches!(m, ToClient::Comments { .. } | ToClient::Chats { .. })) {
+            ToClient::Chats { .. } => return found,
+            message => found.push(message),
+        }
+    }
+}
+
+#[test]
+fn comments_reach_every_app_and_go_with_their_workspace() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let mut a = common::Conn::open(&common::sock(&state));
+    let mut b = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut a, &state);
+    let told = ToClient::Comments { workspace: ws.id, list: vec![comment()] };
+    a.send(&ToServer::Comments { workspace: ws.id, list: vec![comment()] });
+    assert_eq!(a.until(|m| matches!(m, ToClient::Comments { .. })), told);
+    assert_eq!(b.until(|m| matches!(m, ToClient::Comments { .. })), told);
+    assert_eq!(comments_on_hello(&state), vec![told]);
+    a.send(&ToServer::Delete { id: ws.id });
+    wait_for_none(&mut a);
+    assert_eq!(comments_on_hello(&state), vec![]);
+    drop(b);
+    stop(server, a, &state);
+}
+
+#[test]
+fn comments_survive_an_upgrade() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    conn.send(&ToServer::Comments { workspace: ws.id, list: vec![comment()] });
+    conn.until(|m| matches!(m, ToClient::Comments { .. }));
+    common::upgrade(&mut conn, &state);
+    assert_eq!(comments_on_hello(&state), vec![ToClient::Comments { workspace: ws.id, list: vec![comment()] }]);
+    stop(server, conn, &state);
+}

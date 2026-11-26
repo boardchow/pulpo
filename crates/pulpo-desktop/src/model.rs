@@ -5,6 +5,7 @@ use std::time::Duration;
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, Window};
+use pulpo_server::changes::Comment;
 use pulpo_server::client::{self, Event, Link};
 use pulpo_server::proto::{ChatInfo, TermInfo, ToClient, ToServer};
 use pulpo_server::transcript::{Change, Transcript};
@@ -38,6 +39,7 @@ pub struct Model {
     pub new_workspace: bool,
     pub views: HashMap<u32, Entity<TermView>>,
     pub agents: Vec<String>,
+    pub comments: HashMap<u64, Vec<Comment>>,
     pub chats: Vec<ChatInfo>,
     pub upgrade_waiting: u32,
     pub transcript: Option<(u64, Transcript)>,
@@ -136,6 +138,13 @@ impl Model {
             }
             Event::Message(ToClient::Copied { text, .. }) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Event::Message(ToClient::Agents { names }) => self.agents = names,
+            Event::Message(ToClient::Comments { workspace, list }) => {
+                if list.is_empty() {
+                    self.comments.remove(&workspace);
+                } else {
+                    self.comments.insert(workspace, list);
+                }
+            }
             Event::Message(ToClient::Chats { list, upgrade_waiting }) => (self.chats, self.upgrade_waiting) = (list, upgrade_waiting),
             Event::Message(ToClient::Transcript { workspace, entries, skipped }) => {
                 if self.shown_chat == Some(Some(workspace)) {
