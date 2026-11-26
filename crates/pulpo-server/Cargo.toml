@@ -9,6 +9,7 @@ license = "MIT"
 test-support = []
 
 [dependencies]
+alacritty_terminal.workspace = true
 anyhow.workspace = true
 ignore.workspace = true
 libc.workspace = true

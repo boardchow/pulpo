@@ -2,11 +2,13 @@ pub mod client;
 pub mod git;
 pub mod paths;
 pub mod procs;
+pub mod pty;
 pub mod proto;
 pub mod projects;
 pub mod repos;
 pub mod scripts;
 pub mod server;
+pub mod terminal;
 pub mod workspaces;
 pub mod worktree;
 
