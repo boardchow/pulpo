@@ -16,7 +16,7 @@ use std::process::ExitCode;
 
 use gpui_kit::assets::icon_assets;
 use gpui_kit::component::TitleBar;
-use gpui_kit::{AppContext as _, AssetSource, Focusable as _, Bounds, QuitMode, SharedString, Size, WindowBounds, WindowOptions, px, size};
+use gpui_kit::{AppContext as _, AssetSource, Focusable as _, Bounds, QuitMode, SharedString, Size, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 use pulpo_server::{server, workspaces};
 
 use crate::model::Model;
@@ -79,6 +79,8 @@ fn gui() {
         let options = WindowOptions {
             window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1280.), px(800.)), cx))),
             window_min_size: Some(Size { width: px(900.), height: px(560.) }),
+            // The traffic lights are 16px tall.
+            titlebar: Some(TitlebarOptions { traffic_light_position: Some(point(px(14.), (theme::pane_header() - px(16.)) / 2.)), ..TitleBar::title_bar_options() }),
             ..TitleBar::window_options()
         };
         gpui_kit::open_window(options, cx, |window, cx| {

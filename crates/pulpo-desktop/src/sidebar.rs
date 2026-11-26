@@ -97,7 +97,7 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, window: &m
         .aria_label(ws.label.clone())
         .aria_selected(active)
         .on_click(move |_, _, cx| select(&row_model, id, cx))
-        .child(badge(format!("{kind}-{id}"), kind_text, svg().path(kind_icon).size(px(14.)).text_color(muted), None))
+        .child(badge(format!("{kind}-{id}"), kind_text, svg().path(kind_icon).size(px(16.)).text_color(muted), None))
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ws.label.clone()))
         .when_some(status, |el, status| {
             el.child(match status {
@@ -160,8 +160,20 @@ pub fn render(model: &Entity<Model>, collapsed: &[PathBuf], cx: &Context<Shell>)
         .test_support()
         .aria_label("New workspace")
         .on_click(move |_, window, cx| new_workspace::open(new.clone(), window, cx))
+        .group("new-workspace")
         .child(Icon::new(IconName::Plus).size(px(14.)).text_color(cx.theme().muted_foreground))
-        .child("New workspace");
+        .child(div().flex_1().child("New workspace"))
+        .child(
+            div()
+                .id("new-workspace-shortcut")
+                .test_support()
+                .aria_label("\u{2318}N")
+                .invisible()
+                .group_hover("new-workspace", |style| style.visible())
+                .text_size(theme::small_text())
+                .text_color(cx.theme().muted_foreground)
+                .child("\u{2318}N"),
+        );
     Sidebar::new("sidebar").w_full().border_0().header(new_row).children(m.groups().into_iter().enumerate().map(|(ix, (repo, list))| {
         let toggled = repo.clone();
         Group {
@@ -199,6 +211,19 @@ mod tests {
         let bounds = Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model.clone(), cx))).unwrap()).0
+    }
+
+    #[gpui_kit::test]
+    fn new_workspace_shows_its_shortcut_on_hover(cx: &mut TestAppContext) {
+        let (handle, _) = open(cx, Kind::Isolated, Phase::Ready);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(!window.find("new-workspace-shortcut").visible());
+            window.hover("sidebar-new-workspace", cx);
+            assert!(window.find("new-workspace-shortcut").visible());
+            assert_eq!(window.find("new-workspace-shortcut").label(), Some("\u{2318}N"));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

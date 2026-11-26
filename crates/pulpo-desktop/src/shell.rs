@@ -4,7 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, rgb, svg};
+use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, rgb, svg};
 use pulpo_server::workspaces::Phase;
 
 use crate::keys::{NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace};
@@ -13,6 +13,9 @@ use crate::model::Model;
 use crate::new_workspace;
 use crate::setup_log::{self, LogView};
 use crate::sidebar::{self, repo_name};
+
+// Room for the traffic lights when the panel is the only column.
+const TRAFFIC_LIGHTS_INSET: gpui_kit::Pixels = px(80.);
 
 const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, "Arrives in slice 4"), ("Files", LucideIcon::Folder, "Arrives in slice 5"), ("Terminal", LucideIcon::SquareTerminal, "Arrives in slice 2")];
 
@@ -96,6 +99,10 @@ impl Focusable for Shell {
     }
 }
 
+fn top(id: &'static str, bar: TitleBar) -> impl IntoElement {
+    div().id(id).test_support().flex_shrink_0().child(bar.h(crate::theme::pane_header()))
+}
+
 fn placeholder(text: impl Into<SharedString>, cx: &Context<Shell>) -> impl IntoElement {
     v_flex().size_full().items_center().justify_center().text_size(crate::theme::text()).text_color(cx.theme().muted_foreground).child(text.into())
 }
@@ -122,16 +129,16 @@ impl Render for Shell {
                 this.log_open = true;
                 cx.notify();
             })));
-        let chat = match shows_log {
-            Some(ws) => {
-                let close = (ws.phase == Phase::Ready).then(|| {
-                    Button::new("close-log").ghost().small().icon(IconName::Close).on_click(cx.listener(|this, _, _, cx| {
-                        this.log_open = false;
-                        cx.notify();
-                    }))
-                });
-                setup_log::live(ws, self.log.as_ref().map(|(_, view)| view), close, cx)
-            }
+        let close_log = shows_log.filter(|ws| ws.phase == Phase::Ready).map(|_| {
+            Button::new("close-log").ghost().xsmall().icon(Icon::new(IconName::Close).size(px(14.)).text_color(muted)).on_click(cx.listener(|this, _, _, cx| {
+                this.log_open = false;
+                cx.notify();
+            }))
+        });
+        let status = shows_log.map(|ws| setup_log::status(ws, cx));
+        let chat = match &self.log {
+            Some((_, view)) => view.clone().into_any_element(),
+            None if shows_log.is_some() => div().into_any_element(),
             None => placeholder("Chat arrives in slice 3", cx).into_any_element(),
         };
         let m = self.model.read(cx);
@@ -155,15 +162,25 @@ impl Render for Shell {
                 .when_some(branch, |el, branch| el.child(div().ml_1().font_family(cx.theme().mono_font_family.clone()).text_size(crate::theme::small_text()).text_color(muted).child(branch)))
             })
             .when(!m.connected, |el| el.child(div().text_color(muted).child("Connecting\u{2026}")));
+        let hidden = self.layout.panel == Panel::Hidden;
+        let show_panel = hidden.then(|| {
+            Button::new("show-panel").ghost().xsmall().icon(Icon::new(IconName::PanelRightOpen).size(px(14.)).text_color(muted)).tooltip("Show panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Shown, cx)))
+        });
+        let main_row = TitleBar::new().pl_3().pr_2().bg(cx.theme().background).child(title).child(h_flex().gap_2().children(status).children(close_log).children(setup_log_button).children(show_panel));
         let body = if m.workspaces.is_empty() {
             v_flex()
                 .size_full()
+                .child(top("main-header", TitleBar::new().bg(cx.theme().background)))
+                .child(
+                    v_flex()
+                        .flex_1()
                 .items_center()
                 .justify_center()
                 .gap_4()
                 .child(svg().path("pulpo.svg").w(px(96.)).h(px(60.)).text_color(rgb(0x8FA4FF)))
                 .child(div().text_color(muted).child("No workspaces"))
-                .child(Button::new("new-workspace").primary().label("New workspace").on_click(cx.listener(|this, _, window, cx| new_workspace::open(this.model.clone(), window, cx))))
+                .child(Button::new("new-workspace").primary().label("New workspace").on_click(cx.listener(|this, _, window, cx| new_workspace::open(this.model.clone(), window, cx)))),
+                )
                 .into_any_element()
         } else {
             let theme = cx.theme();
@@ -180,6 +197,7 @@ impl Render for Shell {
                     .gap_1p5()
                     .rounded(px(6.))
                     .text_size(crate::theme::small_text())
+                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .map(|el| if active { el.bg(theme.accent).text_color(theme.foreground) } else { el.text_color(theme.muted_foreground).hover(|el| el.text_color(theme.foreground)) })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = ix;
@@ -189,22 +207,14 @@ impl Render for Shell {
                     .child(*label)
             });
             let expanded = self.layout.panel == Panel::Expanded;
-            let panel = v_flex()
-                .size_full()
+            let panel_row = TitleBar::new()
+                .pl(if expanded { TRAFFIC_LIGHTS_INSET } else { px(8.) })
+                .pr_2()
                 .bg(theme.title_bar)
+                .child(h_flex().gap_0p5().children(tabs).child(Button::new("new-terminal").ghost().xsmall().ml_1().icon(Icon::new(IconName::Plus).size(px(14.))).disabled(true)))
                 .child(
                     h_flex()
-                        .id("panel-header")
-                        .test_support()
-                        .px_2()
                         .gap_0p5()
-                        .h(crate::theme::pane_header())
-                        .flex_shrink_0()
-                        .border_b_1()
-                        .border_color(theme.border)
-                        .children(tabs)
-                        .child(Button::new("new-terminal").ghost().xsmall().ml_1().icon(Icon::new(IconName::Plus).size(px(14.))).disabled(true))
-                        .child(div().flex_1())
                         .child(
                             Button::new("expand-panel")
                                 .ghost()
@@ -214,8 +224,10 @@ impl Render for Shell {
                                 .on_click(cx.listener(move |this, _, _, cx| this.set_panel(if expanded { Panel::Shown } else { Panel::Expanded }, cx))),
                         )
                         .child(Button::new("hide-panel").ghost().xsmall().icon(Icon::new(IconName::PanelRightClose).size(px(14.)).text_color(muted)).tooltip("Hide panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Hidden, cx)))),
-                )
-                .child(div().flex_1().child(placeholder(TABS[self.tab].2, cx)));
+                );
+            let panel = v_flex().size_full().bg(theme.title_bar).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(placeholder(TABS[self.tab].2, cx)));
+            let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(theme.sidebar))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, cx)));
+            let chat = v_flex().size_full().child(top("main-header", main_row)).child(div().flex_1().min_h_0().child(chat));
             let size = |ix: usize| self.layout.divider.get(ix).copied().filter(|_| self.layout.divider.len() == 3).map(px);
             let shell = cx.entity();
             if expanded {
@@ -231,7 +243,7 @@ impl Render for Shell {
                             }
                         });
                     })
-                    .child(resizable_panel().size(size(0).unwrap_or(px(220.))).fixed().child(sidebar::render(&self.model, &self.layout.collapsed, cx)))
+                    .child(resizable_panel().size(size(0).unwrap_or(px(220.))).fixed().child(sidebar))
                     .child(resizable_panel().when_some(size(1), |panel, size| panel.size(size)).child(chat))
                     .child(resizable_panel().visible(self.layout.panel == Panel::Shown).when_some(size(2), |panel, size| panel.size(size)).child(panel))
                     .into_any_element()
@@ -247,14 +259,7 @@ impl Render for Shell {
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
-            .child(
-                TitleBar::new().child(title).child(
-                    h_flex().mr_2().gap_1().children(setup_log_button).when(self.layout.panel == Panel::Hidden && !m.workspaces.is_empty(), |el| {
-                        el.child(Button::new("show-panel").ghost().xsmall().icon(Icon::new(IconName::PanelRightOpen).size(px(14.)).text_color(muted)).tooltip("Show panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Shown, cx))))
-                    }),
-                ),
-            )
-            .child(div().flex_1().min_h_0().child(body))
+            .child(body)
     }
 }
 
@@ -325,25 +330,28 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_log_header_lines_up_with_the_panel_tabs(cx: &mut TestAppContext) {
+    fn the_columns_share_one_top_row(cx: &mut TestAppContext) {
         let (handle, _) = open(cx, |log| Phase::SettingUp { pid: 1, log }, Some("a\n"));
-        let (log, panel) = cx
+        let (sidebar, main, panel, status) = cx
             .update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
-                (window.find("log-header").bounds(), window.find("panel-header").bounds())
+                (window.find("sidebar-header").bounds(), window.find("main-header").bounds(), window.find("panel-header").bounds(), window.find("log-header").bounds())
             })
             .unwrap();
-        assert_eq!((log.top(), log.bottom()), (panel.top(), panel.bottom()));
+        assert_eq!((main.top(), main.bottom()), (panel.top(), panel.bottom()));
+        assert_eq!((sidebar.top(), sidebar.bottom()), (panel.top(), panel.bottom()));
+        assert_eq!(main.top(), px(0.));
+        assert!(main.contains(&status.center()));
     }
 
     #[gpui_kit::test]
     fn the_main_area_shows_what_the_phase_needs(cx: &mut TestAppContext) {
         let phases: [(fn(PathBuf) -> Phase, &str); 5] = [
-            (|log| Phase::SettingUp { pid: 1, log }, "Setting up fix"),
-            (|log| Phase::Removing { pid: 1, log }, "Removing fix"),
+            (|log| Phase::SettingUp { pid: 1, log }, "Setting up"),
+            (|log| Phase::Removing { pid: 1, log }, "Removing"),
             (|log| Phase::SetupFailed { log }, "Setup failed"),
             (|log| Phase::RemoveFailed { log }, "Removal failed"),
-            (|_| Phase::Creating { pid: 1 }, "Creating the worktree and copying files"),
+            (|_| Phase::Creating { pid: 1 }, "Creating the worktree"),
         ];
         for (phase, header) in phases {
             let (handle, _) = open(cx, phase, None);
@@ -469,6 +477,8 @@ mod tests {
         assert_eq!(seen(cx, handle), (true, true, false));
         click(cx, handle, "expand-panel");
         assert_eq!(seen(cx, handle), (true, false, false));
+        let first_tab = cx.update_window(handle, |_, window, _| window.find("tab-changes").bounds()).unwrap();
+        assert!(first_tab.left() >= TRAFFIC_LIGHTS_INSET, "the traffic lights keep their room: {first_tab:?}");
         assert_eq!(layout::load().panel, Panel::Expanded);
         click(cx, handle, "expand-panel");
         assert_eq!(seen(cx, handle), (true, true, false));

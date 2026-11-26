@@ -320,15 +320,20 @@ The mockup the owner approved is `docs/superpowers/mockups/layout.html`.
     isn't worth it.
   - The app follows Pulpo's ordering: a workspace moves up when it starts waiting or working and stays put when
     it calms down.
-- **Title bar**: the workspace (with its repository, muted, when several are listed), the branch in small muted
-  monospace, the PR number (click opens it on GitHub), CI state,
+- **Top row**: no separate title bar. Each column's top is one row of the same height, with one bottom border and
+  the column dividers running through it; empty parts move the window and a double click zooms it. The sidebar's
+  top holds the traffic lights ("+ New workspace", with ⌘N on hover, comes right below). The main column's top
+  shows the workspace (with its repository, muted, when several are listed), the branch in small muted monospace,
+  "Connecting..." when disconnected, and on the right the setup status (spinner or alert), the Setup log or close
+  button, and the show-panel button while the panel is hidden. The panel's top holds its tabs. Later in the main
+  column's top: the PR number (click opens it on GitHub), CI state,
   unresolved comment count.
 - **Chat** (middle): as above.
 - **Right panel** with browser-style tabs **Changes · Files · Terminal** (an icon and a label each, the active one on a
   subtle rounded background) and **+**. One tab visible at a time. Between the chat and the panel, a draggable
   divider; its position is remembered. *(My call.)*
-  - At the right of the tab strip, expand gives the panel the whole content area (sidebar and chat hidden) until
-    pressed again, and hide collapses it so the chat takes the space; a title bar button shows it again. The
+  - At the right of the tab strip, expand gives the panel the whole content area (sidebar and chat hidden, the tabs
+    inset past the traffic lights) until pressed again, and hide collapses it so the chat takes the space; a button at the right of the main column's top shows it again. The
     panel's state is remembered.
 - **Terminal tab indicator**: a pulsing dot while a terminal prints on its own, a magenta dot when one finished
   or rang the bell, until the tab is opened. *(My call.)*

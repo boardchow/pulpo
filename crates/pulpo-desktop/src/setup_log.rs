@@ -5,9 +5,8 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::component::button::Button;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Size, h_flex, v_flex};
-use gpui_kit::{AnyElement, AppContext as _, Context, Entity, FollowMode, InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, div, list, px};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Size, h_flex};
+use gpui_kit::{AppContext as _, Context, FollowMode, InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, div, list, px};
 use pulpo_server::scripts;
 use pulpo_server::workspaces::{Kind, Phase, Workspace, without_escapes};
 
@@ -161,20 +160,19 @@ pub fn log_path(ws: &Workspace) -> Option<PathBuf> {
     }
 }
 
-pub fn live(ws: &Workspace, view: Option<&Entity<LogView>>, close: Option<Button>, cx: &gpui_kit::App) -> AnyElement {
+pub fn status(ws: &Workspace, cx: &gpui_kit::App) -> impl IntoElement + use<> {
     let theme = cx.theme();
     let spin = || Spin::new("log-spin", Size::Small, theme.muted_foreground).into_any_element();
     let alert = || Icon::new(IconName::TriangleAlert).small().text_color(theme.danger).into_any_element();
     let (lead, text) = match &ws.phase {
-        Phase::Creating { .. } => (spin(), "Creating the worktree and copying files".to_string()),
-        Phase::SettingUp { .. } => (spin(), format!("Setting up {}", ws.label)),
-        Phase::Removing { .. } => (spin(), format!("Removing {}", ws.label)),
-        Phase::SetupFailed { .. } => (alert(), "Setup failed".to_string()),
-        Phase::RemoveFailed { .. } => (alert(), "Removal failed".to_string()),
-        Phase::Ready => (Icon::new(IconName::Info).small().text_color(theme.muted_foreground).into_any_element(), "Setup log".to_string()),
+        Phase::Creating { .. } => (spin(), "Creating the worktree"),
+        Phase::SettingUp { .. } => (spin(), "Setting up"),
+        Phase::Removing { .. } => (spin(), "Removing"),
+        Phase::SetupFailed { .. } => (alert(), "Setup failed"),
+        Phase::RemoveFailed { .. } => (alert(), "Removal failed"),
+        Phase::Ready => (Icon::new(IconName::Info).small().text_color(theme.muted_foreground).into_any_element(), "Setup log"),
     };
-    let header = h_flex().id("log-header").test_support().aria_label(text.clone()).gap_2().px_3().h(crate::theme::pane_header()).flex_shrink_0().border_b_1().border_color(theme.border).text_size(crate::theme::text()).child(lead).child(div().flex_1().child(text)).children(close);
-    v_flex().size_full().child(header).child(div().flex_1().min_h_0().children(view.cloned())).into_any_element()
+    h_flex().id("log-header").test_support().aria_label(text).gap_1p5().mr_1().text_size(crate::theme::small_text()).text_color(theme.muted_foreground).child(lead).child(text)
 }
 
 #[cfg(test)]
@@ -266,7 +264,7 @@ mod tests {
         assert!(lines.iter().all(|l| l.starts_with("line ") && l[5..].parse::<u32>().is_ok()));
     }
 
-    fn view<'a>(cx: &'a mut gpui_kit::TestAppContext, name: &str, text: String, live: bool) -> (Entity<LogView>, PathBuf, &'a mut gpui_kit::VisualTestContext) {
+    fn view<'a>(cx: &'a mut gpui_kit::TestAppContext, name: &str, text: String, live: bool) -> (gpui_kit::Entity<LogView>, PathBuf, &'a mut gpui_kit::VisualTestContext) {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
