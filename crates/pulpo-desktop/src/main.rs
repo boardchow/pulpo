@@ -88,7 +88,8 @@ fn gui() {
         };
         gpui_kit::open_window(options, cx, |window, cx| {
             let model = cx.new(|cx| {
-                let mut model = Model { workspaces: vec![], current: layout::load().current, link: None, connected: false, upgraded: false, pending: None, ..Default::default() };
+                let built = std::env::current_exe().map_or(0, |exe| server::built(&exe));
+                let mut model = Model { workspaces: vec![], current: layout::load().current, link: None, connected: false, upgraded: false, built, pending: None, ..Default::default() };
                 model.connect(window, cx);
                 model
             });

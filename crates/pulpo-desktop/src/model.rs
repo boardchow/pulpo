@@ -7,7 +7,6 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, Focusable as _, Window};
 use pulpo_server::client::{self, Event, Link};
 use pulpo_server::proto::{TermInfo, ToClient, ToServer};
-use pulpo_server::server;
 use pulpo_server::workspaces::Workspace;
 
 use crate::term_view::TermView;
@@ -22,6 +21,8 @@ pub struct Model {
     pub link: Option<Link>,
     pub connected: bool,
     pub upgraded: bool,
+    /// This app's build, from when it started.
+    pub built: u64,
     /// The repository and label of the workspace this app asked for: selected once it shows.
     pub pending: Option<(PathBuf, String)>,
     pub terminals: Vec<TermInfo>,
@@ -63,9 +64,11 @@ impl Model {
             Event::Message(ToClient::Hello { protocol, exe, built, .. }) => {
                 self.connected = true;
                 if let Ok(mine) = std::env::current_exe() {
-                    if !self.upgraded && upgrade::should_upgrade(&exe, built, protocol, &mine, server::built(&mine)) {
+                    if !self.upgraded && upgrade::should_upgrade(&exe, built, protocol, &mine, self.built) {
                         self.upgraded = true;
                         self.send(&ToServer::Upgrade { exe: mine });
+                    } else if upgrade::server_is_newer(&exe, built, protocol, &mine, self.built) {
+                        window.push_notification(Notification::info("Pulpo was updated: restart the app to use the new version."), cx);
                     } else if upgrade::blocked_by_other_build(&exe, protocol, &mine) {
                         let message = "Another Pulpo build is running the server. Quit it to use this one.";
                         window.push_notification(Notification::warning(message), cx);

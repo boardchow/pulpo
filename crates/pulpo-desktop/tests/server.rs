@@ -245,10 +245,10 @@ fn an_upgrade_keeps_the_server_and_a_running_setup() {
     settings(&state, "setup = \"sleep 2; echo done\"\n");
     let server = common::serve(&state);
     let mut conn = common::Conn::open(&common::sock(&state));
-    let ToClient::Hello { pid, exe, .. } = conn.until(|m| matches!(m, ToClient::Hello { .. })) else { unreachable!() };
+    let ToClient::Hello { pid, .. } = conn.until(|m| matches!(m, ToClient::Hello { .. })) else { unreachable!() };
     create(&mut conn, &repo, "one");
     wait_for(&mut conn, |w| matches!(w.phase, Phase::SettingUp { .. }));
-    conn.send(&ToServer::Upgrade { exe });
+    conn.send(&ToServer::Upgrade { exe: common::newer_build(&state) });
     conn.hung_up();
     let mut again = common::Conn::open(&common::sock(&state));
     assert!(matches!(again.until(|m| matches!(m, ToClient::Hello { .. })), ToClient::Hello { pid: p, .. } if p == pid));
@@ -267,7 +267,8 @@ fn a_failing_upgrade_says_so_and_carries_on() {
     let mut conn = common::Conn::open(&common::sock(&state));
     create(&mut conn, &repo, "one");
     wait_for(&mut conn, |w| matches!(w.phase, Phase::SettingUp { .. }));
-    conn.send(&ToServer::Upgrade { exe: state.join("missing") });
+    common::tool(&state, "broken", "exit 1");
+    conn.send(&ToServer::Upgrade { exe: state.join("broken") });
     let ToClient::Error { message } = conn.until(|m| matches!(m, ToClient::Error { .. })) else { unreachable!() };
     assert!(message.contains("could not upgrade"), "{message}");
     assert!(server.try_wait().unwrap().is_none());
@@ -734,7 +735,7 @@ fn a_server_started_inside_a_terminal_uses_the_nested_folder() {
 }
 
 fn upgrade(mut conn: common::Conn, state: &Path) -> common::Conn {
-    conn.send(&ToServer::Upgrade { exe: env!("CARGO_BIN_EXE_pulpo-desktop").into() });
+    conn.send(&ToServer::Upgrade { exe: common::newer_build(state) });
     conn.hung_up();
     common::Conn::open(&common::sock(state))
 }
@@ -788,6 +789,27 @@ fn a_full_screen_program_redraws_after_an_upgrade() {
 }
 
 #[test]
+fn refuses_an_upgrade_to_the_build_it_runs() {
+    let state = common::state();
+    let mut server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    run_in_shell(&mut conn, id, "echo before", "before");
+    conn.send(&ToServer::Upgrade { exe: env!("CARGO_BIN_EXE_pulpo-desktop").into() });
+    let ToClient::Error { message } = conn.until(|m| matches!(m, ToClient::Error { .. })) else { unreachable!() };
+    assert!(message.contains("already running this build or newer"), "{message}");
+    assert!(server.try_wait().unwrap().is_none());
+    conn.send(&ToServer::Hello { protocol: proto::PROTOCOL });
+    assert!(matches!(conn.until(|m| matches!(m, ToClient::Hello { .. })), ToClient::Hello { pid, .. } if pid == server.id()));
+    run_in_shell(&mut conn, id, "echo after", "after");
+    assert!(!std::fs::read_to_string(state.join("server.log")).unwrap().lines().any(|l| l.starts_with("upgrading to")));
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
+#[test]
 fn a_failing_upgrade_keeps_its_terminals_reading() {
     let state = common::state();
     let server = common::serve(&state);
@@ -796,8 +818,10 @@ fn a_failing_upgrade_keeps_its_terminals_reading() {
     let ws = folder(&mut conn, &state);
     let id = spawn(&mut conn, ws.id);
     run_in_shell(&mut conn, id, "echo before", "before");
-    conn.send(&ToServer::Upgrade { exe: state.join("missing") });
-    conn.until(|m| matches!(m, ToClient::Error { .. }));
+    common::tool(&state, "broken", "exit 1");
+    conn.send(&ToServer::Upgrade { exe: state.join("broken") });
+    let ToClient::Error { message } = conn.until(|m| matches!(m, ToClient::Error { .. })) else { unreachable!() };
+    assert!(message.contains("could not upgrade"), "{message}");
     run_in_shell(&mut conn, id, "echo after-failure", "after-failure");
     assert_eq!(buffer_files(&state), Vec::<std::path::PathBuf>::new());
     close(&mut conn, &[id]);

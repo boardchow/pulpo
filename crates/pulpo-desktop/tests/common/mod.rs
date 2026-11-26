@@ -135,6 +135,15 @@ impl Drop for KillOnPanic {
     }
 }
 
+/// The server only upgrades to a build newer than its own.
+pub fn newer_build(state: &Path) -> PathBuf {
+    let (exe, copy) = (Path::new(env!("CARGO_BIN_EXE_pulpo-desktop")), state.join("newer-pulpo-desktop"));
+    std::fs::copy(exe, &copy).unwrap();
+    let built = std::fs::metadata(exe).unwrap().modified().unwrap();
+    File::options().write(true).open(&copy).unwrap().set_modified(built + Duration::from_secs(2)).unwrap();
+    copy
+}
+
 pub fn tool(dir: &Path, name: &str, body: &str) {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(dir.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();

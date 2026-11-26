@@ -459,6 +459,10 @@ impl Server {
                 let text = self.live(id).and_then(|t| t.terminal.term().selection_to_string()).unwrap_or_default();
                 self.send(client, &ToClient::Copied { id, text });
             }
+            ToServer::Upgrade { exe } if built(&exe) <= self.built => {
+                eprintln!("not upgrading to {}: already running this build or newer", exe.display());
+                self.send(client, &ToClient::Error { message: "The Pulpo app server is already running this build or newer.".into() });
+            }
             ToServer::Upgrade { exe } => self.upgrade = Some((client, exe)),
             ToServer::Create { repo, name, branch, isolated: true } => {
                 self.creating += 1;
