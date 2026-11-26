@@ -100,7 +100,10 @@ impl Composer {
                         this.send(window, cx);
                     }
                 }
-                InputEvent::Change => this.complete(cx),
+                InputEvent::Change => {
+                    this.complete(cx);
+                    this.tokenize_command(cx);
+                }
                 _ => {}
             }),
             cx.subscribe_in(&model, window, |this, _, message: &ToClient, window, cx| {
@@ -249,6 +252,21 @@ impl Composer {
         menu.selected = (menu.selected as isize + by).rem_euclid(count) as usize;
         cx.stop_propagation();
         cx.notify();
+    }
+
+    /// A leading `/command` the agent offers becomes a token once its word ends, typed or picked.
+    fn tokenize_command(&mut self, cx: &mut Context<Self>) {
+        let Some(chat) = self.model.read(cx).current_chat() else { return };
+        let input = self.input.read(cx);
+        let text = input.value();
+        let Some(name) = text.strip_prefix('/').and_then(|rest| rest.split_once(char::is_whitespace)).map(|(name, _)| name.to_string()) else { return };
+        if input.tokens().iter().any(|t| t.range().start == 0) || !chat.commands.iter().any(|c| c.name == name) {
+            return;
+        }
+        let Ok(content) = InputContent::new(text.clone()).with_token(0..name.len() + 1, InlineToken::new(name.clone(), format!("/{name}"))) else { return };
+        self.input.update(cx, |input, cx| {
+            let _ = input.set_tokens(content, cx);
+        });
     }
 
     fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
@@ -596,6 +614,19 @@ mod tests {
         assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: "hi\nthere".into(), images: vec![], files: vec![] }]);
         press(cx, handle, "enter");
         assert_eq!(prompts(&sent).len(), 1, "the input was cleared and an empty message sends nothing");
+    }
+
+    #[gpui_kit::test]
+    fn a_typed_known_command_becomes_a_token(cx: &mut TestAppContext) {
+        let commands = vec![serde_json::from_value(json!({"name": "review", "description": "Review the changes"})).unwrap()];
+        let (handle, composer, _) = open_all(cx, vec![ChatInfo { commands, ..chat(ChatStatus::Quiet) }], Path::new("/a"));
+        let tokens = |cx: &mut TestAppContext| composer.read_with(cx, |c, cx| c.input.read(cx).tokens().iter().map(|t| t.token().text().to_string()).collect::<Vec<_>>());
+        type_in(cx, handle, "/review");
+        assert!(tokens(cx).is_empty(), "not until the word ends");
+        type_in(cx, handle, " now");
+        assert_eq!(tokens(cx), ["/review"]);
+        type_in(cx, handle, "\n/unknown x");
+        assert_eq!(tokens(cx), ["/review"], "only a known command at the start");
     }
 
     #[gpui_kit::test]

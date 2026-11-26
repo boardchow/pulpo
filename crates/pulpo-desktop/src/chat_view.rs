@@ -24,6 +24,7 @@ use crate::spin::{Dots, Spin};
 use crate::theme;
 
 const WIDTH: Pixels = px(720.);
+const SIDE: Pixels = px(40.);
 
 enum Row {
     Plain,
@@ -429,7 +430,7 @@ impl Render for ChatView {
         } else {
             let view = cx.entity();
             MessageScroller::new("chat", self.scroller.clone(), move |ix, _, cx| view.read(cx).item(&view, ix, cx))
-                .with_row_style(StyleRefinement::default().px_6().pb_0())
+                .with_row_style(StyleRefinement::default().px(SIDE).pb_0())
                 .with_list_style(StyleRefinement::default().pt_4().pb_0())
                 .into_any_element()
         };
@@ -465,14 +466,14 @@ impl Render for ChatView {
             column(h_flex().id("working").test_support().aria_label(text.clone()).gap_2().mb_2().text_color(muted).child(Dots::new("working-dots", theme.primary)).child(text))
         });
         let composer = self.composer(window, cx);
-        let bottom = |el: Option<Div>| el.map(|el| div().px_6().child(el));
+        let bottom = |el: Option<Div>| el.map(|el| div().px(SIDE).child(el));
         v_flex()
             .size_full()
             .text_size(theme::text())
             .child(div().flex_1().min_h_0().child(body))
             .children(bottom(queue))
             .children(bottom(working))
-            .child(div().px_6().child(column(composer)))
+            .child(div().px(SIDE).child(column(composer)))
             .children(bottom(read_only))
             .children(bottom(failed))
     }
