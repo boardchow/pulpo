@@ -406,7 +406,7 @@ impl Render for Shell {
                             Button::new("expand-panel")
                                 .ghost()
                                 .small()
-                                .icon(Icon::new(if expanded { LucideIcon::Minimize2 } else { LucideIcon::Maximize2 }).size(crate::theme::icon_size()).text_color(muted))
+                                .icon(Icon::new(if expanded { LucideIcon::Minimize } else { LucideIcon::Maximize }).size(crate::theme::icon_size()).text_color(muted))
                                 .tooltip(if expanded { "Restore" } else { "Expand" })
                                 .on_click(cx.listener(move |this, _, _, cx| this.set_panel(if expanded { Panel::Shown } else { Panel::Expanded }, cx))),
                         )
