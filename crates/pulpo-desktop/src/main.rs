@@ -1,5 +1,6 @@
 mod actions;
 mod chat_view;
+mod composer;
 mod keys;
 mod layout;
 mod model;

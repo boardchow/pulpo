@@ -5774,6 +5774,7 @@ name = "pulpo-desktop"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",
+ "ignore",
  "pulpo-server",
  "serde",
  "serde_json",

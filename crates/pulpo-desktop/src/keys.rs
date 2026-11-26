@@ -2,7 +2,7 @@ use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, NoAction, actions};
 
 use crate::model::Model;
 
-actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ExpandPanel, ToggleSetupLog]);
+actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ExpandPanel, ToggleSetupLog, FocusComposer]);
 
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = pulpo, no_json)]
@@ -24,6 +24,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-.", TogglePanel, None),
         KeyBinding::new("cmd-shift-e", ExpandPanel, None),
         KeyBinding::new("cmd-shift-l", ToggleSetupLog, None),
+        KeyBinding::new("cmd-l", FocusComposer, None),
         KeyBinding::new("cmd-c", CopySelection, Some("Terminal")),
         KeyBinding::new("cmd-v", Paste, Some("Terminal")),
         // The kit moves focus on Tab; in a terminal the program gets it.
@@ -56,6 +57,7 @@ pub fn bind(cx: &mut App) {
                 MenuItem::action("Show or hide the panel", TogglePanel),
                 MenuItem::action("Expand the panel", ExpandPanel),
                 MenuItem::action("Setup log", ToggleSetupLog),
+                MenuItem::action("Composer", FocusComposer),
             ],
             disabled: false,
         },

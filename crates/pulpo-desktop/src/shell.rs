@@ -9,7 +9,7 @@ use pulpo_server::proto::{TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
 use crate::chat_view::{ChatView, RunCommand};
-use crate::keys::{CloseTerminal, ExpandPanel, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ToggleSetupLog};
+use crate::keys::{CloseTerminal, ExpandPanel, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ToggleSetupLog};
 use crate::layout::{self, Layout, Panel};
 use crate::model::Model;
 use crate::new_workspace;
@@ -578,6 +578,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &TogglePanel, _, cx| this.set_panel(if this.layout.panel == Panel::Hidden { Panel::Shown } else { Panel::Hidden }, cx)))
             .on_action(cx.listener(|this, _: &ExpandPanel, _, cx| this.set_panel(if this.layout.panel == Panel::Expanded { Panel::Shown } else { Panel::Expanded }, cx)))
             .on_action(cx.listener(|this, _: &ToggleSetupLog, _, cx| this.toggle_setup_log(cx)))
+            .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
+                if this.log.is_none() && this.form.is_none() {
+                    this.chat.update(cx, |chat, cx| chat.focus_composer(window, cx));
+                }
+            }))
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .size_full()
             .bg(cx.theme().background)

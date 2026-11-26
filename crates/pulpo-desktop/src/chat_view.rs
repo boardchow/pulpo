@@ -17,6 +17,7 @@ use pulpo_server::acp;
 use pulpo_server::proto::{ChatStatus, ToServer};
 use pulpo_server::transcript::{self, Change, Item};
 
+use crate::composer::Composer;
 use crate::model::Model;
 use crate::spin::Spin;
 use crate::theme;
@@ -41,6 +42,7 @@ pub struct ChatView {
     rows: Vec<Row>,
     open: HashSet<usize>,
     seen: Option<u64>,
+    composer: Option<Entity<Composer>>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -56,9 +58,15 @@ impl ChatView {
             cx.subscribe(&model, |this, _, change: &Change, cx| this.apply(*change, cx)),
         ];
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
-        let mut this = Self { model, scroller, rows: vec![], open: HashSet::new(), seen: None, _subscriptions };
+        let mut this = Self { model, scroller, rows: vec![], open: HashSet::new(), seen: None, composer: None, _subscriptions };
         this.apply(Change::Reset, cx);
         this
+    }
+
+    pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(composer) = &self.composer {
+            composer.update(cx, |composer, cx| composer.focus(window, cx));
+        }
     }
 
     fn items<'a>(&self, cx: &'a App) -> &'a [Item] {
@@ -352,7 +360,6 @@ impl Render for ChatView {
                 .into_any_element()
         };
         let bar = || h_flex().justify_between().gap_3().mx_4().mb_3().px_3().py_2().rounded(px(8.)).border_1().border_color(border).bg(theme.popover);
-        let queued = chat.as_ref().filter(|c| c.queued > 0).map(|c| column(div().px_4().pb_2().text_color(muted).child(format!("{} queued", c.queued))));
         let read_only = chat.as_ref().filter(|c| c.read_only).map(|c| {
             let (model, workspace) = (self.model.clone(), c.workspace);
             column(
@@ -369,7 +376,9 @@ impl Render for ChatView {
                     .child(Button::new("retry-chat").label("Retry").on_click(move |_, _, cx| model.read(cx).send(&ToServer::RetryChat { workspace }))),
             )
         });
-        v_flex().size_full().text_size(theme::text()).child(div().flex_1().min_h_0().child(body)).children(queued).children(read_only).children(failed)
+        let model = self.model.clone();
+        let composer = self.composer.get_or_insert_with(|| cx.new(|cx| Composer::new(model, window, cx))).clone();
+        v_flex().size_full().text_size(theme::text()).child(div().flex_1().min_h_0().child(body)).child(column(composer)).children(read_only).children(failed)
     }
 }
 
