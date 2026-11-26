@@ -271,6 +271,7 @@ fn tab(id: ElementId, label: SharedString, active: bool, cx: &App) -> impl State
         .aria_selected(active)
         .relative()
         .flex_shrink_0()
+        .cursor_pointer()
         .h(px(26.))
         .px_2()
         .gap_1p5()
@@ -342,6 +343,7 @@ impl Render for Shell {
                 .bg(crate::theme::raised())
                 .invisible()
                 .group_hover("setup-log", |style| style.visible())
+                .cursor_pointer()
                 .tooltip(hint("Close the setup log", ToggleSetupLog))
                 .child(Icon::new(IconName::Close).size(crate::theme::icon_size()).text_color(cx.theme().foreground))
                 .on_click(cx.listener(|this, _, _, cx| {
@@ -484,6 +486,7 @@ impl Render for Shell {
                                 .bg(crate::theme::raised())
                                 .invisible()
                                 .group_hover(name.clone(), |style| style.visible())
+                                .cursor_pointer()
                                 .tooltip(hint("Close terminal", CloseTerminal))
                                 .child(Icon::new(IconName::Close).size(crate::theme::icon_size()).text_color(theme.foreground))
                                 .on_click(move |_, _, cx| {

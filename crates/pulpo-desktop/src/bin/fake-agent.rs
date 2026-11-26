@@ -25,6 +25,9 @@ fn model(current: &str) -> Value {
     json!([{
         "id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": current,
         "options": [{ "value": "fast", "name": "Fast" }, { "value": "smart", "name": "Smart" }]
+    }, {
+        "id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "high",
+        "options": [{ "value": "low", "name": "Low" }, { "value": "high", "name": "High" }]
     }])
 }
 

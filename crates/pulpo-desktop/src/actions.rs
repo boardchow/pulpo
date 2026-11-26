@@ -52,7 +52,7 @@ pub fn rename(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mu
             .title(crate::theme::dialog_title("Rename workspace"))
             .centered()
             .w(px(420.))
-            .child(Input::new(&field).id("rename-input"))
+            .child(Input::new(&field).id("rename-input").cursor_text())
             .children(not_connected(&offline, cx))
             .on_ok(move |_, window, cx| {
                 let label = ok.read(cx).value().trim().to_string();
@@ -60,8 +60,8 @@ pub fn rename(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mu
             })
             .footer(
                 DialogFooter::new()
-                    .child(DialogClose::new().child(Button::new("rename-cancel").label("Cancel")))
-                    .child(DialogAction::new().child(Button::new("rename-ok").primary().label("Rename"))),
+                    .child(DialogClose::new().child(Button::new("rename-cancel").cursor_pointer().label("Cancel")))
+                    .child(DialogAction::new().child(Button::new("rename-ok").cursor_pointer().primary().label("Rename"))),
             )
     });
     window.defer(cx, move |window, cx| window.focus(&focus.focus_handle(cx), cx));
@@ -100,8 +100,8 @@ fn open_delete_dialog(id: u64, label: String, lines: Vec<String>, model: Entity<
             .on_ok(move |_, window, cx| send(&model, ToServer::Delete { id }, &sent, window, cx))
             .footer(
                 DialogFooter::new()
-                    .child(DialogClose::new().child(Button::new("cancel-delete").label("Cancel")))
-                    .child(DialogAction::new().child(Button::new("confirm-delete").danger().label("Delete"))),
+                    .child(DialogClose::new().child(Button::new("cancel-delete").cursor_pointer().label("Cancel")))
+                    .child(DialogAction::new().child(Button::new("confirm-delete").cursor_pointer().danger().label("Delete"))),
             )
     });
 }

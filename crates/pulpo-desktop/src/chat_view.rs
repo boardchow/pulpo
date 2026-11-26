@@ -160,7 +160,7 @@ impl ChatView {
                 Some(Row::Markdown(state)) => {
                     let this = this.clone();
                     let text = TextView::new(state).code_block_actions(move |block, _, cx| code_block_actions(&this, block, cx));
-                    div().id(SharedString::from(format!("agent-{ix}"))).test_support().aria_label("Agent message").child(text).into_any_element()
+                    div().id(SharedString::from(format!("agent-{ix}"))).test_support().aria_label("Agent message").cursor_text().child(text).into_any_element()
                 }
                 _ => div().into_any_element(),
             },
@@ -240,6 +240,7 @@ impl ChatView {
                             let (model, request, option) = (self.model.clone(), *request, o.option_id.to_string());
                             Button::new(SharedString::from(format!("answer-{request}-{option}")))
                                 .label(o.name.clone())
+                                .cursor_pointer()
                                 .map(|button| if n == 0 { button.primary() } else { button.outline() })
                                 .on_click(move |_, _, cx| model.read(cx).send(&ToServer::Answer { workspace, request, option: Some(option.clone()) }))
                         }))
@@ -440,7 +441,7 @@ impl Render for ChatView {
             column(
                 bar()
                     .child(div().text_color(muted).child("This session can't be continued here."))
-                    .child(Button::new("new-session").primary().label("Continue in a new session").on_click(move |_, _, cx| model.read(cx).send(&ToServer::NewSession { workspace }))),
+                    .child(Button::new("new-session").primary().cursor_pointer().label("Continue in a new session").on_click(move |_, _, cx| model.read(cx).send(&ToServer::NewSession { workspace }))),
             )
         });
         let failed = chat.as_ref().filter(|c| c.status == ChatStatus::Failed).map(|c| {
@@ -453,9 +454,9 @@ impl Render for ChatView {
                             .gap_2()
                             .when(c.session.is_some(), |el| {
                                 let model = model.clone();
-                                el.child(Button::new("new-session").outline().label("Continue in a new session").on_click(move |_, _, cx| model.read(cx).send(&ToServer::NewSession { workspace })))
+                                el.child(Button::new("new-session").outline().cursor_pointer().label("Continue in a new session").on_click(move |_, _, cx| model.read(cx).send(&ToServer::NewSession { workspace })))
                             })
-                            .child(Button::new("retry-chat").label("Retry").on_click(move |_, _, cx| model.read(cx).send(&ToServer::RetryChat { workspace }))),
+                            .child(Button::new("retry-chat").cursor_pointer().label("Retry").on_click(move |_, _, cx| model.read(cx).send(&ToServer::RetryChat { workspace }))),
                     ),
             )
         });

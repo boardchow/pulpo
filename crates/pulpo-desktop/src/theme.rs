@@ -17,7 +17,7 @@ pub fn icon_size() -> Pixels {
 
 /// The kit draws a button's icon at three quarters of the button, whatever size the icon asks for.
 pub fn icon_button(id: impl Into<ElementId>, icon: Icon) -> Button {
-    Button::new(id).ghost().with_size(Size::Size(icon_size() / 0.75)).icon(icon).size_6()
+    Button::new(id).ghost().with_size(Size::Size(icon_size() / 0.75)).icon(icon).size_6().cursor_pointer()
 }
 
 pub fn terminal_text() -> Pixels {

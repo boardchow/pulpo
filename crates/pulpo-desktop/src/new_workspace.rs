@@ -163,6 +163,7 @@ impl Render for Form {
                 .gap_2()
                 .rounded(px(6.))
                 .hover(move |el| el.bg(hover))
+                .cursor_pointer()
                 .on_click(cx.listener(move |form, _, _, cx| {
                     form.selected = Some(ix);
                     cx.notify();
@@ -183,6 +184,7 @@ impl Render for Form {
             .rounded(px(6.))
             .text_color(muted)
             .hover(move |el| el.bg(hover))
+            .cursor_pointer()
             .on_click(cx.listener(|form, _, _, cx| form.open_folder(cx)))
             .child(Icon::new(IconName::FolderOpen).size(theme::icon_size()))
             .child("Open folder\u{2026}");
@@ -214,9 +216,9 @@ impl Render for Form {
                                 .gap_3()
                                 .border_t_1()
                                 .border_color(border)
-                                .child(field("Name", cx).child(Input::new(&self.name).id("name")))
+                                .child(field("Name", cx).child(Input::new(&self.name).id("name").cursor_text()))
                                 .children(self.error("name-error", cx))
-                                .child(field("Branch", cx).child(Input::new(&self.branch).id("branch"))),
+                                .child(field("Branch", cx).child(Input::new(&self.branch).id("branch").cursor_text())),
                         )
                     })
                     .when_some(self.agent.as_ref().filter(|(agents, _)| agents.len() > 1), |el, (_, select)| {
@@ -245,7 +247,7 @@ impl Render for Form {
                                 }
                                 cx.notify();
                             })))
-                            .child(Button::new("create").primary().label("Create").on_click(cx.listener(|form, _, _, cx| form.submit(cx)))),
+                            .child(Button::new("create").primary().cursor_pointer().label("Create").on_click(cx.listener(|form, _, _, cx| form.submit(cx)))),
                     ),
             )
             .children(self.error("form-error", cx))

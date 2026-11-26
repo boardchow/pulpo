@@ -51,6 +51,7 @@ struct Picker {
     option: Option<String>,
     choices: Vec<Choice>,
     current: String,
+    muted: bool,
 }
 
 /// The `/` or `@` being completed, from `start` to the cursor.
@@ -399,7 +400,7 @@ fn command_token(token: &InlineTokenContext, _: &mut Window, cx: &mut App) -> Di
 
 const SEND: gpui_kit::Pixels = px(28.);
 /// The dropdown's padding, gap and arrow around its label.
-const PICKER_CHROME: gpui_kit::Pixels = px(58.);
+const PICKER_CHROME: gpui_kit::Pixels = px(20.);
 
 fn text_width(text: &SharedString, window: &mut Window, cx: &App) -> gpui_kit::Pixels {
     let run = TextRun { len: text.len(), font: gpui_kit::font(cx.theme().font_family.clone()), color: Default::default(), background_color: None, underline: None, strikethrough: None };
@@ -411,8 +412,12 @@ fn pickers(chat: &ChatInfo) -> Vec<Picker> {
         option: None,
         choices: modes.available_modes.iter().map(|m| Choice { value: m.id.to_string(), name: m.name.clone().into() }).collect(),
         current: modes.current_mode_id.to_string(),
+        muted: false,
     });
-    let models = chat.options.iter().filter(|o| o.category == Some(acp::SessionConfigOptionCategory::Model)).filter_map(|o| {
+    let category = |o: &&acp::SessionConfigOption, c: acp::SessionConfigOptionCategory| o.category.as_ref() == Some(&c);
+    let models = chat.options.iter().filter(|o| category(o, acp::SessionConfigOptionCategory::Model));
+    let efforts = chat.options.iter().filter(|o| category(o, acp::SessionConfigOptionCategory::ThoughtLevel));
+    let options = models.chain(efforts).filter_map(|o| {
         let acp::SessionConfigKind::Select(select) = &o.kind else { return None };
         let options: Vec<&acp::SessionConfigSelectOption> = match &select.options {
             acp::SessionConfigSelectOptions::Ungrouped(options) => options.iter().collect(),
@@ -420,9 +425,10 @@ fn pickers(chat: &ChatInfo) -> Vec<Picker> {
             _ => vec![],
         };
         let choices = options.into_iter().map(|o| Choice { value: o.value.to_string(), name: o.name.clone().into() }).collect();
-        Some(Picker { option: Some(o.id.to_string()), choices, current: select.current_value.to_string() })
+        let muted = category(&o, acp::SessionConfigOptionCategory::ThoughtLevel);
+        Some(Picker { option: Some(o.id.to_string()), choices, current: select.current_value.to_string(), muted })
     });
-    mode.chain(models).filter(|p| !p.choices.is_empty()).collect()
+    options.chain(mode).filter(|p| !p.choices.is_empty()).collect()
 }
 
 impl Render for Composer {
@@ -469,7 +475,7 @@ impl Render for Composer {
             .tooltip(|window, cx| Tooltip::new("Composer").action(&FocusComposer, None).build(window, cx))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(-1, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(1, cx)))
-            .child(Textarea::new(&self.input).appearance(false).token(command_token).on_paste(move |item, window, cx| {
+            .child(Textarea::new(&self.input).appearance(false).cursor_text().token(command_token).on_paste(move |item, window, cx| {
                 let (images, too_large): (Vec<Arc<Image>>, Vec<_>) = item
                     .entries()
                     .iter()
@@ -493,6 +499,7 @@ impl Render for Composer {
         let action = if busy(&chat) {
             Button::new("stop")
                 .primary()
+                .cursor_pointer()
                 .size(SEND)
                 .rounded_full()
                 .child(div().size(px(10.)).rounded(px(2.)).bg(theme.button_primary_foreground))
@@ -507,7 +514,16 @@ impl Render for Composer {
             .map(|(picker, state, _)| {
                 let id = picker.option.as_ref().map_or("mode".into(), |option| SharedString::from(format!("option-{option}")));
                 let title = picker.choices.iter().find(|c| c.value == picker.current).map_or(SharedString::default(), |c| c.name.clone());
-                Select::new(state).id(id).appearance(false).w(text_width(&title, window, cx) + PICKER_CHROME).menu_width(px(240.))
+                Select::new(state)
+                    .id(id)
+                    .appearance(false)
+                    .icon(Icon::empty())
+                    .cursor_pointer()
+                    .px_0()
+                    .when(picker.option.is_none(), |el| el.ml_2())
+                    .when(picker.muted, |el| el.text_color(muted).ml(px(-10.)))
+                    .w(text_width(&title, window, cx) + PICKER_CHROME)
+                    .menu_width(px(240.))
             })
             .collect();
         div()
@@ -526,7 +542,7 @@ impl Render for Composer {
                     .bg(theme.popover)
                     .when(!attachments.is_empty(), |el| el.child(AttachmentGroup::new("attachments").children(attachments)))
                     .child(input)
-                    .child(h_flex().justify_between().child(h_flex().gap_1().children(pickers)).child(action)),
+                    .child(h_flex().justify_between().child(h_flex().pl_2().children(pickers)).child(action)),
             )
             .into_any_element()
     }
@@ -712,10 +728,10 @@ mod tests {
     fn pickers_follow_the_agent(cx: &mut TestAppContext) {
         let modes = serde_json::from_value(json!({"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]})).unwrap();
         let model = json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "sonnet", "options": [{"value": "sonnet", "name": "Sonnet"}, {"value": "opus", "name": "Opus"}]});
-        let thought = json!({"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "low", "options": [{"value": "low", "name": "Low"}]});
+        let thought = json!({"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "low", "options": [{"value": "low", "name": "Low"}, {"value": "high", "name": "High"}]});
         let options = vec![serde_json::from_value(model).unwrap(), serde_json::from_value(thought).unwrap()];
         let (handle, _, sent) = open(cx, ChatInfo { modes: Some(modes), options, ..chat(ChatStatus::Quiet) }, Path::new("/a"));
-        for select in ["mode", "option-model"] {
+        for select in ["mode", "option-model", "option-effort"] {
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 window.within(select).click("input", cx);
@@ -728,7 +744,7 @@ mod tests {
         let sent_now = sent.lock().unwrap().clone();
         assert!(sent_now.contains(&ToServer::SetMode { workspace: 1, mode: "plan".into() }), "{sent_now:?}");
         assert!(sent_now.contains(&ToServer::SetOption { workspace: 1, option: "model".into(), value: "opus".into() }), "{sent_now:?}");
-        assert!(cx.update_window(handle, |_, window, _| window.try_find("option-effort").is_none()).unwrap());
+        assert!(sent_now.contains(&ToServer::SetOption { workspace: 1, option: "effort".into(), value: "high".into() }), "{sent_now:?}");
 
         let (handle, _, _) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
         cx.update_window(handle, |_, window, cx| {

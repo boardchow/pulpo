@@ -46,7 +46,7 @@ fn badge(id: String, tooltip: &'static str, icon: impl IntoElement, select_on_cl
 
 fn row(id: impl Into<ElementId>, active: bool, cx: &App) -> Stateful<Div> {
     let hover = cx.theme().sidebar_accent;
-    h_flex().id(id).w_full().h(px(28.)).px_2().gap_2().rounded(px(6.)).text_size(theme::text()).map(|el| if active { el.bg(hover) } else { el.hover(move |el| el.bg(hover)) })
+    h_flex().id(id).w_full().h(px(28.)).px_2().gap_2().rounded(px(6.)).text_size(theme::text()).cursor_pointer().map(|el| if active { el.bg(hover) } else { el.hover(move |el| el.bg(hover)) })
 }
 
 fn menu(ws: &Workspace, model: &Entity<Model>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
@@ -168,6 +168,7 @@ impl SidebarItem for Group {
             .gap_1()
             .text_size(theme::text())
             .text_color(cx.theme().muted_foreground)
+            .cursor_pointer()
             .on_click(move |event, window, cx| toggle(event, window, cx))
             .child(name)
             .child(Icon::new(if self.collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(theme::icon_size()));
