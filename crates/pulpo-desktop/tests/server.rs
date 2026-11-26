@@ -631,6 +631,21 @@ fn copies_the_selected_text() {
 }
 
 #[test]
+fn a_program_copies_to_the_watching_apps() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    conn.screen_until(id, Duration::from_secs(5), prompt);
+    conn.input(id, b"printf '\\033]52;c;aGk=\\007'\r");
+    assert_eq!(conn.until(|m| matches!(m, ToClient::Copied { .. })), ToClient::Copied { id, text: "hi".into() });
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
+#[test]
 fn hostile_scroll_and_select_numbers_leave_the_server_alive() {
     let state = common::state();
     let server = common::serve(&state);

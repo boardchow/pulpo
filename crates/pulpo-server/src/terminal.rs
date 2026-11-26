@@ -13,6 +13,7 @@ use std::time::{Duration, Instant};
 
 const HISTORY: usize = 10_000;
 const BUFFER: usize = 4 << 20;
+const CLIPBOARD: usize = 1 << 20;
 
 const ANSI: [u32; 16] = [
     0x232429, 0xEB5757, 0x4CB782, 0xFCC581, 0x8FA4FF, 0xF1ADE0, 0x58EBDD, 0xD4D4D4, 0x595A5C, 0xF2777A, 0x6FD3A0, 0xFDD6A3, 0x94A8FF,
@@ -64,6 +65,8 @@ pub struct Terminal {
     pub title: String,
     pub unread: bool,
     pub last_output: Instant,
+    /// What the program copied (OSC 52), for the apps' clipboards.
+    pub copied: Option<String>,
     last_input: Instant,
     last_activity: Instant,
     working_since: Option<Instant>,
@@ -88,6 +91,7 @@ impl Terminal {
             title: String::new(),
             unread: false,
             last_output: Instant::now(),
+            copied: None,
             last_input: Instant::now(),
             last_activity: Instant::now(),
             working_since: None,
@@ -177,6 +181,7 @@ impl Terminal {
                 }
                 // shortcut: the server has no clipboard access, so a load reads as empty; read it in the app if it matters.
                 Event::ClipboardLoad(_, format) => reply.extend(format("").into_bytes()),
+                Event::ClipboardStore(_, text) if text.len() <= CLIPBOARD => self.copied = Some(text),
                 _ => {}
             }
         }
@@ -234,6 +239,7 @@ impl Terminal {
         if let Some((mode, cursor)) = modes {
             let _ = self.feed(&restore(*self.term.mode(), TermMode::from_bits_truncate(mode), cursor));
         }
+        self.copied = None;
         self.resize(rows - 1, cols);
         self.resize(rows, cols);
     }
@@ -398,6 +404,15 @@ mod tests {
         }
         assert!(t.working(base + Duration::from_millis(1200)));
         assert!(!t.working(base + 3 * SEC));
+    }
+
+    #[test]
+    fn keeps_what_a_program_copies_up_to_a_megabyte() {
+        let mut t = idle_terminal(5, 20);
+        t.feed(b"\x1b]52;c;aGk=\x07");
+        assert_eq!(t.copied.take(), Some("hi".to_string()));
+        t.feed(format!("\x1b]52;c;{}\x07", "YWFh".repeat(349_526)).as_bytes());
+        assert_eq!(t.copied, None);
     }
 
     #[test]

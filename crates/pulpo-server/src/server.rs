@@ -392,12 +392,14 @@ impl Server {
             }
             Event::Request(_, Frame::Output(..)) => {}
             Event::Output(id, bytes) => {
-                if let Some(t) = self.live(id) {
-                    let reply = t.terminal.feed(&bytes);
-                    if !reply.is_empty() {
-                        t.input.send(reply);
-                    }
-                    t.dirty = true;
+                let Some(t) = self.live(id) else { return };
+                let reply = t.terminal.feed(&bytes);
+                if !reply.is_empty() {
+                    t.input.send(reply);
+                }
+                t.dirty = true;
+                if let Some(text) = t.terminal.copied.take() {
+                    self.to_watchers(id, proto::encode(&ToClient::Copied { id, text }));
                 }
             }
             Event::Eof(id) => {
@@ -838,7 +840,10 @@ impl Server {
         // shortcut: JSON frames grow large under heavy output, move to a compact binary encoding if profiling shows the need.
         let json = serde_json::to_vec(&screen::screen(t.terminal.term_mut(), full)).expect("screens always serialize");
         (t.dirty, t.framed) = (false, Instant::now());
-        let frame = proto::output(id, &json);
+        self.to_watchers(id, proto::output(id, &json));
+    }
+
+    fn to_watchers(&mut self, id: u32, frame: Vec<u8>) {
         for c in (0..self.clients.len()).rev() {
             if self.clients[c].watching.contains(&id) {
                 self.deliver(c, frame.clone());
