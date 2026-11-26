@@ -312,14 +312,19 @@ build) starts a chat only when its app first shows it, and its chats don't keep 
   click.
 - A model picker and a mode picker in the composer when the agent offers them.
 - A composer with:
-  - `/` autocompletion of the agent's advertised commands, so the owner's skills are a few keystrokes;
+  - `/` autocompletion of the agent's advertised commands, so the owner's skills are a few keystrokes; a
+    completed command shows as one accent-colored token and is sent as plain text;
   - `@` to attach a file from the workspace;
   - images by paste, 5 MB at most each;
   - Enter to send, Shift-Enter for a new line;
   - a stop button while a turn runs (`session/cancel`), also Esc in the composer;
   - a draft kept per workspace, chips included.
-- Messages sent while a turn runs are queued and sent when it ends. *(My call.)* If the agent stops first, they
-  end with a "Not sent" note so they can be sent again.
+- While a turn runs, a line above the composer shows three dots pulsing in a wave and the seconds since the
+  agent got busy: "12s · Working", or "12s · Waiting for you" while a permission waits.
+- Messages sent while a turn runs are queued and sent when it ends. *(My call.)* Like Claude's, a queued message
+  shows above the composer, captioned "Queued", and joins the transcript only once it is sent. Hovering it shows
+  Edit, which takes it back into the composer with its chips, and Remove. If the agent stops first, the queued
+  messages are added to the transcript with a "Not sent" note so they can be sent again.
 
 ### The screen
 
