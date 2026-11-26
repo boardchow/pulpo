@@ -107,6 +107,10 @@ impl Terminal {
         &mut self.term
     }
 
+    pub fn size(&self) -> (u16, u16) {
+        (self.term.screen_lines() as u16, self.term.columns() as u16)
+    }
+
     pub fn buffer(&self) -> &[u8] {
         &self.buffer[self.buffer.len().saturating_sub(BUFFER)..]
     }
@@ -205,6 +209,14 @@ impl Terminal {
         let mut selection = Selection::new(ty, point(start), Side::Left);
         selection.update(point(end), Side::Right);
         self.term.selection = Some(selection);
+    }
+
+    /// After an upgrade: the answers to old queries are dropped, and a resize nudge makes full-screen programs redraw.
+    pub fn replay(&mut self, output: &[u8]) {
+        let (rows, cols) = self.size();
+        let _ = self.feed(output);
+        self.resize(rows - 1, cols);
+        self.resize(rows, cols);
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) {

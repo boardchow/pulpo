@@ -10,12 +10,14 @@ use std::process::Command;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
+use std::thread::JoinHandle;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::proto::{self, Frame, TermInfo, ToClient, ToServer};
+use crate::pty::Pty;
 use crate::stopping::Stopping;
 use crate::terminal::Terminal;
 use crate::workspaces::{self, Phase, Workspace};
@@ -23,7 +25,7 @@ use crate::worktree::{self, Worktree};
 use crate::{paths, projects, pty, screen, scripts};
 
 /// Bumped when `Resume` changes so that an older server can't read it.
-const RESUME: u32 = 1;
+const RESUME: u32 = 2;
 
 const IDLE: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_millis(250);
@@ -88,6 +90,7 @@ struct Live {
     terminal: Terminal,
     /// Written by its own thread: a program that doesn't read would otherwise block every terminal.
     input: SyncSender<Vec<u8>>,
+    reader: Option<JoinHandle<()>>,
     dirty: bool,
     framed: Instant,
     eof: bool,
@@ -135,6 +138,25 @@ struct Resume {
     lock: RawFd,
     listener: RawFd,
     scripts: Vec<(u64, i32)>,
+    #[serde(default)]
+    next_terminal: u32,
+    #[serde(default)]
+    terminals: Vec<SavedTerminal>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct SavedTerminal {
+    id: u32,
+    tag: String,
+    workspace: u64,
+    cwd: PathBuf,
+    title: String,
+    unread: bool,
+    master: RawFd,
+    pid: i32,
+    rows: u16,
+    cols: u16,
+    buffer_file: PathBuf,
 }
 
 pub fn serve(args: &[String]) -> Result<()> {
@@ -186,7 +208,19 @@ fn resume(file: &Path) -> Result<()> {
     scripts::capture_login_env();
     let (mut server, rx) = Server::new(lock, listener)?;
     server.scripts = saved.scripts;
-    eprintln!("pulpo-desktop server upgraded, pid {}, {} script(s) kept", std::process::id(), server.scripts.len());
+    server.next_terminal = saved.next_terminal.max(1);
+    for t in saved.terminals {
+        // Only this server's own threads may hold a terminal's end.
+        set_cloexec(t.master, true)?;
+        let pty = unsafe { Pty::from_raw(t.master, t.pid) };
+        let mut terminal = Terminal::new(t.id, t.tag, t.workspace, t.cwd, pty, t.rows, t.cols);
+        terminal.replay(&fs::read(&t.buffer_file).unwrap_or_default());
+        let _ = fs::remove_file(&t.buffer_file);
+        (terminal.title, terminal.unread) = (t.title, t.unread);
+        server.add(terminal)?;
+    }
+    let (scripts, terminals) = (server.scripts.len(), server.terminals.len());
+    eprintln!("pulpo-desktop server upgraded, pid {}, {scripts} script(s) kept, {terminals} terminal(s) kept", std::process::id());
     server.serve(&rx);
     Ok(())
 }
@@ -252,13 +286,16 @@ impl Server {
             for event in rx.try_iter().collect::<Vec<_>>() {
                 self.handle(event);
             }
-            // Threads creating or stopping can't be handed over: wait for them.
+            // Threads creating or stopping, and terminals closing, can't be handed over: wait for them.
             if self.creating == 0
                 && self.stopping.is_empty()
+                && self.deleting.is_empty()
+                && self.terminals.iter().all(|t| t.stopping.is_none())
                 && let Some((client, exe)) = self.upgrade.take()
             {
-                let Err(error) = self.hand_over(&exe);
+                let error = self.upgrade_to(&exe, rx);
                 let _ = fs::remove_file(dir().join("upgrade.json"));
+                self.terminals.iter().for_each(|t| drop(fs::remove_file(buffer_file(t.terminal.id))));
                 eprintln!("upgrade to {} failed: {error:#}", exe.display());
                 self.send(client, &ToClient::Error { message: format!("the Pulpo app server could not upgrade: {error:#}") });
             }
@@ -529,12 +566,62 @@ impl Server {
         self.broadcast();
     }
 
+    /// Returns only if the upgrade fails, with the server carrying on as it was.
+    fn upgrade_to(&mut self, exe: &Path, rx: &Receiver<Event>) -> anyhow::Error {
+        let old = match pipe() {
+            Ok(wake) => std::mem::replace(&mut self.wake, wake),
+            Err(e) => return e.into(),
+        };
+        let _ = File::from(old.1).write_all(b"x");
+        let mut later = Vec::new();
+        loop {
+            let stopped = self.terminals.iter().all(|t| t.reader.as_ref().is_none_or(JoinHandle::is_finished));
+            // A reader may be waiting for room in the channel: keep taking.
+            let first = if stopped { None } else { rx.recv_timeout(Duration::from_millis(5)).ok() };
+            for event in first.into_iter().chain(rx.try_iter().collect::<Vec<_>>()) {
+                match event {
+                    Event::Output(..) | Event::Eof(_) => self.handle(event),
+                    other => later.push(other),
+                }
+            }
+            if stopped {
+                break;
+            }
+        }
+        for i in 0..self.terminals.len() {
+            if let Some(reader) = self.terminals[i].reader.take() {
+                let _ = reader.join();
+            }
+            let bytes = pending(&self.terminals[i].terminal.pty.master);
+            if !bytes.is_empty() {
+                self.handle(Event::Output(self.terminals[i].terminal.id, bytes));
+            }
+        }
+        drop(old.0);
+        let Err(error) = self.hand_over(exe);
+        for t in &mut self.terminals {
+            t.reader = reader(t.terminal.id, &t.terminal.pty.master, self.wake.0.as_raw_fd(), self.events.clone()).ok();
+        }
+        for event in later {
+            self.handle(event);
+        }
+        error
+    }
+
     fn hand_over(&self, exe: &Path) -> Result<Infallible> {
-        let saved = Resume { version: RESUME, lock: self.lock.as_raw_fd(), listener: self.listener, scripts: self.scripts.clone() };
+        let mut terminals = Vec::new();
+        for t in self.terminals.iter().filter(|t| t.exited.is_none()).map(|t| &t.terminal) {
+            let buffer_file = buffer_file(t.id);
+            write_private(&buffer_file, t.buffer())?;
+            let (rows, cols) = t.size();
+            let (master, pid) = (t.pty.master.as_raw_fd(), t.pty.pid);
+            terminals.push(SavedTerminal { id: t.id, tag: t.tag.clone(), workspace: t.workspace, cwd: t.cwd.clone(), title: t.title.clone(), unread: t.unread, master, pid, rows, cols, buffer_file });
+        }
+        let (lock, listener, scripts, next_terminal) = (self.lock.as_raw_fd(), self.listener, self.scripts.clone(), self.next_terminal);
+        let saved = Resume { version: RESUME, lock, listener, scripts, next_terminal, terminals };
         let file = dir().join("upgrade.json");
-        fs::write(&file, serde_json::to_vec(&saved)?)?;
-        fs::set_permissions(&file, fs::Permissions::from_mode(0o600))?;
-        // A build that can't read it would lose track of the running scripts: check first.
+        write_private(&file, &serde_json::to_vec(&saved)?)?;
+        // A build that can't read it would lose track of the running scripts and terminals: check first.
         let mut check = Command::new(exe).args(["serve", "--check-resume"]).arg(&file).spawn()?;
         let started = Instant::now();
         let status = loop {
@@ -549,13 +636,13 @@ impl Server {
             std::thread::sleep(Duration::from_millis(20));
         };
         if !status.success() {
-            bail!("{} can't take over these scripts ({status})", exe.display());
+            bail!("{} can't take over these scripts and terminals ({status})", exe.display());
         }
         // Clients' sockets close with the exec, so they reconnect to the new build.
-        let handed = [saved.lock, saved.listener];
+        let handed: Vec<RawFd> = saved.terminals.iter().map(|t| t.master).chain([saved.lock, saved.listener]).collect();
         eprintln!("upgrading to {}", exe.display());
         let result = handed.iter().try_for_each(|&fd| set_cloexec(fd, false)).map(|()| Command::new(exe).args(["serve", "--resume"]).arg(&file).exec());
-        for fd in handed {
+        for &fd in &handed {
             let _ = set_cloexec(fd, true);
         }
         let (Ok(error) | Err(error)) = result;
@@ -578,12 +665,16 @@ impl Server {
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let unset: Vec<&str> = inherited.iter().map(String::as_str).collect();
         let pty = pty::spawn(&shell, &["-l".into()], &ws.root, &env, &unset, (rows, cols))?;
-        let input = writer(&pty.master)?;
-        reader(id, &pty.master, self.wake.0.as_raw_fd(), self.events.clone())?;
+        self.add(Terminal::new(id, tag, workspace, ws.root, pty, rows, cols))?;
         self.next_terminal += 1;
-        let terminal = Terminal::new(id, tag, workspace, ws.root, pty, rows, cols);
-        self.terminals.push(Live { terminal, input, dirty: false, framed: Instant::now(), eof: false, exited: None, stopping: None });
         Ok(id)
+    }
+
+    fn add(&mut self, terminal: Terminal) -> io::Result<()> {
+        let master = &terminal.pty.master;
+        let (input, reader) = (writer(master)?, reader(terminal.id, master, self.wake.0.as_raw_fd(), self.events.clone())?);
+        self.terminals.push(Live { terminal, input, reader: Some(reader), dirty: false, framed: Instant::now(), eof: false, exited: None, stopping: None });
+        Ok(())
     }
 
     /// A shell already reaped has nothing left to stop, and its pid may be someone else's by now.
@@ -744,9 +835,9 @@ fn stop(pid: i32) {
     unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
 }
 
-fn reader(id: u32, master: &File, wake: RawFd, tx: SyncSender<Event>) -> io::Result<()> {
+fn reader(id: u32, master: &File, wake: RawFd, tx: SyncSender<Event>) -> io::Result<JoinHandle<()>> {
     let mut master = master.try_clone()?;
-    std::thread::spawn(move || {
+    Ok(std::thread::spawn(move || {
         let mut buf = [0u8; 16 * 1024];
         while readable(master.as_raw_fd(), wake) {
             match master.read(&mut buf) {
@@ -757,8 +848,30 @@ fn reader(id: u32, master: &File, wake: RawFd, tx: SyncSender<Event>) -> io::Res
                 }
             }
         }
-    });
-    Ok(())
+    }))
+}
+
+/// What the program wrote that its stopped reader didn't take; past a bound, the rest waits in the terminal for the next reader.
+fn pending(mut master: &File) -> Vec<u8> {
+    let (mut bytes, mut buf) = (Vec::new(), [0u8; 16 * 1024]);
+    while bytes.len() < 1 << 20 && ready(master.as_raw_fd()) {
+        match master.read(&mut buf) {
+            Ok(n @ 1..) => bytes.extend_from_slice(&buf[..n]),
+            _ => break,
+        }
+    }
+    bytes
+}
+
+/// Without waiting; `O_NONBLOCK` would be shared with the writer's copy of the fd.
+fn ready(fd: RawFd) -> bool {
+    let mut set: libc::fd_set = unsafe { std::mem::zeroed() };
+    let mut now = libc::timeval { tv_sec: 0, tv_usec: 0 };
+    unsafe {
+        libc::FD_ZERO(&mut set);
+        libc::FD_SET(fd, &mut set);
+        libc::select(fd + 1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), &mut now) > 0
+    }
 }
 
 fn writer(master: &File) -> io::Result<SyncSender<Vec<u8>>> {
@@ -837,6 +950,15 @@ fn set_cloexec(fd: RawFd, on: bool) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+fn buffer_file(id: u32) -> PathBuf {
+    dir().join(format!("terminal-{id}.buffer"))
+}
+
+fn write_private(file: &Path, bytes: &[u8]) -> io::Result<()> {
+    fs::write(file, bytes)?;
+    fs::set_permissions(file, fs::Permissions::from_mode(0o600))
 }
 
 fn fresh_log(kind: &str, wt: &Worktree, text: &str) -> std::io::Result<PathBuf> {
@@ -935,7 +1057,7 @@ mod tests {
             serve(&["--check-resume".into(), file.display().to_string()])
         };
         check(r#"{"version":1,"lock":3,"listener":4,"scripts":[[1,42]]}"#).unwrap();
-        assert!(format!("{:#}", check(r#"{"version":2,"lock":3,"listener":4,"scripts":[]}"#).unwrap_err()).contains("newer"));
+        assert!(format!("{:#}", check(r#"{"version":3,"lock":3,"listener":4,"scripts":[]}"#).unwrap_err()).contains("newer"));
         assert!(check("{").is_err());
     }
 }

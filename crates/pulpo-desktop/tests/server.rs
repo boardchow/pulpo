@@ -702,3 +702,74 @@ fn a_server_started_inside_a_terminal_uses_the_nested_folder() {
     assert!(server.wait().unwrap().success());
     let _ = std::fs::remove_dir_all(&state);
 }
+
+fn upgrade(mut conn: common::Conn, state: &Path) -> common::Conn {
+    conn.send(&ToServer::Upgrade { exe: env!("CARGO_BIN_EXE_pulpo-desktop").into() });
+    conn.hung_up();
+    common::Conn::open(&common::sock(state))
+}
+
+fn reconnect_to(conn: &mut common::Conn, server: &Child, id: u32) -> pulpo_server::screen::Screen {
+    assert!(matches!(conn.until(|m| matches!(m, ToClient::Hello { .. })), ToClient::Hello { pid, .. } if pid == server.id()));
+    conn.until(|m| matches!(m, ToClient::Terminals { list } if list.iter().any(|t| t.id == id)));
+    conn.send(&ToServer::Watch { ids: vec![id] });
+    conn.screen_until(id, Duration::from_secs(5), |s| s.full)
+}
+
+fn buffer_files(state: &Path) -> Vec<std::path::PathBuf> {
+    let dir = state.join("state/pulpo-desktop/server");
+    std::fs::read_dir(dir).unwrap().map(|e| e.unwrap().path()).filter(|p| p.extension().is_some_and(|e| e == "buffer")).collect()
+}
+
+#[test]
+fn keeps_terminals_and_their_screen_across_an_upgrade() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    run_in_shell(&mut conn, id, "echo before-upgrade", "before-upgrade");
+    let mut conn = upgrade(conn, &state);
+    let first = reconnect_to(&mut conn, &server, id);
+    assert!(common::text(&first).lines().any(|l| l.trim_end() == "before-upgrade"), "{}", common::text(&first));
+    run_in_shell(&mut conn, id, "echo after", "after");
+    assert_eq!(buffer_files(&state), Vec::<std::path::PathBuf>::new());
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn a_full_screen_program_redraws_after_an_upgrade() {
+    let state = common::state();
+    common::tool(&state.join("bin"), "show", "trap 'printf \"\\033[2J\\033[5;5Hredrawn\"' WINCH\nprintf '\\033[?1049h\\033[2J\\033[5;5Hfull-screen'\nwhile :; do sleep 0.1; done");
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    conn.input(id, b"show\r");
+    conn.screen_until(id, Duration::from_secs(5), |s| s.modes.alt_screen && common::text(s).contains("full-screen"));
+    let mut conn = upgrade(conn, &state);
+    reconnect_to(&mut conn, &server, id);
+    conn.screen_until(id, Duration::from_secs(5), |s| s.modes.alt_screen && common::text(s).contains("redrawn"));
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn a_failing_upgrade_keeps_its_terminals_reading() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    run_in_shell(&mut conn, id, "echo before", "before");
+    conn.send(&ToServer::Upgrade { exe: state.join("missing") });
+    conn.until(|m| matches!(m, ToClient::Error { .. }));
+    run_in_shell(&mut conn, id, "echo after-failure", "after-failure");
+    assert_eq!(buffer_files(&state), Vec::<std::path::PathBuf>::new());
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
