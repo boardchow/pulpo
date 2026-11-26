@@ -86,6 +86,7 @@ fn real_claude() {
     show(&turn(&mut conn, ws, true));
     let _ = server.kill();
     let _ = server.wait();
+    drop(_first);
     conn.hung_up();
     server = serve(&state);
     let _second = common::KillOnPanic(server.id());
