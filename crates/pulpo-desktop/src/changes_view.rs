@@ -1,12 +1,17 @@
 use std::path::PathBuf;
 use std::time::Duration;
 
-use gpui_kit::component::diff::{Diff, DiffChangeIndicator, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffLinePosition, DiffParseOptions, DiffState};
-use gpui_kit::component::{ActiveTheme as _, v_flex};
-use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Task, Window, div, px};
-use pulpo_server::changes;
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffParseOptions, DiffSide, DiffState};
+use gpui_kit::component::input::{Escape, InputEvent, Textarea, TextareaState};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div, px};
+use pulpo_server::changes::{self, Comment};
+use pulpo_server::proto::ToServer;
 
 use crate::model::Model;
+use crate::theme;
 
 const CHANGES_POLL: Duration = Duration::from_secs(2);
 
@@ -18,20 +23,37 @@ pub struct ChangesView {
     error: Option<SharedString>,
     hovered: Option<DiffLinePosition>,
     root: Option<PathBuf>,
+    draft: Option<Draft>,
     _poll: Option<Task<()>>,
+}
+
+/// A comment being written; a new one has id 0.
+struct Draft {
+    comment: Comment,
+    input: Entity<TextareaState>,
+    _enter: Subscription,
 }
 
 impl ChangesView {
     pub fn new(model: Entity<Model>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |this, _, cx| this.watch(cx)).detach();
         let state = cx.new(|cx| DiffState::new([], cx));
-        let mut this = Self { model, patch: String::new(), state, files: 0, error: None, hovered: None, root: None, _poll: None };
+        let mut this = Self { model, patch: String::new(), state, files: 0, error: None, hovered: None, root: None, draft: None, _poll: None };
         this.watch(cx);
         this
     }
 
     pub fn files(&self) -> usize {
         self.files
+    }
+
+    pub fn shows_diff(&self) -> bool {
+        self.root.is_some() && self.error.is_none() && self.files > 0
+    }
+
+    pub fn comments<'a>(&self, cx: &'a App) -> &'a [Comment] {
+        let m = self.model.read(cx);
+        m.current.and_then(|id| m.comments.get(&id)).map_or(&[], Vec::as_slice)
     }
 
     pub fn scroll_to(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -45,19 +67,41 @@ impl ChangesView {
         }
         self.root = root.clone();
         self.hovered = None;
+        self.draft = None;
         self.show(String::new(), cx);
         self._poll = root.map(|root| {
             cx.spawn(async move |this, cx| {
                 loop {
                     let at = root.clone();
                     let patch = cx.background_spawn(async move { changes::patch(&at) }).await;
-                    if this.update(cx, |this, cx| this.show(patch, cx)).is_err() {
+                    let shown = this.update(cx, |this, cx| {
+                        this.follow(&patch, cx);
+                        this.show(patch, cx);
+                    });
+                    if shown.is_err() {
                         break;
                     }
                     cx.background_executor().timer(CHANGES_POLL).await;
                 }
             })
         });
+    }
+
+    fn follow(&mut self, patch: &str, cx: &mut Context<Self>) {
+        if let Some(draft) = &mut self.draft {
+            changes::follow(std::slice::from_mut(&mut draft.comment), patch);
+        }
+        let mut list = self.comments(cx).to_vec();
+        if !list.is_empty() && changes::follow(&mut list, patch) {
+            self.send(list, cx);
+        }
+    }
+
+    fn send(&self, list: Vec<Comment>, cx: &App) {
+        let m = self.model.read(cx);
+        if let Some(workspace) = m.current {
+            m.send(&ToServer::Comments { workspace, list });
+        }
     }
 
     fn show(&mut self, patch: String, cx: &mut Context<Self>) {
@@ -81,6 +125,109 @@ impl ChangesView {
         self.patch = patch;
         cx.notify();
     }
+
+    fn open(&mut self, range: &DiffLineRange, window: &mut Window, cx: &mut Context<Self>) {
+        let (side, first, last) = match range.side() == range.end_side() {
+            true => (range.side(), range.start().min(range.end()), range.start().max(range.end())),
+            // shortcut: a range across both sides keeps only its line on the new side; take the whole range when the kit exposes the patch lines.
+            false => {
+                let line = if range.side() == DiffSide::Modified { range.start() } else { range.end() };
+                (DiffSide::Modified, line, line)
+            }
+        };
+        let range = DiffLineRange::new(range.path().clone(), side, first, last);
+        let selected = self.state.update(cx, |state, cx| {
+            state.set_selected_lines(Some(range.clone()), cx);
+            state.selected_lines().map(|lines| (lines.start(), lines.end(), state.selected_text(cx)))
+        });
+        let Some((first, last, code)) = selected else { return };
+        let code = code.lines().map(String::from).collect();
+        self.edit(Comment { id: 0, path: range.path().to_string(), deleted: side == DiffSide::Original, first, last, text: String::new(), code, outdated: false }, window, cx);
+    }
+
+    fn edit(&mut self, comment: Comment, window: &mut Window, cx: &mut Context<Self>) {
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true));
+        input.update(cx, |input, cx| {
+            input.set_value(comment.text.clone(), window, cx);
+            input.focus(window, cx);
+        });
+        let _enter = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { shift: false, .. } = event {
+                this.save(window, cx);
+            }
+        });
+        self.draft = Some(Draft { comment, input, _enter });
+        cx.notify();
+    }
+
+    fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Draft> {
+        self.state.update(cx, |state, cx| state.set_selected_lines(None, cx));
+        window.focus(&self.state.focus_handle(cx), cx);
+        cx.notify();
+        self.draft.take()
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(Draft { comment, input, .. }) = self.close(window, cx) else { return };
+        let text = input.read(cx).value().to_string();
+        if text.trim().is_empty() {
+            return;
+        }
+        let mut list = self.comments(cx).to_vec();
+        match list.iter_mut().find(|c| c.id == comment.id) {
+            Some(stored) => stored.text = text,
+            None => list.push(Comment { id: list.iter().map(|c| c.id).max().unwrap_or(0) + 1, text, ..comment }),
+        }
+        self.send(list, cx);
+    }
+
+    fn delete(&mut self, id: u64, cx: &mut Context<Self>) {
+        let list = self.comments(cx).iter().filter(|c| c.id != id).cloned().collect();
+        self.send(list, cx);
+    }
+}
+
+fn side(comment: &Comment) -> DiffSide {
+    if comment.deleted { DiffSide::Original } else { DiffSide::Modified }
+}
+
+fn annotation_id(comment: &Comment) -> ElementId {
+    ("comment", comment.id).into()
+}
+
+fn comment_row(comment: &Comment, view: WeakEntity<ChangesView>, cx: &App) -> AnyElement {
+    let (id, muted) = (comment.id, cx.theme().muted_foreground);
+    let group = SharedString::from(format!("comment-{id}"));
+    let button = |name: &str, icon: Icon, tooltip: &'static str| theme::icon_button(SharedString::from(format!("{name}-comment-{id}")), icon.text_color(muted)).size_4().tooltip(tooltip);
+    let editing = comment.clone();
+    let (edit_view, delete_view) = (view.clone(), view);
+    v_flex()
+        .id(group.clone())
+        .group(group.clone())
+        .gap_1()
+        .when(comment.outdated, |el| {
+            el.child(div().text_color(muted).child("Outdated"))
+                .children(comment.code.iter().map(|line| div().font_family(cx.theme().mono_font_family.clone()).text_color(muted).child(format!("> {line}"))))
+        })
+        .child(
+            h_flex()
+                .items_start()
+                .gap_2()
+                .child(div().flex_1().child(comment.text.clone()))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .opacity(0.)
+                        .group_hover(group, |style| style.opacity(1.))
+                        .child(button("edit", Icon::new(LucideIcon::Pencil), "Edit").on_click(move |_, window, cx| {
+                            edit_view.update(cx, |this, cx| this.edit(editing.clone(), window, cx)).ok();
+                        }))
+                        .child(button("delete", Icon::new(IconName::Close), "Delete").on_click(move |_, _, cx| {
+                            delete_view.update(cx, |this, cx| this.delete(id, cx)).ok();
+                        })),
+                ),
+        )
+        .into_any_element()
 }
 
 impl Focusable for ChangesView {
@@ -91,7 +238,7 @@ impl Focusable for ChangesView {
 
 impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let note = |text: SharedString| v_flex().size_full().items_center().justify_center().text_size(crate::theme::text()).text_color(cx.theme().muted_foreground).child(text).into_any_element();
+        let note = |text: SharedString| v_flex().size_full().items_center().justify_center().text_size(theme::text()).text_color(cx.theme().muted_foreground).child(text).into_any_element();
         if self.root.is_none() {
             return div().into_any_element();
         }
@@ -101,16 +248,62 @@ impl Render for ChangesView {
         if self.files == 0 {
             return note("No changes".into());
         }
-        let view = cx.entity().downgrade();
+        let mut comments = self.comments(cx).to_vec();
+        comments.extend(self.draft.as_ref().filter(|draft| draft.comment.id == 0).map(|draft| draft.comment.clone()));
+        let first_file = self.state.read(cx).files()[0].path().clone();
+        let has_file = |path: &str| self.state.read(cx).files().iter().any(|f| f.path() == path);
+        let annotations: Vec<DiffAnnotation> = comments
+            .iter()
+            .map(|c| match (c.outdated, has_file(&c.path)) {
+                (false, _) => DiffAnnotation::line(annotation_id(c), DiffLinePosition::new(c.path.clone(), side(c), c.last)),
+                (true, true) => DiffAnnotation::file(annotation_id(c), c.path.clone()),
+                (true, false) => DiffAnnotation::file(annotation_id(c), first_file.clone()),
+            })
+            .collect();
+        let tint = cx.theme().primary.opacity(0.15);
+        let decorations: Vec<DiffDecoration> = comments.iter().filter(|c| !c.outdated).map(|c| DiffDecoration::new(DiffLineRange::new(c.path.clone(), side(c), c.first, c.last)).with_background(tint)).collect();
+        let draft = self.draft.as_ref().map(|draft| (draft.comment.id, draft.input.clone()));
+        let (view, font) = (cx.entity().downgrade(), cx.theme().font_family.clone());
+        let hover_view = view.clone();
         let diff = Diff::new(&self.state)
             .hover_highlight(DiffHoverHighlight::Line)
             .hunk_separator(DiffHunkSeparator::LineInfo)
             .change_indicator(DiffChangeIndicator::Bars)
             .bg(cx.theme().title_bar)
             .border_0()
+            .annotations(annotations)
+            .decorations(decorations)
+            .render_annotation(move |annotation, _, cx| {
+                let Some(comment) = comments.iter().find(|c| annotation_id(c) == *annotation.id()) else { return div().into_any_element() };
+                let row = div().mx_2().my_1().px_3().py_2().rounded(px(8.)).bg(cx.theme().background).font_family(font.clone()).text_size(theme::text());
+                match draft.as_ref().filter(|(id, _)| *id == comment.id) {
+                    Some((_, input)) => {
+                        let view = view.clone();
+                        row.on_action(move |_: &Escape, window, cx| {
+                            view.update(cx, |this, cx| this.close(window, cx)).ok();
+                        })
+                        .child(Textarea::new(input).appearance(false).cursor_text())
+                        .into_any_element()
+                    }
+                    None => row.child(comment_row(comment, view.clone(), cx)).into_any_element(),
+                }
+            })
+            .on_add_annotation({
+                let view = hover_view.clone();
+                move |range, window, cx| {
+                    view.update(cx, |this, cx| this.open(range, window, cx)).ok();
+                }
+            })
+            .on_line_click({
+                let view = hover_view.clone();
+                move |line, _, window, cx| {
+                    let range = DiffLineRange::new(line.path().clone(), line.side(), line.line(), line.line());
+                    view.update(cx, |this, cx| this.open(&range, window, cx)).ok();
+                }
+            })
             .on_line_hover(move |line, _, cx| {
                 if let Some(line) = line {
-                    view.update(cx, |this, _| this.hovered = Some(line.clone())).ok();
+                    hover_view.update(cx, |this, _| this.hovered = Some(line.clone())).ok();
                 }
             });
         // The kit sizes diff text at the mono size per 16px of rem, and the theme's rem is larger.
@@ -121,10 +314,13 @@ impl Render for ChangesView {
 #[cfg(test)]
 pub(crate) mod tests {
     use std::path::{Path, PathBuf};
+    use std::sync::{Arc, Mutex};
 
     use gpui_kit::component::diff::{DiffFile, DiffLineRange, DiffParseOptions, DiffSide};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use gpui_kit::{AnyWindowHandle, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use pulpo_server::client;
+    use pulpo_server::proto::ToServer;
 
     use super::*;
     use crate::model::Model;
@@ -144,19 +340,22 @@ pub(crate) mod tests {
         repo
     }
 
-    fn open(cx: &mut TestAppContext, roots: &[&Path]) -> (Entity<Model>, Entity<ChangesView>) {
+    type Sent = Arc<Mutex<Vec<ToServer>>>;
+
+    fn open(cx: &mut TestAppContext, roots: &[&Path]) -> (AnyWindowHandle, Entity<Model>, Entity<ChangesView>, Sent) {
         pulpo_server::paths::use_test_root(&crate::layout::scratch("changes-state"));
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
         });
         let workspaces = roots.iter().enumerate().map(|(ix, root)| ws(ix as u64 + 1, root.to_str().unwrap())).collect();
-        let model = cx.new(|_| Model { workspaces, current: Some(1), connected: true, ..Default::default() });
+        let (link, sent) = client::recorder();
+        let model = cx.new(|_| Model { workspaces, current: Some(1), link: Some(link), connected: true, ..Default::default() });
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Point::default(), size: size(px(800.), px(600.)) })), ..Default::default() };
         let (handle, view) = cx.update(|cx| gpui_kit::open_window(options, cx, |window, cx| cx.new(|cx| ChangesView::new(model.clone(), window, cx))).unwrap());
         cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
-        (model, view)
+        cx.update_window(handle.into(), |_, window, cx| window.render_frame(cx)).unwrap();
+        (handle.into(), model, view, sent)
     }
 
     fn paths(cx: &mut TestAppContext, view: &Entity<ChangesView>) -> Vec<String> {
@@ -166,7 +365,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn shows_the_changed_files_and_counts_them(cx: &mut TestAppContext) {
         let repo = repo(true);
-        let (_, view) = open(cx, &[&repo]);
+        let (_, _, view, _) = open(cx, &[&repo]);
         assert_eq!(view.read_with(cx, |view, _| view.files()), 2);
         assert_eq!(paths(cx, &view), ["a.txt", "b.txt"]);
     }
@@ -174,7 +373,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn an_unchanged_patch_keeps_the_view_as_it_is(cx: &mut TestAppContext) {
         let repo = repo(true);
-        let (_, view) = open(cx, &[&repo]);
+        let (_, _, view, _) = open(cx, &[&repo]);
         let state = view.read_with(cx, |view, _| view.state.clone());
         cx.update(|cx| {
             state.update(cx, |state, cx| {
@@ -193,7 +392,7 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn a_workspace_switch_shows_the_other_changes(cx: &mut TestAppContext) {
         let (edited, clean) = (repo(true), repo(false));
-        let (model, view) = open(cx, &[&edited, &clean]);
+        let (_, model, view, _) = open(cx, &[&edited, &clean]);
         assert_eq!(view.read_with(cx, |view, _| view.files()), 2);
         cx.update(|cx| {
             model.update(cx, |m, cx| {
@@ -212,5 +411,78 @@ pub(crate) mod tests {
         let files = DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true)).unwrap();
         let shown: Vec<(String, usize, usize)> = files.iter().map(|f| (f.path().to_string(), f.additions(), f.deletions())).collect();
         assert_eq!(shown, [("big.txt".into(), 0, 0), ("a.txt".into(), 1, 1)]);
+    }
+
+    fn sent_comments(sent: &Sent) -> Vec<Vec<Comment>> {
+        sent.lock().unwrap().iter().filter_map(|m| if let ToServer::Comments { workspace: 1, list } = m { Some(list.clone()) } else { None }).collect()
+    }
+
+    fn draft_on(cx: &mut TestAppContext, handle: AnyWindowHandle, view: &Entity<ChangesView>, first: usize, last: usize) {
+        cx.update_window(handle, |_, window, cx| {
+            view.update(cx, |view, cx| view.open(&DiffLineRange::new("a.txt", DiffSide::Modified, first, last), window, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+    }
+
+    fn act(cx: &mut TestAppContext, handle: AnyWindowHandle, f: impl FnOnce(&mut gpui_kit::Window, &mut App)) {
+        cx.update_window(handle, |_, window, cx| f(window, cx)).unwrap();
+        cx.run_until_parked();
+    }
+
+    fn draft_text(cx: &mut TestAppContext, view: &Entity<ChangesView>) -> Option<String> {
+        view.read_with(cx, |view, cx| view.draft.as_ref().map(|d| d.input.read(cx).value().to_string()))
+    }
+
+    #[gpui_kit::test]
+    fn saving_a_draft_sends_the_comment_with_its_code(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, _, view, sent) = open(cx, &[&repo]);
+        draft_on(cx, handle, &view, 2, 3);
+        act(cx, handle, |window, cx| window.input("Rename this", cx));
+        act(cx, handle, |window, cx| window.press("enter", cx));
+        let comment = Comment { id: 1, path: "a.txt".into(), deleted: false, first: 2, last: 3, text: "Rename this".into(), code: vec!["2".into(), "three".into()], outdated: false };
+        assert_eq!(sent_comments(&sent), [vec![comment]]);
+        assert_eq!(draft_text(cx, &view), None);
+    }
+
+    #[gpui_kit::test]
+    fn an_empty_draft_or_esc_sends_nothing(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, _, view, sent) = open(cx, &[&repo]);
+        draft_on(cx, handle, &view, 2, 2);
+        act(cx, handle, |window, cx| window.press("enter", cx));
+        assert_eq!(draft_text(cx, &view), None);
+        draft_on(cx, handle, &view, 2, 2);
+        act(cx, handle, |window, cx| window.input("Never mind", cx));
+        act(cx, handle, |window, cx| window.press("escape", cx));
+        assert_eq!(draft_text(cx, &view), None);
+        assert!(sent_comments(&sent).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn a_refresh_keeps_the_comment_being_written(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        draft_on(cx, handle, &view, 2, 2);
+        act(cx, handle, |window, cx| window.input("Half a thought", cx));
+        std::fs::write(repo.join("a.txt"), "zero\none\n2\nthree\n").unwrap();
+        cx.executor().advance_clock(CHANGES_POLL);
+        cx.run_until_parked();
+        act(cx, handle, |window, cx| window.render_frame(cx));
+        assert_eq!(draft_text(cx, &view).as_deref(), Some("Half a thought"));
+        assert_eq!(view.read_with(cx, |view, _| view.draft.as_ref().map(|d| (d.comment.first, d.comment.last))), Some((3, 3)), "the draft follows its line");
+    }
+
+    #[gpui_kit::test]
+    fn moved_lines_take_their_comment_along(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (_, model, _, sent) = open(cx, &[&repo]);
+        let comment = Comment { id: 1, path: "a.txt".into(), deleted: false, first: 2, last: 3, text: "Rename this".into(), code: vec!["2".into(), "three".into()], outdated: false };
+        cx.update(|cx| model.update(cx, |m, _| m.comments.insert(1, vec![comment.clone()])));
+        std::fs::write(repo.join("a.txt"), "x\ny\none\n2\nthree\n").unwrap();
+        cx.executor().advance_clock(CHANGES_POLL);
+        cx.run_until_parked();
+        assert_eq!(sent_comments(&sent), [vec![Comment { first: 4, last: 5, ..comment }]]);
     }
 }

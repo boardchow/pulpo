@@ -323,8 +323,8 @@ impl Render for Shell {
         let changes = self.changes.get_or_insert_with(|| cx.new(|cx| ChangesView::new(model, window, cx))).clone();
         let changed = changes.read(cx).files();
         let shown = self.shown_terminals(cx);
-        let changes_hidden = self.tab != 0 || self.layout.panel == Panel::Hidden || changed == 0;
-        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window)) || (changes_hidden && changes.focus_handle(cx).is_focused(window));
+        let changes_hidden = self.tab != 0 || self.layout.panel == Panel::Hidden || !changes.read(cx).shows_diff();
+        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window)) || (changes_hidden && changes.focus_handle(cx).contains_focused(window, cx));
         if hidden_focus || window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
@@ -935,6 +935,17 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert!(cx.update_window(handle, |_, window, cx| shell.focus_handle(cx).is_focused(window)).unwrap(), "a hidden diff gives its focus back");
+        cx.update_window(handle, |_, window, cx| {
+            window.click("tab-changes", cx);
+            window.render_frame(cx);
+            window.within(("diff-file", 0usize)).within(("new", 1usize)).click("source", cx);
+            window.render_frame(cx);
+            window.click("tab-files", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.update_window(handle, |_, window, cx| shell.focus_handle(cx).is_focused(window)).unwrap(), "a hidden comment draft gives its focus back");
     }
 
     #[gpui_kit::test]
