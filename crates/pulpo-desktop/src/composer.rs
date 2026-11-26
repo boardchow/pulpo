@@ -5,18 +5,18 @@ use std::sync::Arc;
 use gpui_kit::component::attachment::{Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::WindowExt as _;
-use gpui_kit::component::input::{Enter, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, InlineToken, InlineTokenContext, InputContent, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardEntry, Context, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, AppContext as _, ClipboardEntry, Context, Div, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, TestSupportExt as _, TextRun, Window, div, px,
 };
 use pulpo_server::acp;
-use pulpo_server::proto::{ChatInfo, ChatStatus, ToServer};
+use pulpo_server::proto::{ChatInfo, ChatStatus, ToClient, ToServer};
 use pulpo_server::transcript;
 
 use crate::keys::{FocusComposer, Stop};
@@ -61,10 +61,10 @@ struct Menu {
     selected: usize,
 }
 
-/// A workspace's unsent message; `text` is only up to date while it is put away.
+/// A workspace's unsent message; `text` is only set while it is put away.
 #[derive(Default)]
 struct Draft {
-    text: SharedString,
+    text: Option<InputContent>,
     files: Vec<PathBuf>,
     images: Vec<Arc<Image>>,
     menu: Option<Menu>,
@@ -79,7 +79,7 @@ pub struct Composer {
     draft: Draft,
     drafts: HashMap<u64, Draft>,
     pickers: Vec<(Picker, Entity<SelectState<Vec<Choice>>>, Subscription)>,
-    _input: Subscription,
+    _subscriptions: [Subscription; 2],
 }
 
 pub fn composes(chat: &ChatInfo) -> bool {
@@ -93,16 +93,46 @@ fn busy(chat: &ChatInfo) -> bool {
 impl Composer {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true));
-        let _input = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
-            InputEvent::PressEnter { shift: false, .. } => {
-                if !this.confirm(window, cx) {
-                    this.send(window, cx);
+        let _subscriptions = [
+            cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| match event {
+                InputEvent::PressEnter { shift: false, .. } => {
+                    if !this.confirm(window, cx) {
+                        this.send(window, cx);
+                    }
                 }
+                InputEvent::Change => this.complete(cx),
+                _ => {}
+            }),
+            cx.subscribe_in(&model, window, |this, _, message: &ToClient, window, cx| {
+                if let ToClient::Unqueued { workspace, text, files, images } = message {
+                    this.unqueued(*workspace, text, files, images, window, cx);
+                }
+            }),
+        ];
+        Self { model, input, shown: None, draft: Draft::default(), drafts: HashMap::new(), pickers: vec![], _subscriptions }
+    }
+
+    fn unqueued(&mut self, workspace: u64, text: &str, files: &[PathBuf], images: &[transcript::Image], window: &mut Window, cx: &mut Context<Self>) {
+        let shown = self.shown == Some(workspace);
+        let draft = if shown { &mut self.draft } else { self.drafts.entry(workspace).or_default() };
+        for file in files {
+            if !draft.files.contains(file) {
+                draft.files.push(file.clone());
             }
-            InputEvent::Change => this.complete(cx),
-            _ => {}
-        });
-        Self { model, input, shown: None, draft: Draft::default(), drafts: HashMap::new(), pickers: vec![], _input }
+        }
+        draft.images.extend(images.iter().filter_map(crate::chat_view::decode));
+        if shown {
+            self.input.update(cx, |input, cx| {
+                let content = appended(input.content(), text);
+                let end = content.text().len();
+                input.set_value(content, window, cx);
+                input.set_selected_range(end..end, cx);
+                input.focus(window, cx);
+            });
+        } else {
+            draft.text = Some(appended(draft.text.take().unwrap_or_else(|| "".into()), text));
+        }
+        cx.notify();
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -122,14 +152,14 @@ impl Composer {
         }
         let draft = current.and_then(|ws| self.drafts.remove(&ws)).unwrap_or_default();
         let mut old = std::mem::replace(&mut self.draft, draft);
-        old.text = self.input.read(cx).value();
+        old.text = Some(self.input.read(cx).content());
         if let Some(ws) = self.shown.filter(listed) {
             self.drafts.insert(ws, old);
         }
         self.shown = current;
-        let text = std::mem::take(&mut self.draft.text);
+        let text = self.draft.text.take().unwrap_or_else(|| "".into());
         self.input.update(cx, |input, cx| {
-            let end = text.len();
+            let end = text.text().len();
             input.set_value(text, window, cx);
             input.set_selected_range(end..end, cx);
         });
@@ -228,14 +258,18 @@ impl Composer {
         let Some(menu) = &self.draft.menu else { return false };
         let Some((name, _)) = self.matches(cx).into_iter().nth(menu.selected) else { return false };
         let (start, slash) = (menu.start, menu.slash);
-        let text = if slash { format!("/{name} ") } else { String::new() };
         if !slash && !self.draft.files.iter().any(|f| f.as_os_str() == name.as_str()) {
-            self.draft.files.push(name.into());
+            self.draft.files.push(name.clone().into());
         }
         self.input.update(cx, |input, cx| {
             let end = input.cursor();
-            input.set_selected_range(start..end, cx);
-            input.replace(text, window, cx);
+            let token = InlineToken::new(name.clone(), format!("/{name}"));
+            if slash && input.replace_range_with_token(start..end, token, window, cx).is_ok() {
+                input.insert(" ", window, cx);
+            } else {
+                input.set_selected_range(start..end, cx);
+                input.replace(if slash { format!("/{name} ") } else { String::new() }, window, cx);
+            }
             input.focus(window, cx);
         });
         self.draft.menu = None;
@@ -318,6 +352,15 @@ fn trigger(text: &str, cursor: usize) -> Option<Menu> {
     (word && !query.contains(char::is_whitespace)).then(|| Menu { slash: false, start, query: query.into(), selected: 0 })
 }
 
+fn appended(content: InputContent, text: &str) -> InputContent {
+    let joined = match content.text().as_ref() {
+        "" => text.to_string(),
+        old if text.is_empty() => old.to_string(),
+        old => format!("{old}\n{text}"),
+    };
+    content.tokens().iter().try_fold(InputContent::new(joined.clone()), |joined, span| joined.with_token(span.range(), span.token().clone())).unwrap_or_else(|_| joined.into())
+}
+
 fn workspace_files(root: &Path) -> Vec<String> {
     ignore::WalkBuilder::new(root)
         .require_git(false)
@@ -330,6 +373,10 @@ fn workspace_files(root: &Path) -> Vec<String> {
         .filter_map(|entry| Some(entry.path().strip_prefix(root).ok()?.to_str()?.to_string()))
         .take(MAX_FILES)
         .collect()
+}
+
+fn command_token(token: &InlineTokenContext, _: &mut Window, cx: &mut App) -> Div {
+    div().text_size(theme::text()).line_height(token.line_height()).text_color(theme::working()).when(token.is_selected(), |el| el.bg(cx.theme().selection)).child(token.token().label().clone())
 }
 
 const SEND: gpui_kit::Pixels = px(28.);
@@ -404,7 +451,7 @@ impl Render for Composer {
             .tooltip(|window, cx| Tooltip::new("Composer").action(&FocusComposer, None).build(window, cx))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(-1, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(1, cx)))
-            .child(Textarea::new(&self.input).appearance(false).on_paste(move |item, window, cx| {
+            .child(Textarea::new(&self.input).appearance(false).token(command_token).on_paste(move |item, window, cx| {
                 let (images, too_large): (Vec<Arc<Image>>, Vec<_>) = item
                     .entries()
                     .iter()
@@ -445,7 +492,6 @@ impl Render for Composer {
                 Select::new(state).id(id).appearance(false).w(text_width(&title, window, cx) + PICKER_CHROME).menu_width(px(240.))
             })
             .collect();
-        let queued = (chat.queued > 0).then(|| div().text_color(muted).child(format!("{} queued", chat.queued)));
         div()
             .key_context("Composer")
             .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
@@ -462,7 +508,7 @@ impl Render for Composer {
                     .bg(theme.popover)
                     .when(!attachments.is_empty(), |el| el.child(AttachmentGroup::new("attachments").children(attachments)))
                     .child(input)
-                    .child(h_flex().justify_between().child(h_flex().gap_1().children(pickers)).child(h_flex().gap_3().children(queued).child(action))),
+                    .child(h_flex().justify_between().child(h_flex().gap_1().children(pickers)).child(action)),
             )
             .into_any_element()
     }
@@ -476,7 +522,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
     use pulpo_server::client;
-    use pulpo_server::proto::{ChatInfo, ChatStatus, ToServer};
+    use pulpo_server::proto::{ChatInfo, ChatStatus, ToClient, ToServer};
     use serde_json::json;
 
     use super::*;
@@ -553,15 +599,22 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn slash_completes_commands(cx: &mut TestAppContext) {
+    fn slash_completes_commands_as_tokens_sent_as_text(cx: &mut TestAppContext) {
         let commands = vec![serde_json::from_value(json!({"name": "review", "description": "Review the changes"})).unwrap()];
-        let (handle, composer, sent) = open(cx, ChatInfo { commands, ..chat(ChatStatus::Quiet) }, Path::new("/a"));
+        let (handle, composer, sent) = open_all(cx, vec![ChatInfo { commands, ..chat(ChatStatus::Quiet) }, ChatInfo { workspace: 2, ..chat(ChatStatus::Quiet) }], Path::new("/a"));
         type_in(cx, handle, "/re");
         assert_eq!(completions(cx, handle), ["review"]);
         press(cx, handle, "enter");
-        assert_eq!(composer.read_with(cx, |c, cx| c.input.read(cx).value().to_string()), "/review ");
+        let tokens = |cx: &mut TestAppContext| composer.read_with(cx, |c, cx| c.input.read(cx).tokens().iter().map(|t| t.token().text().to_string()).collect::<Vec<_>>());
+        assert_eq!((text(cx, &composer), tokens(cx)), ("/review ".into(), vec!["/review".to_string()]));
         assert!(completions(cx, handle).is_empty());
         assert!(prompts(&sent).is_empty());
+        switch(cx, handle, &composer, 2);
+        switch(cx, handle, &composer, 1);
+        assert_eq!(tokens(cx), ["/review"], "the token survives a workspace switch");
+        type_in(cx, handle, "now");
+        press(cx, handle, "enter");
+        assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: "/review now".into(), images: vec![], files: vec![] }]);
     }
 
     #[gpui_kit::test]
@@ -672,6 +725,14 @@ mod tests {
         composer.read_with(cx, |c, cx| c.input.read(cx).value().to_string())
     }
 
+    fn switch(cx: &mut TestAppContext, handle: AnyWindowHandle, composer: &Entity<Composer>, ws: u64) {
+        composer.update(cx, |c, cx| c.model.update(cx, |m, cx| {
+            m.current = Some(ws);
+            cx.notify();
+        }));
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+    }
+
     #[gpui_kit::test]
     fn a_moved_cursor_closes_the_list_instead_of_eating_text(cx: &mut TestAppContext) {
         let root = crate::layout::scratch("composer-moved");
@@ -693,18 +754,11 @@ mod tests {
         assert_eq!(completions(cx, handle), ["main.rs"]);
         press(cx, handle, "enter");
         type_in(cx, handle, "draft");
-        let switch = |cx: &mut TestAppContext, ws: u64| {
-            composer.update(cx, |c, cx| c.model.update(cx, |m, cx| {
-                m.current = Some(ws);
-                cx.notify();
-            }));
-            cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
-        };
-        switch(cx, 2);
+        switch(cx, handle, &composer, 2);
         assert_eq!(text(cx, &composer), "");
         type_in(cx, handle, "b");
         press(cx, handle, "enter");
-        switch(cx, 1);
+        switch(cx, handle, &composer, 1);
         assert_eq!(text(cx, &composer), "draft");
         press(cx, handle, "enter");
         assert_eq!(
@@ -714,6 +768,26 @@ mod tests {
                 ToServer::Prompt { workspace: 1, text: "draft".into(), images: vec![], files: vec!["main.rs".into()] }
             ]
         );
+    }
+
+    #[gpui_kit::test]
+    fn an_unqueued_prompt_returns_to_its_workspace_draft(cx: &mut TestAppContext) {
+        let (handle, composer, sent) = open_all(cx, vec![chat(ChatStatus::Working), ChatInfo { workspace: 2, ..chat(ChatStatus::Quiet) }], Path::new("/a"));
+        type_in(cx, handle, "draft");
+        let image = transcript::Image { mime: "image/png".into(), data: transcript::base64(b"png") };
+        let unqueued = |workspace, text: &str| ToClient::Unqueued { workspace, text: text.into(), files: vec!["main.rs".into()], images: vec![image.clone()] };
+        let model = composer.read_with(cx, |c, _| c.model.clone());
+        for message in [unqueued(1, "again"), unqueued(2, "other")] {
+            cx.update_window(handle, |_, window, cx| model.update(cx, |m, cx| m.apply(client::Event::Message(message), window, cx))).unwrap();
+        }
+        cx.run_until_parked();
+        assert_eq!(text(cx, &composer), "draft\nagain");
+        press(cx, handle, "enter");
+        switch(cx, handle, &composer, 2);
+        assert_eq!(text(cx, &composer), "other");
+        press(cx, handle, "enter");
+        let prompt = |workspace, text: &str| ToServer::Prompt { workspace, text: text.into(), images: vec![image.clone()], files: vec!["main.rs".into()] };
+        assert_eq!(prompts(&sent), [prompt(1, "draft\nagain"), prompt(2, "other")]);
     }
 
     #[gpui_kit::test]

@@ -1,6 +1,7 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::sync::Arc;
+use std::time::Instant;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
@@ -14,12 +15,12 @@ use gpui_kit::{
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledImage as _, StyledText, Subscription, TestSupportExt as _, Window, div, img, px, relative,
 };
 use pulpo_server::acp;
-use pulpo_server::proto::{ChatStatus, ToServer};
+use pulpo_server::proto::{ChatInfo, ChatStatus, Queued, ToServer};
 use pulpo_server::transcript::{self, Change, Item};
 
 use crate::composer::Composer;
 use crate::model::Model;
-use crate::spin::Spin;
+use crate::spin::{Dots, Spin};
 use crate::theme;
 
 const WIDTH: Pixels = px(720.);
@@ -42,6 +43,7 @@ pub struct ChatView {
     rows: Vec<Row>,
     open: HashSet<usize>,
     seen: Option<u64>,
+    busy_since: HashMap<u64, Instant>,
     composer: Option<Entity<Composer>>,
     _subscriptions: [Subscription; 2],
 }
@@ -58,7 +60,7 @@ impl ChatView {
             cx.subscribe(&model, |this, _, change: &Change, cx| this.apply(*change, cx)),
         ];
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
-        let mut this = Self { model, scroller, rows: vec![], open: HashSet::new(), seen: None, composer: None, _subscriptions };
+        let mut this = Self { model, scroller, rows: vec![], open: HashSet::new(), seen: None, busy_since: HashMap::new(), composer: None, _subscriptions };
         this.apply(Change::Reset, cx);
         this
     }
@@ -127,7 +129,6 @@ impl ChatView {
         let open = self.open.contains(&ix);
         let card = || v_flex().rounded(px(8.)).border_1().border_color(border).bg(theme.popover).overflow_hidden();
         let note = skipped_note(m.skipped).filter(|_| ix == 0).map(|note| div().id("skipped").test_support().aria_label(note.clone()).text_color(muted).child(note));
-        let queued = queued_from(&m.transcript.as_ref().map_or(&[][..], |(_, t)| &t.items[..]), m.current_chat().map_or(0, |c| c.queued));
         let element = match item {
             Item::User { text, files, .. } => {
                 let images = match self.rows.get(ix) {
@@ -138,18 +139,11 @@ impl ChatView {
                     .w_full()
                     .justify_end()
                     .child(
-                        v_flex()
-                            .max_w(relative(0.8))
-                            .gap_2()
-                            .px_4()
-                            .py_2p5()
-                            .rounded(px(16.))
-                            .bg(theme.accent)
+                        bubble(cx)
                             .when(!images.is_empty(), |el| el.child(h_flex().flex_wrap().gap_2().children(images.into_iter().map(|image| img(image).size(px(64.)).rounded(px(6.)).object_fit(ObjectFit::Cover)))))
                             .when(!files.is_empty(), |el| el.child(h_flex().flex_wrap().gap_1().children(files.iter().map(|path| file_chip(path, cx)))))
                             .when(!text.is_empty(), |el| el.child(StyledText::new(text.clone()).with_highlights(references(text)))),
                     )
-                    .when(ix >= queued, |el| el.flex_col().items_end().gap_1().child(div().id(SharedString::from(format!("queued-{ix}"))).test_support().aria_label("Queued").text_color(muted).child("Queued")))
                     .into_any_element()
             }
             Item::Agent { .. } => match self.rows.get(ix) {
@@ -285,10 +279,42 @@ fn code_block_actions(this: &Entity<ChatView>, block: &CodeBlock, cx: &App) -> i
     h_flex().when(one_line, |el| el.mt(px(5.))).children(run).child(copy)
 }
 
-/// Where the trailing prompts the server still queues start.
-fn queued_from(items: &[Item], queued: u32) -> usize {
-    let users = items.iter().enumerate().filter(|(_, item)| matches!(item, Item::User { .. })).map(|(ix, _)| ix);
-    users.rev().take(queued as usize).last().unwrap_or(usize::MAX)
+fn bubble(cx: &App) -> Div {
+    v_flex().max_w(relative(0.8)).gap_2().px_4().py_2p5().rounded(px(16.)).bg(cx.theme().accent)
+}
+
+fn queued(model: &Entity<Model>, workspace: u64, queued: &Queued, cx: &App) -> impl IntoElement {
+    let (id, muted, group) = (queued.id, cx.theme().muted_foreground, SharedString::from(format!("queued-{}", queued.id)));
+    let caption = caption(queued.files.len(), queued.images as usize);
+    let button = |name: &str, icon: Icon, tooltip: &'static str, edit: bool| {
+        let model = model.clone();
+        theme::icon_button(SharedString::from(format!("{name}-queued-{id}")), icon.text_color(muted))
+            .size_4()
+            .tooltip(tooltip)
+            .on_click(move |_, _, cx| model.read(cx).send(&ToServer::Unqueue { workspace, id, edit }))
+    };
+    v_flex()
+        .id(group.clone())
+        .test_support()
+        .aria_label(caption.clone())
+        .group(group.clone())
+        .items_end()
+        .gap_1()
+        .when(!queued.text.is_empty(), |el| el.child(bubble(cx).child(StyledText::new(queued.text.clone()).with_highlights(references(&queued.text)))))
+        .child(
+            h_flex()
+                .gap_2()
+                .text_size(px(11.))
+                .text_color(muted)
+                .child(h_flex().gap_1().opacity(0.).group_hover(group, |style| style.opacity(1.)).child(button("edit", Icon::new(LucideIcon::Pencil), "Edit", true)).child(button("remove", Icon::new(IconName::Close), "Remove", false)))
+                .child(caption),
+        )
+}
+
+fn caption(files: usize, images: usize) -> String {
+    let count = |n: usize, what: &str| (n > 0).then(|| format!("{n} {what}{}", if n == 1 { "" } else { "s" }));
+    let attached: Vec<String> = [count(files, "file"), count(images, "image")].into_iter().flatten().collect();
+    if attached.is_empty() { "Queued".into() } else { format!("Queued · {}", attached.join(", ")) }
 }
 
 /// A leading `/command` and any `@reference`, drawn in the accent color.
@@ -305,7 +331,7 @@ fn references(text: &str) -> Vec<(std::ops::Range<usize>, gpui_kit::HighlightSty
         .collect()
 }
 
-fn busy(chat: &pulpo_server::proto::ChatInfo) -> bool {
+fn busy(chat: &ChatInfo) -> bool {
     matches!(chat.status, ChatStatus::Working | ChatStatus::Waiting)
 }
 
@@ -353,7 +379,7 @@ fn file_chip(path: &Path, cx: &App) -> Div {
         .child(path.display().to_string())
 }
 
-fn decode(image: &transcript::Image) -> Option<Arc<Image>> {
+pub fn decode(image: &transcript::Image) -> Option<Arc<Image>> {
     let format = ImageFormat::from_mime_type(&image.mime)?;
     Some(Arc::new(Image::from_bytes(format, unbase64(&image.data))))
 }
@@ -381,6 +407,11 @@ impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let chat = m.current_chat().cloned();
+        let now = Instant::now();
+        self.busy_since.retain(|ws, _| m.chats.iter().any(|c| c.workspace == *ws && busy(c)));
+        for c in m.chats.iter().filter(|c| busy(c)) {
+            self.busy_since.entry(c.workspace).or_insert(now);
+        }
         let to_read = chat.as_ref().filter(|c| c.status == ChatStatus::ToRead && window.is_window_active()).map(|c| c.workspace);
         if let Some(workspace) = to_read.filter(|_| to_read != self.seen) {
             m.send(&ToServer::ChatSeen { workspace });
@@ -394,7 +425,7 @@ impl Render for ChatView {
         } else {
             let view = cx.entity();
             MessageScroller::new("chat", self.scroller.clone(), move |ix, _, cx| view.read(cx).item(&view, ix, cx))
-                .with_row_style(StyleRefinement::default().px_4().pb_0())
+                .with_row_style(StyleRefinement::default().px_6().pb_0())
                 .with_list_style(StyleRefinement::default().pt_4().pb_0())
                 .into_any_element()
         };
@@ -423,18 +454,21 @@ impl Render for ChatView {
                     ),
             )
         });
+        let queue = chat.as_ref().filter(|c| !c.queue.is_empty()).map(|c| column(v_flex().gap_3().mb_3().children(c.queue.iter().map(|q| queued(&self.model, c.workspace, q, cx)))));
         let working = chat.as_ref().filter(|c| busy(c)).map(|c| {
-            let text = if c.status == ChatStatus::Waiting { format!("{} is waiting for you", c.agent) } else { format!("{} is working\u{2026}", c.agent) };
-            column(h_flex().id("working").test_support().aria_label(text.clone()).gap_2().mb_2().text_color(muted).child(Spin::new("working-spin", Size::Size(theme::icon_size()), muted)).child(text))
+            let seconds = self.busy_since.get(&c.workspace).map_or(0, |since| since.elapsed().as_secs());
+            let text = format!("{seconds}s · {}", if c.status == ChatStatus::Waiting { "Waiting for you" } else { "Working" });
+            column(h_flex().id("working").test_support().aria_label(text.clone()).gap_2().mb_2().text_color(muted).child(Dots::new("working-dots", theme.primary)).child(text))
         });
         let composer = self.composer(window, cx);
-        let bottom = |el: Option<Div>| el.map(|el| div().px_4().child(el));
+        let bottom = |el: Option<Div>| el.map(|el| div().px_6().child(el));
         v_flex()
             .size_full()
             .text_size(theme::text())
             .child(div().flex_1().min_h_0().child(body))
+            .children(bottom(queue))
             .children(bottom(working))
-            .child(div().px_4().child(column(composer)))
+            .child(div().px_6().child(column(composer)))
             .children(bottom(read_only))
             .children(bottom(failed))
     }
@@ -567,13 +601,6 @@ mod tests {
     }
 
     #[test]
-    fn marks_the_trailing_queued_prompts() {
-        let user = || Item::User { text: "hi".into(), images: vec![], files: vec![] };
-        let items = [user(), Item::Agent { markdown: "a".into() }, user(), user()];
-        assert_eq!((queued_from(&items, 2), queued_from(&items, 0)), (2, usize::MAX));
-    }
-
-    #[test]
     fn colors_a_leading_command_and_references() {
         let ranges: Vec<_> = references("/builder:start look at @src/x.rs now /not").into_iter().map(|(r, _)| r).collect();
         assert_eq!(ranges, [0..14, 23..32]);
@@ -581,15 +608,19 @@ mod tests {
 
     #[gpui_kit::test]
     fn shows_queued_prompts_and_that_the_agent_works(cx: &mut TestAppContext) {
-        let (handle, _, model, _) = open(cx, vec![ChatInfo { queued: 1, ..chat(1, ChatStatus::Working) }]);
-        let prompt = |text: &str| Entry::Prompt { text: text.into(), images: vec![], files: vec![] };
-        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![prompt("first"), prompt("second")], skipped: 0 });
+        let queue = vec![Queued { id: 4, text: "second".into(), files: vec!["a.rs".into(), "b.rs".into()], images: 1 }, Queued { id: 5, text: "third".into(), files: vec![], images: 0 }];
+        let (handle, sent, model, _) = open(cx, vec![ChatInfo { queued: 2, queue, ..chat(1, ChatStatus::Working) }]);
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![prompt("first")], skipped: 0 });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!((window.try_find("queued-0").is_some(), window.try_find("queued-1").is_some()), (false, true));
-            assert_eq!(window.find("working").label(), Some("Claude is working\u{2026}"));
+            assert_eq!((window.find("queued-4").label(), window.find("queued-5").label()), (Some("Queued · 2 files, 1 image"), Some("Queued")));
+            assert_eq!(window.find("working").label(), Some("0s · Working"));
+            window.click("edit-queued-4", cx);
+            window.click("remove-queued-5", cx);
         })
         .unwrap();
+        let sent = sent.lock().unwrap();
+        assert!(sent.contains(&ToServer::Unqueue { workspace: 1, id: 4, edit: true }) && sent.contains(&ToServer::Unqueue { workspace: 1, id: 5, edit: false }), "{sent:?}");
     }
 
     #[gpui_kit::test]

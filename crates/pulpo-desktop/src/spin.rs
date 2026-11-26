@@ -2,9 +2,10 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size};
-use gpui_kit::{Context, ElementId, Hsla, IntoElement, ParentElement as _, Render, RenderOnce, Styled as _, Transformation, Window, div, percentage};
+use gpui_kit::{Context, ElementId, Hsla, IntoElement, ParentElement as _, Render, RenderOnce, Styled as _, Transformation, Window, div, percentage, px};
 
 const TURN: Duration = Duration::from_millis(800);
+const WAVE: Duration = Duration::from_millis(1200);
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
 
 /// Spins whatever the reduce-motion setting says: the kit's Spinner stops with it.
@@ -38,6 +39,41 @@ impl RenderOnce for Spin {
     fn render(self, window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
         let (size, color) = (self.size, self.color);
         window.use_keyed_state(self.id, cx, move |_, _| Turning { size, color })
+    }
+}
+
+/// Pulses whatever the reduce-motion setting says.
+#[derive(IntoElement)]
+pub struct Dots {
+    id: ElementId,
+    color: Hsla,
+}
+
+impl Dots {
+    pub fn new(id: impl Into<ElementId>, color: Hsla) -> Self {
+        Self { id: id.into(), color }
+    }
+}
+
+struct Waving {
+    color: Hsla,
+}
+
+impl Render for Waving {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        window.request_animation_frame();
+        let waves = START.elapsed().as_secs_f32() / WAVE.as_secs_f32();
+        div().flex().items_center().gap(px(4.)).children((0..3).map(|dot| {
+            let height = (std::f32::consts::TAU * (waves - dot as f32 / 6.)).sin() * 0.5 + 0.5;
+            div().size(px(5.)).rounded_full().bg(self.color).opacity(0.3 + 0.7 * height)
+        }))
+    }
+}
+
+impl RenderOnce for Dots {
+    fn render(self, window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
+        let color = self.color;
+        window.use_keyed_state(self.id, cx, move |_, _| Waving { color })
     }
 }
 
