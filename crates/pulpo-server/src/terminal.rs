@@ -122,6 +122,10 @@ impl Terminal {
         &self.buffer[self.buffer.len().saturating_sub(BUFFER)..]
     }
 
+    pub fn bracketed_paste(&self) -> bool {
+        self.term.mode().contains(TermMode::BRACKETED_PASTE)
+    }
+
     pub fn typed(&mut self, now: Instant) {
         self.last_input = now;
     }

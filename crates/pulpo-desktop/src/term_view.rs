@@ -446,6 +446,14 @@ impl Render for TermView {
         let colors = Colors { fg: theme.foreground, bg: theme.title_bar, family: theme.mono_font_family.clone() };
         let (screen, focused, view) = (self.screen.clone(), self.focus.is_focused(window), cx.entity());
         let blink_on = cursor_shown(focused, self.typed.elapsed());
+        if focused && let Some(model) = self.model.upgrade() {
+            let id = self.id;
+            model.update(cx, |m, _| {
+                if let Some(workspace) = m.terminals.iter().find(|t| t.id == id).map(|t| t.workspace) {
+                    m.last_terminal.insert(workspace, id);
+                }
+            });
+        }
         if !focused {
             self.blinker = None;
         } else if self.blinker.is_none() {

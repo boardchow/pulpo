@@ -396,18 +396,7 @@ impl Server {
                 Ok(request) => self.request(client, request),
                 Err(e) => self.send(client, &ToClient::Error { message: format!("bad request: {e}") }),
             },
-            Event::Request(client, Frame::Input(id, bytes)) => {
-                let Some(i) = self.terminals.iter().position(|t| t.terminal.id == id) else { return };
-                let len = bytes.len();
-                if !self.terminals[i].input.send(bytes) {
-                    eprintln!("terminal {id}: dropped {len} bytes of input it isn't reading");
-                    self.send(client, &ToClient::Error { message: "The terminal isn't reading its input: what you typed or pasted was dropped.".into() });
-                }
-                self.terminals[i].terminal.typed(Instant::now());
-                if self.terminals[i].terminal.scroll_to_bottom() {
-                    self.frame(i, true);
-                }
-            }
+            Event::Request(client, Frame::Input(id, bytes)) => self.type_into(client, id, bytes),
             Event::Request(_, Frame::Output(..)) => {}
             Event::Output(id, bytes) => {
                 let Some(t) = self.live(id) else { return };
@@ -471,6 +460,10 @@ impl Server {
                     self.send(client, &ToClient::Spawned { workspace, id });
                 }
                 Err(e) => self.send(client, &ToClient::Error { message: format!("could not start a terminal: {e:#}") }),
+            },
+            ToServer::Run { workspace, terminal, command, rows, cols } => match self.run_command(client, workspace, terminal, &command, rows, cols) {
+                Ok(id) => self.send(client, &ToClient::Spawned { workspace, id }),
+                Err(e) => self.send(client, &ToClient::Error { message: format!("could not run the command: {e:#}") }),
             },
             ToServer::Resize { id, rows, cols } => {
                 if let Some(i) = self.terminals.iter().position(|t| t.terminal.id == id) {
@@ -584,6 +577,7 @@ impl Server {
             ToServer::Hello { .. }
             | ToServer::Upgrade { .. }
             | ToServer::Spawn { .. }
+            | ToServer::Run { .. }
             | ToServer::Resize { .. }
             | ToServer::Close { .. }
             | ToServer::Watch { .. }
@@ -772,6 +766,37 @@ impl Server {
         let tag = format!("{}-{}", std::process::id(), self.next_terminal);
         let cwd = ws.root.clone();
         self.open(&ws, tag, cwd, rows, cols)
+    }
+
+    fn type_into(&mut self, client: u64, id: u32, bytes: Vec<u8>) {
+        let Some(i) = self.terminals.iter().position(|t| t.terminal.id == id) else { return };
+        let len = bytes.len();
+        if !self.terminals[i].input.send(bytes) {
+            eprintln!("terminal {id}: dropped {len} bytes of input it isn't reading");
+            self.send(client, &ToClient::Error { message: "The terminal isn't reading its input: what you typed or pasted was dropped.".into() });
+        }
+        self.terminals[i].terminal.typed(Instant::now());
+        if self.terminals[i].terminal.scroll_to_bottom() {
+            self.frame(i, true);
+        }
+    }
+
+    /// A shell that is not the terminal's foreground group is running something that would eat the command as input.
+    fn run_command(&mut self, client: u64, workspace: u64, terminal: Option<u32>, command: &str, rows: u16, cols: u16) -> Result<u32> {
+        let idle = terminal.filter(|&id| {
+            self.terminals.iter().any(|t| {
+                let (term, pty) = (&t.terminal, &t.terminal.pty);
+                term.id == id && term.workspace == workspace && t.exited.is_none() && t.stopping.is_none() && pty.foreground() == Some(pty.pid)
+            })
+        });
+        let id = match idle {
+            Some(id) => id,
+            None => self.spawn(workspace, rows, cols)?,
+        };
+        let bracketed = self.live(id).is_some_and(|t| t.terminal.bracketed_paste());
+        self.type_into(client, id, keystrokes(command, bracketed));
+        self.push_terminals();
+        Ok(id)
     }
 
     /// `tag` is what the apps know the terminal by; `PULPO_DESKTOP_TAB` always names this server's pid and the terminal's id.
@@ -1167,6 +1192,12 @@ fn fresh_log(kind: &str, wt: &Worktree, text: &str) -> std::io::Result<PathBuf> 
     Ok(log)
 }
 
+fn keystrokes(command: &str, bracketed: bool) -> Vec<u8> {
+    let command = command.trim_end_matches('\n');
+    let (open, close) = if bracketed && command.contains('\n') { ("\x1b[200~", "\x1b[201~") } else { ("", "") };
+    format!("{open}{command}{close}\r").into_bytes()
+}
+
 pub fn built(exe: &Path) -> u64 {
     fs::metadata(exe)
         .and_then(|m| m.modified())
@@ -1178,6 +1209,13 @@ pub fn built(exe: &Path) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_multi_line_command_is_one_paste_where_the_shell_takes_pastes() {
+        assert_eq!(keystrokes("a\nb\n", true), b"\x1b[200~a\nb\x1b[201~\r");
+        assert_eq!(keystrokes("a\nb", false), b"a\nb\r");
+        assert_eq!(keystrokes("ls\n", true), b"ls\r");
+    }
 
     #[test]
     fn refuses_a_socket_path_too_long() {

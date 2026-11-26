@@ -944,3 +944,67 @@ fn reopens_shells_after_the_server_restarts() {
     close(&mut conn, &after.iter().map(|t| t.id).collect::<Vec<_>>());
     stop(server, conn, &state);
 }
+
+fn run(conn: &mut common::Conn, workspace: u64, terminal: Option<u32>, command: &str) -> u32 {
+    conn.send(&ToServer::Run { workspace, terminal, command: command.into(), rows: 10, cols: 40 });
+    let ToClient::Spawned { id, .. } = conn.until(|m| matches!(m, ToClient::Spawned { workspace: w, .. } if *w == workspace)) else { unreachable!() };
+    conn.send(&ToServer::Watch { ids: vec![id] });
+    id
+}
+
+#[test]
+fn run_types_into_an_idle_terminal() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    conn.screen_until(id, Duration::from_secs(5), prompt);
+    assert_eq!(run(&mut conn, ws.id, Some(id), "echo ran-$((40+2))-here"), id);
+    let screen = conn.screen_until(id, Duration::from_secs(5), |s| common::text(s).contains("ran-42-here"));
+    assert!(common::text(&screen).contains("ran-42-here"), "{}", common::text(&screen));
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn run_opens_a_terminal_when_busy() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let busy = spawn(&mut conn, ws.id);
+    conn.screen_until(busy, Duration::from_secs(5), prompt);
+    conn.input(busy, b"sleep 30\r");
+    conn.screen_until(busy, Duration::from_secs(5), |s| common::text(s).contains("sleep 30"));
+    std::thread::sleep(Duration::from_millis(500));
+    let id = run(&mut conn, ws.id, Some(busy), "echo ran-$((40+2))-there");
+    assert_ne!(id, busy);
+    let screen = conn.screen_until(id, Duration::from_secs(5), |s| common::text(s).contains("ran-42-there"));
+    assert!(common::text(&screen).contains("ran-42-there"), "{}", common::text(&screen));
+    close(&mut conn, &[busy, id]);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn run_never_types_into_another_workspace() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let a = folder(&mut conn, &state);
+    let other = state.join("code/other");
+    std::fs::create_dir_all(&other).unwrap();
+    common::git(&other, &["init", "-q"]);
+    conn.send(&ToServer::Create { repo: other, name: String::new(), branch: None, isolated: false, agent: None });
+    let b = wait_for(&mut conn, |w| w.id != a.id);
+    let theirs = spawn(&mut conn, b.id);
+    conn.screen_until(theirs, Duration::from_secs(5), prompt);
+    let id = run(&mut conn, a.id, Some(theirs), "echo ran-$((40+2))-mine");
+    assert_ne!(id, theirs);
+    conn.screen_until(id, Duration::from_secs(5), |s| common::text(s).contains("ran-42-mine"));
+    close(&mut conn, &[theirs, id]);
+    stop(server, conn, &state);
+}

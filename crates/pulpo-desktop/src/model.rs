@@ -34,6 +34,7 @@ pub struct Model {
     pub focus_next: Option<u32>,
     /// The terminal tab each workspace shows; its first terminal when unset or gone.
     pub shown_terminal: HashMap<u64, u32>,
+    pub last_terminal: HashMap<u64, u32>,
     pub new_workspace: bool,
     pub views: HashMap<u32, Entity<TermView>>,
     pub agents: Vec<String>,
@@ -187,9 +188,20 @@ impl Model {
         }
     }
 
+    fn area(&self, cx: &App) -> (u16, u16) {
+        self.views.values().map(|v| v.read(cx).grid()).find(|&(rows, cols)| rows > 0 && cols > 0).unwrap_or((24, 80))
+    }
+
     pub fn spawn(&self, workspace: u64, cx: &App) {
-        let (rows, cols) = self.views.values().map(|v| v.read(cx).grid()).find(|&(rows, cols)| rows > 0 && cols > 0).unwrap_or((24, 80));
+        let (rows, cols) = self.area(cx);
         self.send(&ToServer::Spawn { workspace, rows, cols });
+    }
+
+    pub fn run(&mut self, command: String, reuse: bool, cx: &App) {
+        let Some(workspace) = self.current else { return };
+        let (rows, cols) = self.area(cx);
+        self.focus_spawned = self.link.is_some();
+        self.send(&ToServer::Run { workspace, terminal: self.last_terminal.get(&workspace).copied().filter(|_| reuse), command, rows, cols });
     }
 
     pub fn current(&self) -> Option<&Workspace> {

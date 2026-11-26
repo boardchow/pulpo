@@ -25,6 +25,7 @@ pub enum ToServer {
     Delete { id: u64 },
     Rename { id: u64, label: String },
     Spawn { workspace: u64, rows: u16, cols: u16 },
+    Run { workspace: u64, terminal: Option<u32>, command: String, rows: u16, cols: u16 },
     Resize { id: u32, rows: u16, cols: u16 },
     Close { id: u32 },
     Watch { ids: Vec<u32> },

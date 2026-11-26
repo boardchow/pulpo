@@ -8,7 +8,7 @@ use gpui_kit::{Action, AnyElement, AnyView, App, AppContext as _, Context, Eleme
 use pulpo_server::proto::{TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
-use crate::chat_view::ChatView;
+use crate::chat_view::{ChatView, RunCommand};
 use crate::keys::{CloseTerminal, ExpandPanel, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ToggleSetupLog};
 use crate::layout::{self, Layout, Panel};
 use crate::model::Model;
@@ -63,6 +63,7 @@ impl Shell {
         })
         .detach();
         let chat = cx.new(|cx| ChatView::new(model.clone(), cx));
+        cx.subscribe(&chat, |this, _, RunCommand(command), cx| this.run(command.clone(), true, cx)).detach();
         let mut this = Self {
             model,
             tab: 0,
@@ -192,13 +193,24 @@ impl Shell {
         }
     }
 
-    fn new_terminal(&mut self, cx: &mut Context<Self>) {
-        let Some(ws) = self.model.read(cx).current().map(|ws| ws.id) else { return };
+    fn show_terminals(&mut self) {
         self.tab = TERMINAL;
         if self.layout.panel == Panel::Hidden {
             self.layout.panel = Panel::Shown;
             layout::save(&self.layout);
         }
+    }
+
+    fn run(&mut self, command: String, reuse: bool, cx: &mut Context<Self>) {
+        self.show_terminals();
+        self.model.update(cx, |m, cx| m.run(command, reuse, cx));
+        self.sync(cx);
+        cx.notify();
+    }
+
+    fn new_terminal(&mut self, cx: &mut Context<Self>) {
+        let Some(ws) = self.model.read(cx).current().map(|ws| ws.id) else { return };
+        self.show_terminals();
         self.model.update(cx, |m, cx| {
             m.focus_spawned = m.link.is_some();
             m.spawn(ws, cx);
@@ -349,6 +361,10 @@ impl Render for Shell {
                 .child("Setup log")
                 .when(open, |el| el.child(close))
         });
+        let resume = self.model.read(cx).current_chat().and_then(|chat| chat.resume.clone());
+        let open_in_terminal = resume.map(|command| {
+            crate::theme::icon_button("open-in-terminal", Icon::new(IconName::SquareTerminal).text_color(muted)).tooltip("Open in terminal").on_click(cx.listener(move |this, _, _, cx| this.run(command.clone(), false, cx)))
+        });
         let status = shows_log.filter(|ws| ws.phase != Phase::Ready).map(|ws| setup_log::status(ws, cx));
         let chat = match &self.log {
             Some((_, view)) => view.clone().into_any_element(),
@@ -397,7 +413,7 @@ impl Render for Shell {
         });
         let waiting = m.upgrade_waiting;
         let update_pending = (waiting > 0).then(|| div().text_size(crate::theme::text()).text_color(muted).child(format!("Update pending: waiting for {waiting} agent{} to finish", if waiting == 1 { "" } else { "s" })));
-        let main_row = TitleBar::new().pl_3().pr_2().bg(cx.theme().background).child(title).child(h_flex().gap_2().children(update_pending).children(status).children(setup_log_tab).children(show_panel));
+        let main_row = TitleBar::new().pl_3().pr_2().bg(cx.theme().background).child(title).child(h_flex().gap_2().children(update_pending).children(status).children(setup_log_tab).children(open_in_terminal).children(show_panel));
         let body = if let Some(form) = self.form.clone() {
             let page_row = TitleBar::new().pl_3().bg(cx.theme().background).child(div().text_size(crate::theme::text()).child("New workspace"));
             let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(cx.theme().sidebar))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, cx)));

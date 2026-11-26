@@ -6,10 +6,11 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::base::text::CodeBlock;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClickEvent, Context, Div, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, Render, SharedString,
+    AnyElement, App, AppContext as _, ClickEvent, ClipboardItem, Context, Div, Entity, EventEmitter, Image, ImageFormat, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Pixels, Render, SharedString,
     StatefulInteractiveElement as _, StyleRefinement, Styled as _, StyledImage as _, Subscription, TestSupportExt as _, Window, div, img, px, relative,
 };
 use pulpo_server::acp;
@@ -28,6 +29,12 @@ enum Row {
     Images(Vec<Arc<Image>>),
 }
 
+pub struct RunCommand(pub String);
+
+pub fn is_shell(lang: &str) -> bool {
+    ["bash", "sh", "shell", "zsh", "console"].iter().any(|shell| shell.eq_ignore_ascii_case(lang))
+}
+
 pub struct ChatView {
     model: Entity<Model>,
     scroller: Entity<MessageScrollerState>,
@@ -36,6 +43,8 @@ pub struct ChatView {
     seen: Option<u64>,
     _subscriptions: [Subscription; 2],
 }
+
+impl EventEmitter<RunCommand> for ChatView {}
 
 impl ChatView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
@@ -130,7 +139,11 @@ impl ChatView {
                     .into_any_element()
             }
             Item::Agent { .. } => match self.rows.get(ix) {
-                Some(Row::Markdown(state)) => div().id(SharedString::from(format!("agent-{ix}"))).test_support().aria_label("Agent message").child(TextView::new(state)).into_any_element(),
+                Some(Row::Markdown(state)) => {
+                    let this = this.clone();
+                    let text = TextView::new(state).code_block_actions(move |block, _, cx| code_block_actions(&this, block, cx));
+                    div().id(SharedString::from(format!("agent-{ix}"))).test_support().aria_label("Agent message").child(text).into_any_element()
+                }
                 _ => div().into_any_element(),
             },
             Item::Thought { text } => v_flex()
@@ -237,6 +250,16 @@ fn row(item: Option<&Item>, cx: &mut Context<ChatView>) -> Row {
         Some(Item::User { images, .. }) if !images.is_empty() => Row::Images(images.iter().filter_map(decode).collect()),
         _ => Row::Plain,
     }
+}
+
+fn code_block_actions(this: &Entity<ChatView>, block: &CodeBlock, cx: &App) -> impl IntoElement + use<> {
+    let (code, muted) = (block.code().to_string(), cx.theme().muted_foreground);
+    let run = block.lang().is_some_and(|lang| is_shell(&lang)).then(|| {
+        let (this, code) = (this.clone(), code.clone());
+        theme::icon_button("run", Icon::new(IconName::Play).text_color(muted)).tooltip("Run in terminal").on_click(move |_, _, cx| this.update(cx, |_, cx| cx.emit(RunCommand(code.clone()))))
+    });
+    let copy = theme::icon_button("copy", Icon::new(IconName::Copy).text_color(muted)).tooltip("Copy").on_click(move |_, _, cx| cx.write_to_clipboard(ClipboardItem::new_string(code.clone())));
+    h_flex().children(run).child(copy)
 }
 
 fn column(child: impl IntoElement) -> Div {
@@ -434,6 +457,37 @@ mod tests {
             .unwrap();
         assert_eq!(rows.len(), 1, "{rows:?}");
         assert!(rows[0].contains("echo: hello"), "{rows:?}");
+    }
+
+    #[test]
+    fn is_shell_matches_the_spec_languages() {
+        for lang in ["bash", "sh", "shell", "zsh", "console", "Bash", "ZSH"] {
+            assert!(is_shell(lang), "{lang}");
+        }
+        for lang in ["rust", "", "python", "shellscript"] {
+            assert!(!is_shell(lang), "{lang}");
+        }
+    }
+
+    #[gpui_kit::test]
+    fn shell_blocks_get_run_and_copy(cx: &mut TestAppContext) {
+        let (sent, model) = setup(cx, vec![chat(1, ChatStatus::Quiet)]);
+        model.update(cx, |m, _| m.last_terminal.insert(1, 7));
+        let (handle, _) = cx.update(|cx| gpui_kit::open_window(options(), cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model.clone(), cx))).unwrap());
+        let list = model.read_with(cx, |m, _| m.workspaces.clone());
+        apply(cx, handle, &model, ToClient::Workspaces { list });
+        let text = "```bash\nls -la\n```\n\n```rust\nfn main() {}\n```\n";
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![prompt("show"), chunk(text)] });
+        let tooltips = |window: &Window, tooltip: &str| window.elements().iter().filter(|e| e.description() == Some(tooltip)).count();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!((tooltips(window, "Run in terminal"), tooltips(window, "Copy")), (1, 2));
+            window.click("run", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let sent = sent.lock().unwrap();
+        assert!(sent.iter().any(|m| matches!(m, ToServer::Run { workspace: 1, terminal: Some(7), command, .. } if command.trim_end() == "ls -la")), "{sent:?}");
     }
 
     #[gpui_kit::test]

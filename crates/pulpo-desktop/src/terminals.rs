@@ -20,7 +20,7 @@ mod tests {
     use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
     use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, Entity, Focusable as _, MouseButton, Point, TestAppContext, WindowBounds, WindowOptions, point, px, size};
     use pulpo_server::client::Event;
-    use pulpo_server::proto::{TermInfo, ToClient, ToServer};
+    use pulpo_server::proto::{ChatInfo, ChatStatus, TermInfo, ToClient, ToServer};
     use pulpo_server::screen::{Modes, MouseMode, Screen};
 
     use crate::layout;
@@ -110,6 +110,31 @@ mod tests {
         assert!(o.focused(cx, 2));
         o.click(cx, "tab-terminal");
         assert!(o.window(cx, |window, _| window.try_find("pane-1").is_some()) && o.focused(cx, 1));
+    }
+
+    #[gpui_kit::test]
+    fn the_focused_terminal_is_where_run_types(cx: &mut TestAppContext) {
+        let o = open(cx, vec![info(1, false, false), info(2, false, false)]);
+        o.click(cx, "tab-terminal-2");
+        assert_eq!(o.model.read_with(cx, |m, _| m.last_terminal.get(&1).copied()), Some(2));
+        o.click(cx, "tab-terminal");
+        assert_eq!(o.model.read_with(cx, |m, _| m.last_terminal.get(&1).copied()), Some(1));
+    }
+
+    #[gpui_kit::test]
+    fn open_in_terminal_runs_the_resume_command_in_a_new_terminal(cx: &mut TestAppContext) {
+        let o = open(cx, vec![info(1, false, false)]);
+        o.click(cx, "tab-terminal");
+        assert!(o.window(cx, |window, _| window.try_find("open-in-terminal").is_none()));
+        let chat = ChatInfo { workspace: 1, agent: "Claude".into(), status: ChatStatus::Quiet, session: Some("s1".into()), read_only: false, error: None, queued: 0, commands: vec![], modes: None, options: vec![], resume: Some("claude --resume s1".into()) };
+        o.apply(cx, Event::Message(ToClient::Chats { list: vec![chat], upgrade_waiting: 0 }));
+        o.window(cx, |window, _| assert_eq!(window.find("open-in-terminal").description(), Some("Open in terminal")));
+        o.take();
+        o.click(cx, "open-in-terminal");
+        assert!(o.take().iter().any(|m| matches!(m, ToServer::Run { workspace: 1, terminal: None, command, .. } if command == "claude --resume s1")));
+        o.apply(cx, Event::Message(ToClient::Spawned { workspace: 1, id: 2 }));
+        o.terminals(cx, vec![info(1, false, false), info(2, false, false)]);
+        assert!(o.focused(cx, 2));
     }
 
     #[gpui_kit::test]
