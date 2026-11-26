@@ -234,6 +234,7 @@ fn tab(id: ElementId, label: &'static str, active: bool, cx: &App) -> impl State
         .role(Role::Tab)
         .aria_label(label)
         .aria_selected(active)
+        .relative()
         .h(px(26.))
         .px_2()
         .gap_1p5()
@@ -274,12 +275,18 @@ impl Render for Shell {
                 .id("close-log")
                 .test_support()
                 .aria_label("Close the setup log")
+                .absolute()
+                .top(px(3.))
+                .right(px(3.))
+                .size(px(20.))
                 .flex()
+                .items_center()
+                .justify_center()
                 .rounded(px(4.))
+                .bg(crate::theme::raised())
                 .invisible()
                 .group_hover("setup-log", |style| style.visible())
-                .hover(|style| style.bg(cx.theme().title_bar))
-                .child(Icon::new(IconName::Close).size(crate::theme::icon_size()).text_color(muted))
+                .child(Icon::new(IconName::Close).size(crate::theme::icon_size()).text_color(cx.theme().foreground))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.log_open = false;
                     cx.notify();

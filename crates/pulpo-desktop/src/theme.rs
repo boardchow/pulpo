@@ -27,6 +27,11 @@ pub fn terminal_cursor() -> Hsla {
     rgb(0xE3E4E7).into()
 }
 
+/// Close buttons that sit over other content.
+pub fn raised() -> Hsla {
+    rgb(0x2E3037).into()
+}
+
 pub fn unread() -> Hsla {
     rgb(0xF1ADE0).into()
 }

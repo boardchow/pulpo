@@ -81,15 +81,15 @@ fn pane(tag: &str, main: bool, model: &Entity<Model>, cx: &App) -> AnyElement {
         .top_1()
         .right_1()
         .rounded(px(6.))
-        .bg(cx.theme().accent)
+        .bg(theme::raised())
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         .invisible()
         .group_hover(group.clone(), |style| style.visible())
         .child(
             Button::new(format!("close-{id}"))
                 .ghost()
-                .xsmall()
-                .icon(Icon::new(IconName::Close).size(theme::icon_size()).text_color(cx.theme().muted_foreground))
+                .small()
+                .icon(Icon::new(IconName::Close).size(theme::icon_size()).text_color(cx.theme().foreground))
                 .tooltip("Close terminal")
                 .on_click(move |_, _, cx| closer.read(cx).send(&ToServer::Close { id })),
         );

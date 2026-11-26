@@ -473,7 +473,8 @@ impl Render for TermView {
             .test_support()
             .key_context("Terminal")
             .size_full()
-            .pl(theme::terminal_inset())
+            .px(theme::terminal_inset())
+            .py(theme::terminal_inset() / 2.)
             .track_focus(&self.focus)
             .bg(bg)
             .on_key_down(cx.listener(Self::key_down))
@@ -646,8 +647,9 @@ mod tests {
         cx.run_until_parked();
         let cell = view.read_with(cx, |v, _| v.cell);
         assert!(cell.width > px(0.) && cell.height == px(17.), "{cell:?}");
-        let (rows, cols) = ((px(400.) / cell.height) as u16, ((px(800.) - theme::terminal_inset()) / cell.width) as u16);
+        let inset = theme::terminal_inset();
+        let (rows, cols) = (((px(400.) - inset) / cell.height) as u16, ((px(800.) - inset * 2.) / cell.width) as u16);
         assert_eq!(*sent.lock().unwrap(), vec![ToServer::Resize { id: 7, rows, cols }]);
-        assert_eq!(view.read_with(cx, |v, _| v.cell_at(gpui_kit::point(theme::terminal_inset() + cell.width * 3.5, cell.height * 2.5))), (2, 3));
+        assert_eq!(view.read_with(cx, |v, _| v.cell_at(gpui_kit::point(inset + cell.width * 3.5, inset / 2. + cell.height * 2.5))), (2, 3));
     }
 }
