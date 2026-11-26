@@ -140,7 +140,7 @@ impl Terminal {
         self.feed_at(bytes, Instant::now())
     }
 
-    // shortcut: a new prompt (OSC 133 A) doesn.t end a run, add it if redraws at the prompt show as work.
+    // shortcut: a new prompt (OSC 133 A) does not end a run, add it if redraws at the prompt show as work.
     pub fn feed_at(&mut self, bytes: &[u8], now: Instant) -> Vec<u8> {
         self.last_output = now;
         if now.duration_since(self.last_input) > ECHO {
