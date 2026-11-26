@@ -2,7 +2,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, StyledExt as _, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, rgb, svg};
 use pulpo_server::workspaces::Phase;
@@ -118,7 +118,7 @@ impl Render for Shell {
         let setup_log_button = current
             .as_ref()
             .filter(|ws| ws.phase == Phase::Ready && !self.log_open && self.has_log)
-            .map(|_| Button::new("setup-log").ghost().small().label("Setup log").on_click(cx.listener(|this, _, _, cx| {
+            .map(|_| Button::new("setup-log").ghost().xsmall().px_1p5().text_color(muted).icon(Icon::new(IconName::FileText).size(px(14.))).label("Setup log").on_click(cx.listener(|this, _, _, cx| {
                 this.log_open = true;
                 cx.notify();
             })));
@@ -136,14 +136,23 @@ impl Render for Shell {
         };
         let m = self.model.read(cx);
         let title = h_flex()
-            .gap_2()
-            .text_sm()
+            .gap_1p5()
+            .text_size(crate::theme::text())
             .when_some(m.current(), |el, ws| {
                 let branch = ws.worktree.as_ref().and_then(|wt| wt.branch.clone());
-                el.child(div().font_semibold().child(repo_name(&ws.repo)))
-                    .child(div().text_color(muted).child("/"))
-                    .child(ws.label.clone())
-                    .when_some(branch, |el, branch| el.child(div().text_color(muted).child(branch)))
+                let repo = repo_name(&ws.repo);
+                let several = m.workspaces.iter().any(|w| w.repo != ws.repo) && repo != ws.label;
+                let name: SharedString = if several { format!("{repo} / {}", ws.label).into() } else { ws.label.clone().into() };
+                el.child(
+                    h_flex()
+                        .id("title")
+                        .test_support()
+                        .aria_label(name)
+                        .gap_1p5()
+                        .when(several, |el| el.child(div().text_color(muted).child(repo)).child(div().text_color(muted).child("/")))
+                        .child(ws.label.clone()),
+                )
+                .when_some(branch, |el, branch| el.child(div().ml_1().font_family(cx.theme().mono_font_family.clone()).text_size(crate::theme::small_text()).text_color(muted).child(branch)))
             })
             .when(!m.connected, |el| el.child(div().text_color(muted).child("Connecting\u{2026}")));
         let body = if m.workspaces.is_empty() {
@@ -464,6 +473,28 @@ mod tests {
         click(cx, handle, "expand-panel");
         assert_eq!(seen(cx, handle), (true, true, false));
         assert_eq!(layout::load().panel, Panel::Shown);
+    }
+
+    #[gpui_kit::test]
+    fn the_title_names_the_project_only_when_there_are_several(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        let title = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.find("title").label().map(String::from)
+            })
+            .unwrap()
+        };
+        assert_eq!(title(cx).as_deref(), Some("fix"));
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                let other = Workspace { id: 2, repo: "/code/blog".into(), ..m.workspaces[0].clone() };
+                m.workspaces.push(other);
+                cx.notify();
+            })
+        });
+        assert_eq!(title(cx).as_deref(), Some("shop / fix"));
     }
 
     #[gpui_kit::test]

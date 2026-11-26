@@ -311,17 +311,25 @@ The mockup the owner approved is `docs/superpowers/mockups/layout.html`.
 - **Sidebar** (left): "+ New workspace" on top, then the workspaces grouped by repository.
   - Each row: a state dot (working: blue, glowing; waiting or to read: magenta; quiet: grey), the name, a PR
     badge (`#88`, approved, changes requested, merged, closed, CI failing).
-  - Right-click: rename, open in Finder, delete.
+  - Right-click, or the "⋯" button a row shows on hover and while selected: rename, open in Finder, delete.
+  - Each row starts with its kind: a worktree icon for an isolated workspace, a folder for one in the repo folder.
+  - A project's header (its name, small and muted, then a chevron) folds or unfolds its workspaces; the folded
+    projects are remembered.
   - Rename changes only the name shown *(my call)*. The branch, folder, Compose project and environment keep the
     name the workspace was created with. Renaming those is risky (open PR, volumes, running processes) and
     isn't worth it.
   - The app follows Pulpo's ordering: a workspace moves up when it starts waiting or working and stays put when
     it calms down.
-- **Title bar**: repository / workspace, the branch, the PR number (click opens it on GitHub), CI state,
+- **Title bar**: the workspace (with its repository, muted, when several are listed), the branch in small muted
+  monospace, the PR number (click opens it on GitHub), CI state,
   unresolved comment count.
 - **Chat** (middle): as above.
-- **Right panel** with tabs **Changes · Files · Terminal** and **+**. One tab visible at a time. Between the chat
-  and the panel, a draggable divider; its position is remembered. *(My call.)*
+- **Right panel** with browser-style tabs **Changes · Files · Terminal** (an icon and a label each, the active one on a
+  subtle rounded background) and **+**. One tab visible at a time. Between the chat and the panel, a draggable
+  divider; its position is remembered. *(My call.)*
+  - At the right of the tab strip, expand gives the panel the whole content area (sidebar and chat hidden) until
+    pressed again, and hide collapses it so the chat takes the space; a title bar button shows it again. The
+    panel's state is remembered.
 - **Terminal tab indicator**: a pulsing dot while a terminal prints on its own, a magenta dot when one finished
   or rang the bell, until the tab is opened. *(My call.)*
 - **Empty state** (no workspace yet): the pulpo, "No workspaces", and the New workspace button.
@@ -444,6 +452,8 @@ Pulpo Dark, from Pulpo's `theme.rs`:
 - Built as a gpui-kit theme.
 - Modern UI elements: rounded panes, quiet borders, compact cards, the system font for UI, a monospace for code
   and terminals.
+- Dense type: 13px for the UI, 11 to 12px for small labels, 12px monospace for logs. Sidebar rows are 28px with
+  6px corners; the selected row takes the hover color, not the accent. Borders are 1px and quiet.
 - Claude Desktop is the reference for spacing and density. The visual-polish step compares screenshots side by
   side.
 
