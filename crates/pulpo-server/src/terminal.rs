@@ -6,7 +6,7 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Handler as _, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{ClearMode, CursorShape, CursorStyle, Handler as _, Processor, Rgb};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -166,6 +166,10 @@ impl Terminal {
             self.buffer.drain(..self.buffer.len() - BUFFER);
         }
         self.processor.advance(&mut self.term, bytes);
+        // `clear` erases history, then the screen, which the emulator moves into history. shortcut: missed when the two arrive in separate reads.
+        if bytes.windows(4).any(|w| w == b"\x1b[3J") {
+            self.term.clear_screen(ClearMode::Saved);
+        }
         let events = std::mem::take(&mut *self.events.0.lock().unwrap());
         let mut reply = Vec::new();
         for event in events {
@@ -489,6 +493,14 @@ mod tests {
         t.resize(2, 20);
         t.resize(4, 20);
         assert_eq!((0..4).map(|row| t.line_text(row)).collect::<Vec<_>>(), ["one", "two", "three", "four"]);
+    }
+
+    #[test]
+    fn clear_leaves_nothing_to_scroll_back_to() {
+        let mut t = idle_terminal(6, 20);
+        t.feed(&(0..20).map(|i| format!("old {i}\r\n")).collect::<String>().into_bytes());
+        t.feed(b"\x1b[3J\x1b[H\x1b[2J$ ");
+        assert_eq!(t.term().grid().history_size(), 0);
     }
 
     #[test]
