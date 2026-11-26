@@ -1,5 +1,6 @@
 mod common;
 
+use std::os::unix::fs::PermissionsExt;
 use std::path::PathBuf;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError};
 use std::time::{Duration, Instant};
@@ -234,7 +235,7 @@ impl Served {
         self.conn.send(&ToServer::Chat { workspace: Some(ws) });
         loop {
             match self.conn.until(|m| matches!(m, ToClient::Transcript { .. } | ToClient::Error { .. })) {
-                ToClient::Transcript { workspace, entries } if workspace == ws => return entries,
+                ToClient::Transcript { workspace, entries, .. } if workspace == ws => return entries,
                 ToClient::Error { message } => panic!("{message}"),
                 _ => {}
             }
@@ -333,6 +334,9 @@ fn a_new_workspace_gets_a_chat_that_answers() {
     assert_eq!(statuses.last(), Some(&ChatStatus::ToRead));
     s.conn.send(&ToServer::ChatSeen { workspace: ws });
     s.chat(ws, |c| c.status == ChatStatus::Quiet);
+    let mode = |path: &str| std::fs::metadata(s.state.join("state/pulpo-desktop/chats").join(path)).unwrap().permissions().mode() & 0o777;
+    let ws = ws.to_string();
+    assert_eq!([mode(""), mode(&ws), mode(&format!("{ws}/chat.json")), mode(&format!("{ws}/agent.log"))], [0o700, 0o700, 0o600, 0o600]);
 }
 
 #[test]
@@ -591,4 +595,90 @@ fn a_read_only_session_refuses_prompts() {
     let ToClient::Error { message } = s.conn.until(|m| matches!(m, ToClient::Error { .. })) else { unreachable!() };
     assert_eq!(message, "This session can't be continued here: continue in a new session.");
     assert_eq!(s.show(ws), []);
+}
+
+#[test]
+fn a_transcript_too_big_for_one_frame_shows_its_newest_entries() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    let line = serde_json::to_string(&Entry::Prompt { text: "x".repeat(1 << 20), images: vec![], files: vec![] }).unwrap() + "\n";
+    std::fs::write(s.state.join(format!("state/pulpo-desktop/chats/{ws}/transcript.jsonl")), line.repeat(40)).unwrap();
+    s.conn.send(&ToServer::Chat { workspace: Some(ws) });
+    let ToClient::Transcript { entries, skipped, .. } = s.conn.until(|m| matches!(m, ToClient::Transcript { .. })) else { unreachable!() };
+    assert!(skipped > 0 && !entries.is_empty() && entries.len() + skipped == 40, "{} {skipped}", entries.len());
+    s.prompt(ws, "hello");
+    s.turn(ws);
+}
+
+#[test]
+fn an_attached_file_reaches_the_agent_by_its_full_path() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    s.show(ws);
+    s.conn.send(&ToServer::Prompt { workspace: ws, text: "look".into(), images: vec![], files: vec!["src/main.rs".into()] });
+    s.turn(ws);
+    let uri = s.agent_log().lines().find_map(|l| l.strip_prefix("uri ")).map(String::from);
+    assert_eq!(uri, Some(format!("file://{}/src/main.rs", s.state.join("code/shop").display())));
+}
+
+#[test]
+fn an_agent_gets_the_environment_of_its_workspace_terminals() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    assert!(s.agent_log().lines().any(|l| l.starts_with("tab ")), "{}", s.agent_log());
+}
+
+#[test]
+fn a_nested_server_starts_a_chat_only_once_an_app_shows_it() {
+    let state = common::state();
+    common::agents_toml(&state, &[("FAKE_AGENT_LOG", &state.join("fake-agent.log").display().to_string())]);
+    let server = common::serve_command(&state, &std::env::var("PATH").unwrap_or_default()).env("PULPO_DESKTOP_TAB", "1-1").spawn().unwrap();
+    let conn = common::Conn::open(&state.join("state/pulpo-desktop/server-nested/sock"));
+    let mut s = Served { state, server, conn };
+    let ws = s.folder(Some("Fake"));
+    std::thread::sleep(Duration::from_secs(1));
+    assert!(s.pids().is_empty(), "{}", s.agent_log());
+    s.show(ws);
+    s.chat(ws, quiet);
+}
+
+#[test]
+fn a_turn_while_an_upgrade_waits_brings_back_the_chats_it_stopped() {
+    let state = common::state();
+    let log = state.join("fake-agent.log");
+    common::tool(&state, "hung", &format!("trap '' TERM\necho pid $$ >> {}\nexec sleep 600", log.display()));
+    std::fs::create_dir_all(state.join("config/pulpo-desktop")).unwrap();
+    let (fake, hung) = (common::fake_agent().display().to_string(), state.join("hung").display().to_string());
+    let toml = format!("[[agent]]\nname = \"Fake\"\ncommand = {fake:?}\nenv = {{ FAKE_AGENT_LOG = {:?} }}\n\n[[agent]]\nname = \"Hung\"\ncommand = {hung:?}\n", log.display().to_string());
+    std::fs::write(state.join("config/pulpo-desktop/agents.toml"), toml).unwrap();
+    let mut s = Served::start(state);
+    let ws = s.folder(Some("Fake"));
+    let repo = s.state.join("code/other");
+    std::fs::create_dir_all(&repo).unwrap();
+    common::git(&repo, &["init", "-q"]);
+    s.conn.send(&ToServer::Create { repo, name: String::new(), branch: None, isolated: false, agent: Some("Hung".into()) });
+    let ToClient::Workspaces { list } = s.conn.until(|m| matches!(m, ToClient::Workspaces { list } if list.len() == 2)) else { unreachable!() };
+    let other = list.iter().map(|w| w.id).max().unwrap();
+    let starting = |list: &[ChatInfo]| list.iter().any(|c| c.workspace == other && c.status == ChatStatus::Starting);
+    s.conn.until(|m| matches!(m, ToClient::Chats { list, .. } if starting(list) && list.iter().any(|c| c.workspace == ws && quiet(c))));
+    let pids = |s: &Served, n: usize| {
+        let started = Instant::now();
+        while s.pids().len() < n && started.elapsed() < Duration::from_secs(10) {
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        s.pids().len()
+    };
+    assert_eq!(pids(&s, 2), 2, "{}", s.agent_log());
+    s.prompt(ws, "wait");
+    s.conn.send(&ToServer::Upgrade { exe: common::newer_build(&s.state) });
+    s.conn.until(|m| matches!(m, ToClient::Chats { upgrade_waiting: 1, .. }));
+    s.conn.send(&ToServer::Cancel { workspace: ws });
+    s.chat(ws, |c| c.status == ChatStatus::ToRead);
+    s.prompt(ws, "wait");
+    assert_eq!(pids(&s, 3), 3, "the stopped chat did not start again: {}", s.agent_log());
+    s.conn.send(&ToServer::Cancel { workspace: ws });
+    s.conn.hung_up();
+    s.conn = common::Conn::open(&common::sock(&s.state));
+    s.upgraded();
+    assert_eq!(pids(&s, 4), 4, "the upgraded server starts the hung agent again: {}", s.agent_log());
 }

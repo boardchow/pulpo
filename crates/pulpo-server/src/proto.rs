@@ -67,7 +67,7 @@ pub enum ToClient {
     Copied { id: u32, text: String },
     Agents { names: Vec<String> },
     Chats { list: Vec<ChatInfo>, upgrade_waiting: u32 },
-    Transcript { workspace: u64, entries: Vec<Entry> },
+    Transcript { workspace: u64, entries: Vec<Entry>, #[serde(default)] skipped: usize },
     ChatEntry { workspace: u64, entry: Entry },
 }
 

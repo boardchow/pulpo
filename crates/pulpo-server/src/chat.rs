@@ -19,7 +19,7 @@ use smol::future::{self, FutureExt};
 use crate::agents::Agent;
 use crate::chats::SavedChat;
 use crate::transcript::Entry;
-use crate::{acp, scripts, server};
+use crate::{acp, server};
 
 pub enum Command {
     Prompt(Vec<acp::ContentBlock>),
@@ -87,7 +87,7 @@ impl Chat {
             .args(&agent.args)
             .current_dir(cwd)
             .env_clear()
-            .envs(scripts::env(env))
+            .envs(env)
             .envs(&agent.env)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())

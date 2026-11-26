@@ -4,7 +4,9 @@ use std::sync::Arc;
 
 use gpui_kit::component::attachment::{Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle};
 use gpui_kit::component::button::ButtonVariants as _;
+use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Enter, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
+use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, h_flex, v_flex};
@@ -23,6 +25,7 @@ use crate::theme;
 
 const MAX_FILES: usize = 20_000;
 const SHOWN: usize = 8;
+const MAX_IMAGE: usize = 5 << 20;
 
 #[derive(Clone, PartialEq)]
 struct Choice {
@@ -108,15 +111,19 @@ impl Composer {
         }
     }
 
+    /// Workspace ids are reused: a deleted workspace's draft goes with it.
     fn follow(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let current = self.model.read(cx).current;
+        let m = self.model.read(cx);
+        let current = m.current;
+        let listed = |ws: &u64| m.workspaces.iter().any(|w| w.id == *ws);
+        self.drafts.retain(|ws, _| listed(ws));
         if current == self.shown {
             return;
         }
         let draft = current.and_then(|ws| self.drafts.remove(&ws)).unwrap_or_default();
         let mut old = std::mem::replace(&mut self.draft, draft);
         old.text = self.input.read(cx).value();
-        if let Some(ws) = self.shown {
+        if let Some(ws) = self.shown.filter(listed) {
             self.drafts.insert(ws, old);
         }
         self.shown = current;
@@ -388,16 +395,19 @@ impl Render for Composer {
             .tooltip(|window, cx| Tooltip::new("Composer").action(&FocusComposer, None).build(window, cx))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(-1, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(1, cx)))
-            .child(Textarea::new(&self.input).appearance(false).on_paste(move |item, _, cx| {
-                let images: Vec<Arc<Image>> = item
+            .child(Textarea::new(&self.input).appearance(false).on_paste(move |item, window, cx| {
+                let (images, too_large): (Vec<Arc<Image>>, Vec<_>) = item
                     .entries()
                     .iter()
                     .filter_map(|entry| match entry {
                         ClipboardEntry::Image(image) if matches!(image.format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Webp) => Some(Arc::new(image.clone())),
                         _ => None,
                     })
-                    .collect();
-                !images.is_empty()
+                    .partition(|image| image.bytes.len() <= MAX_IMAGE);
+                if !too_large.is_empty() {
+                    window.push_notification(Notification::warning("Image too large: 5 MB at most."), cx);
+                }
+                (!images.is_empty() || !too_large.is_empty())
                     && this
                         .update(cx, |this, cx| {
                             this.draft.images.extend(images);
@@ -563,6 +573,17 @@ mod tests {
         assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: String::new(), images: vec![image], files: vec![] }]);
     }
 
+    #[gpui_kit::test]
+    fn refuses_an_image_over_5_mb(cx: &mut TestAppContext) {
+        let (handle, _, sent) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
+        cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, vec![0; 6 << 20]))));
+        press(cx, handle, "cmd-v");
+        type_in(cx, handle, "hi");
+        press(cx, handle, "enter");
+        assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: "hi".into(), images: vec![], files: vec![] }]);
+        assert_eq!(cx.update_window(handle, |_, window, cx| gpui_kit::component::WindowExt::notifications(window, cx).len()).unwrap(), 1);
+    }
+
     #[test]
     fn only_a_word_start_opens_a_menu() {
         let opens = |text: &str| trigger(text, text.len()).map(|m| (m.slash, m.start, m.query));
@@ -674,6 +695,23 @@ mod tests {
                 ToServer::Prompt { workspace: 1, text: "draft".into(), images: vec![], files: vec!["main.rs".into()] }
             ]
         );
+    }
+
+    #[gpui_kit::test]
+    fn a_new_workspace_with_a_deleted_ones_id_starts_empty(cx: &mut TestAppContext) {
+        let (handle, composer, _) = open_all(cx, vec![chat(ChatStatus::Quiet), ChatInfo { workspace: 2, ..chat(ChatStatus::Quiet) }], Path::new("/a"));
+        let show = |cx: &mut TestAppContext, list: Vec<u64>, current: u64| {
+            composer.update(cx, |c, cx| c.model.update(cx, |m, cx| {
+                (m.workspaces, m.current) = (list.iter().map(|&id| ws(id, "/a")).collect(), Some(current));
+                cx.notify();
+            }));
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        };
+        show(cx, vec![1, 2], 2);
+        type_in(cx, handle, "draft");
+        show(cx, vec![1], 1);
+        show(cx, vec![1, 2], 2);
+        assert_eq!(text(cx, &composer), "");
     }
 
     #[gpui_kit::test]

@@ -41,6 +41,7 @@ pub struct Model {
     pub chats: Vec<ChatInfo>,
     pub upgrade_waiting: u32,
     pub transcript: Option<(u64, Transcript)>,
+    pub skipped: usize,
     /// None until this connection asks for a chat; Some(None) asks for none.
     pub shown_chat: Option<Option<u64>>,
 }
@@ -133,9 +134,9 @@ impl Model {
             Event::Message(ToClient::Copied { text, .. }) => cx.write_to_clipboard(ClipboardItem::new_string(text)),
             Event::Message(ToClient::Agents { names }) => self.agents = names,
             Event::Message(ToClient::Chats { list, upgrade_waiting }) => (self.chats, self.upgrade_waiting) = (list, upgrade_waiting),
-            Event::Message(ToClient::Transcript { workspace, entries }) => {
+            Event::Message(ToClient::Transcript { workspace, entries, skipped }) => {
                 if self.shown_chat == Some(Some(workspace)) {
-                    self.transcript = Some((workspace, Transcript::from_entries(&entries)));
+                    (self.transcript, self.skipped) = (Some((workspace, Transcript::from_entries(&entries))), skipped);
                     cx.emit(Change::Reset);
                 }
             }
@@ -214,7 +215,7 @@ impl Model {
 
     pub fn show_chat(&mut self, workspace: Option<u64>, cx: &mut Context<Self>) {
         if self.transcript.as_ref().is_some_and(|(w, _)| Some(*w) != workspace) {
-            self.transcript = None;
+            (self.transcript, self.skipped) = (None, 0);
             cx.emit(Change::Reset);
         }
         if self.link.is_some() && self.shown_chat != Some(workspace) {
@@ -315,9 +316,9 @@ pub(crate) mod tests {
         let shown = |cx: &mut VisualTestContext| model.read_with(cx, |m, _| m.transcript.as_ref().map(|(w, t)| (*w, t.items.len())));
         cx.update(|_, cx| model.update(cx, |m, cx| m.show_chat(Some(1), cx)));
         assert_eq!(*sent.lock().unwrap(), vec![ToServer::Chat { workspace: Some(1) }]);
-        apply(cx, ToClient::Transcript { workspace: 2, entries: vec![prompt("other")] });
+        apply(cx, ToClient::Transcript { workspace: 2, entries: vec![prompt("other")], skipped: 0 });
         assert_eq!(shown(cx), None);
-        apply(cx, ToClient::Transcript { workspace: 1, entries: vec![prompt("one")] });
+        apply(cx, ToClient::Transcript { workspace: 1, entries: vec![prompt("one")], skipped: 0 });
         apply(cx, ToClient::ChatEntry { workspace: 2, entry: prompt("other") });
         assert_eq!(shown(cx), Some((1, 1)));
         apply(cx, ToClient::ChatEntry { workspace: 1, entry: prompt("again") });

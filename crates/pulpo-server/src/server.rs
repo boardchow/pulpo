@@ -357,6 +357,9 @@ impl Server {
             for event in rx.try_iter().collect::<Vec<_>>() {
                 self.handle(event);
             }
+            if self.upgrade.is_some() && self.chats.working() && self.chats.release() {
+                self.broadcast();
+            }
             // Threads creating or stopping, and terminals closing, can't be handed over: wait for them.
             if self.creating == 0
                 && self.stopping.is_empty()
@@ -389,7 +392,7 @@ impl Server {
             self.push_chats();
             if !self.clients.is_empty()
                 || !self.terminals.is_empty()
-                || self.chats.running().next().is_some()
+                || (!nested() && self.chats.running().next().is_some())
                 || !self.scripts.is_empty()
                 || self.creating > 0
                 || !self.stopping.is_empty()
@@ -510,7 +513,13 @@ impl Server {
                     c.showing = workspace;
                 }
                 if let Some(workspace) = workspace {
-                    self.send(client, &ToClient::Transcript { workspace, entries: self.chats.transcript(workspace) });
+                    if nested()
+                        && let Ok(list) = workspaces::load()
+                    {
+                        self.chats.show(workspace, &list);
+                    }
+                    let (entries, skipped) = self.chats.transcript(workspace);
+                    self.send(client, &ToClient::Transcript { workspace, entries, skipped });
                 }
             }
             request @ (ToServer::Prompt { .. }
@@ -825,11 +834,7 @@ impl Server {
     /// `tag` is what the apps know the terminal by; `PULPO_DESKTOP_TAB` always names this server's pid and the terminal's id.
     fn open(&mut self, ws: &Workspace, tag: String, cwd: PathBuf, rows: u16, cols: u16) -> Result<u32> {
         let (id, (rows, cols)) = (self.next_terminal, terminal::clamp(rows, cols));
-        let tab = format!("{}-{id}", std::process::id());
-        let mut env = scripts::env(ws.worktree.as_ref().map(worktree::env).unwrap_or_default());
-        // Don't let programs assume the features of the terminal the server was started from.
-        env.retain(|(k, _)| !k.starts_with("TERM_PROGRAM"));
-        env.extend([("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("PULPO_DESKTOP_TAB", &tab)].map(|(k, v)| (k.to_string(), v.to_string())));
+        let env = terminal_env(ws, &format!("{}-{id}", std::process::id()));
         let shell = env.iter().find(|(k, _)| k == "SHELL").map_or_else(|| "/bin/zsh".to_string(), |(_, v)| v.clone());
         let inherited: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).filter(|k| !env.iter().any(|(e, _)| e == k)).collect();
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
@@ -1060,6 +1065,15 @@ impl Server {
     }
 }
 
+/// Agents get it too: what they start, a development build included, must see it runs in one of our terminals.
+pub(crate) fn terminal_env(ws: &Workspace, tab: &str) -> Vec<(String, String)> {
+    let mut env = scripts::env(ws.worktree.as_ref().map(worktree::env).unwrap_or_default());
+    // Don't let programs assume the features of the terminal the server was started from.
+    env.retain(|(k, _)| !k.starts_with("TERM_PROGRAM"));
+    env.extend([("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("PULPO_DESKTOP_TAB", tab)].map(|(k, v)| (k.to_string(), v.to_string())));
+    env
+}
+
 /// The whole group, TERM first so Compose and git can clean up, then KILL for what's left.
 pub(crate) fn stop(pid: i32) {
     unsafe { libc::kill(-pid, libc::SIGTERM) };
@@ -1208,7 +1222,7 @@ fn remove_buffer_files() {
     }
 }
 
-fn write_private(file: &Path, bytes: &[u8]) -> io::Result<()> {
+pub(crate) fn write_private(file: &Path, bytes: &[u8]) -> io::Result<()> {
     fs::write(file, bytes)?;
     fs::set_permissions(file, fs::Permissions::from_mode(0o600))
 }

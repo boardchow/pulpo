@@ -126,6 +126,7 @@ impl ChatView {
         let (muted, border) = (theme.muted_foreground, theme.border);
         let open = self.open.contains(&ix);
         let card = || v_flex().rounded(px(8.)).border_1().border_color(border).bg(theme.popover).overflow_hidden();
+        let note = skipped_note(m.skipped).filter(|_| ix == 0).map(|note| div().id("skipped").test_support().aria_label(note.clone()).text_color(muted).child(note));
         let element = match item {
             Item::User { text, files, .. } => {
                 let images = match self.rows.get(ix) {
@@ -249,10 +250,17 @@ impl ChatView {
                 let line = || div().h_px().flex_1().bg(border);
                 h_flex().gap_3().text_color(muted).child(line()).child("New session").child(line()).into_any_element()
             }
-            Item::Ended { .. } | Item::Session { .. } => return div().into_any_element(),
+            Item::Ended { .. } | Item::Session { .. } => match note {
+                Some(note) => return column(note).pb_4().into_any_element(),
+                None => return div().into_any_element(),
+            },
         };
-        column(element).id(SharedString::from(format!("chat-item-{ix}"))).pb_4().into_any_element()
+        column(v_flex().gap_4().children(note).child(element)).id(SharedString::from(format!("chat-item-{ix}"))).pb_4().into_any_element()
     }
+}
+
+fn skipped_note(skipped: usize) -> Option<String> {
+    (skipped > 0).then(|| format!("{skipped} earlier messages not shown"))
 }
 
 fn row(item: Option<&Item>, cx: &mut Context<ChatView>) -> Row {
@@ -354,7 +362,7 @@ impl Render for ChatView {
         let (muted, border) = (theme.muted_foreground, theme.border);
         let body = if self.rows.is_empty() {
             let starting = chat.as_ref().filter(|c| c.status == ChatStatus::Starting).map(|c| format!("Starting {}\u{2026}", c.agent));
-            v_flex().size_full().items_center().justify_center().text_color(muted).children(starting).into_any_element()
+            v_flex().size_full().items_center().justify_center().text_color(muted).children(skipped_note(m.skipped)).children(starting).into_any_element()
         } else {
             let view = cx.entity();
             MessageScroller::new("chat", self.scroller.clone(), move |ix, _, cx| view.read(cx).item(&view, ix, cx))
@@ -376,7 +384,15 @@ impl Render for ChatView {
             column(
                 bar()
                     .child(div().min_w_0().text_color(theme.danger).child(c.error.clone().unwrap_or_default()))
-                    .child(Button::new("retry-chat").label("Retry").on_click(move |_, _, cx| model.read(cx).send(&ToServer::RetryChat { workspace }))),
+                    .child(
+                        h_flex()
+                            .gap_2()
+                            .when(c.session.is_some(), |el| {
+                                let model = model.clone();
+                                el.child(Button::new("new-session").outline().label("Continue in a new session").on_click(move |_, _, cx| model.read(cx).send(&ToServer::NewSession { workspace })))
+                            })
+                            .child(Button::new("retry-chat").label("Retry").on_click(move |_, _, cx| model.read(cx).send(&ToServer::RetryChat { workspace }))),
+                    ),
             )
         });
         let composer = self.composer(window, cx);
@@ -426,7 +442,6 @@ mod tests {
         WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) })), ..Default::default() }
     }
 
-    /// A window showing only the chat, after the server listed the workspaces.
     fn open(cx: &mut TestAppContext, chats: Vec<ChatInfo>) -> (AnyWindowHandle, Arc<Mutex<Vec<ToServer>>>, Entity<Model>, Entity<ChatView>) {
         let (sent, model) = setup(cx, chats);
         let (handle, view) = cx.update(|cx| gpui_kit::open_window(options(), cx, |_, cx| cx.new(|cx| ChatView::new(model.clone(), cx))).unwrap());
@@ -456,7 +471,7 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert!(sent.lock().unwrap().contains(&ToServer::Chat { workspace: Some(2) }));
-        apply(cx, handle, &model, ToClient::Transcript { workspace: 2, entries: vec![Entry::Started { agent: "Claude".into(), session: "s1".into() }, prompt("hello")] });
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 2, entries: vec![Entry::Started { agent: "Claude".into(), session: "s1".into() }, prompt("hello")], skipped: 0 });
         for text in ["echo: ", "hello"] {
             apply(cx, handle, &model, ToClient::ChatEntry { workspace: 2, entry: chunk(text) });
         }
@@ -488,7 +503,7 @@ mod tests {
         let list = model.read_with(cx, |m, _| m.workspaces.clone());
         apply(cx, handle, &model, ToClient::Workspaces { list });
         let text = "```bash\nls -la\n```\n\n```rust\nfn main() {}\n```\n";
-        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![prompt("show"), chunk(text)] });
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![prompt("show"), chunk(text)], skipped: 0 });
         let tooltips = |window: &Window, tooltip: &str| window.elements().iter().filter(|e| e.description() == Some(tooltip)).count();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -504,7 +519,7 @@ mod tests {
     #[gpui_kit::test]
     fn streams_into_the_last_row_only(cx: &mut TestAppContext) {
         let (handle, _, model, view) = open(cx, vec![chat(1, ChatStatus::Working)]);
-        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![prompt("count")] });
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![prompt("count")], skipped: 0 });
         for n in 0..50 {
             apply(cx, handle, &model, ToClient::ChatEntry { workspace: 1, entry: chunk(&format!("{n} ")) });
         }
@@ -516,7 +531,7 @@ mod tests {
         let (handle, sent, model, _) = open(cx, vec![chat(1, ChatStatus::Waiting)]);
         let option = |id: &str, kind: &str| serde_json::from_value(json!({"optionId": id, "name": id, "kind": kind})).unwrap();
         let ask = Entry::Permission { request: 7, tool_call: serde_json::from_value(json!({"toolCallId": "t1", "title": "Run ls"})).unwrap(), options: vec![option("reject", "reject_once"), option("allow", "allow_once")] };
-        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![ask] });
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![ask], skipped: 0 });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("answer-7-reject").is_some());
@@ -555,6 +570,29 @@ mod tests {
         for text in ["", "f", "fo", "foo", "foob", "fooba", "foobar"] {
             assert_eq!(unbase64(&transcript::base64(text.as_bytes())), text.as_bytes());
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_failed_chat_can_continue_in_a_new_session(cx: &mut TestAppContext) {
+        let (handle, sent, _, _) = open(cx, vec![ChatInfo { error: Some("no resume".into()), ..chat(1, ChatStatus::Failed) }]);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("retry-chat").label(), Some("Retry"));
+            window.click("new-session", cx);
+        })
+        .unwrap();
+        assert!(sent.lock().unwrap().contains(&ToServer::NewSession { workspace: 1 }));
+    }
+
+    #[gpui_kit::test]
+    fn says_how_many_earlier_messages_it_leaves_out(cx: &mut TestAppContext) {
+        let (handle, _, model, _) = open(cx, vec![chat(1, ChatStatus::Quiet)]);
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![prompt("newest")], skipped: 3 });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("skipped").label(), Some("3 earlier messages not shown"));
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]

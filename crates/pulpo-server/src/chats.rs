@@ -1,7 +1,9 @@
 use std::collections::VecDeque;
-use std::fs;
+use std::fs::{self, DirBuilder};
+use std::io;
 use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
+use std::os::unix::fs::DirBuilderExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
@@ -13,9 +15,12 @@ use crate::chat::{Chat, ChatEvent, Command, Start};
 use crate::proto::{ChatInfo, ChatStatus, ToServer};
 use crate::transcript::{self, Entry};
 use crate::workspaces::{Phase, Workspace};
-use crate::{acp, paths, server, worktree};
+use crate::{acp, paths, server};
 
 type Notify = Arc<dyn Fn(u64, ChatEvent) + Send + Sync>;
+
+/// Well under the 32 MB an app's queue holds before the server drops it.
+const TRANSCRIPT_BYTES: usize = 16 << 20;
 
 #[derive(Serialize, Deserialize)]
 struct Saved {
@@ -46,6 +51,8 @@ struct Slot {
     session: Option<String>,
     /// The next start opens a new session instead of the saved one.
     fresh: bool,
+    /// Stopped by `hold`: starts again if released before it exits.
+    held: bool,
     ready: bool,
     read_only: bool,
     turn: bool,
@@ -64,6 +71,9 @@ pub struct Chats {
     slots: Vec<Slot>,
     notify: Notify,
     held: bool,
+    /// A nested server's chats start only once an app shows them.
+    shown: Vec<u64>,
+    dirty: bool,
     sent: (Vec<ChatInfo>, u32),
 }
 
@@ -75,9 +85,13 @@ fn dir(workspace: u64) -> PathBuf {
     root().join(workspace.to_string())
 }
 
+fn make_dir(workspace: u64) -> io::Result<()> {
+    DirBuilder::new().recursive(true).mode(0o700).create(dir(workspace))
+}
+
 fn save(workspace: u64, agent: &str, session: Option<&str>) {
     let saved = Saved { agent: agent.into(), session: session.map(Into::into) };
-    let written = fs::create_dir_all(dir(workspace)).and_then(|()| fs::write(dir(workspace).join("chat.json"), serde_json::to_vec(&saved)?));
+    let written = make_dir(workspace).and_then(|()| server::write_private(&dir(workspace).join("chat.json"), &serde_json::to_vec(&saved)?));
     if let Err(e) = written {
         eprintln!("saving the chat of workspace {workspace}: {e}");
     }
@@ -118,6 +132,7 @@ impl Slot {
             chat: None,
             session,
             fresh: false,
+            held: false,
             ready: false,
             read_only: false,
             turn: false,
@@ -133,8 +148,12 @@ impl Slot {
         }
     }
 
+    fn working(&self) -> bool {
+        self.turn || !self.waiting.is_empty() || !self.queue.is_empty()
+    }
+
     fn idle(&self) -> bool {
-        !self.turn && self.waiting.is_empty() && self.queue.is_empty() && !self.stopping
+        !self.working() && !self.stopping
     }
 
     fn status(&self) -> ChatStatus {
@@ -201,13 +220,13 @@ impl Slot {
         }
         (self.commands, self.modes, self.options, self.read_only) = Default::default();
         let log = dir(self.ws.id).join("agent.log");
-        fs::create_dir_all(dir(self.ws.id))?;
-        fs::write(&log, "")?;
+        make_dir(self.ws.id)?;
+        server::write_private(&log, b"")?;
         let start = match &self.session {
             Some(session) if !self.fresh => Start::Resume(session.clone()),
             _ => Start::New,
         };
-        let env = self.ws.worktree.as_ref().map(worktree::env).unwrap_or_default();
+        let env = server::terminal_env(&self.ws, &format!("{}-chat-{}", std::process::id(), self.ws.id));
         let (notify, id) = (notify.clone(), self.ws.id);
         let chat = Chat::spawn(&agent, &self.ws.root, env, &log, start, move |event| notify(id, event))
             .with_context(|| format!("{} could not start", agent.command))?;
@@ -218,7 +237,7 @@ impl Slot {
 
 impl Chats {
     pub fn new(notify: impl Fn(u64, ChatEvent) + Send + Sync + 'static) -> Chats {
-        Chats { slots: Vec::new(), notify: Arc::new(notify), held: false, sent: Default::default() }
+        Chats { slots: Vec::new(), notify: Arc::new(notify), held: false, shown: Vec::new(), dirty: false, sent: Default::default() }
     }
 
     pub fn info(&self) -> Vec<ChatInfo> {
@@ -244,22 +263,30 @@ impl Chats {
         self.slots.iter().filter(|s| !s.idle()).count() as u32
     }
 
+    pub fn working(&self) -> bool {
+        self.slots.iter().any(Slot::working)
+    }
+
     pub fn running(&self) -> impl Iterator<Item = u64> + '_ {
         self.slots.iter().filter(|s| s.chat.is_some()).map(|s| s.ws.id)
     }
 
     pub fn stop(&mut self, workspace: u64) {
+        self.dirty = true;
         for slot in self.slots.iter_mut().filter(|s| s.ws.id == workspace) {
-            slot.fresh = false;
+            (slot.fresh, slot.held) = (false, false);
             slot.stop();
         }
     }
 
     /// Stops the chats that aren't ready on a session, which the next server starts again; true once only ready ones run.
     pub fn hold(&mut self) -> bool {
-        self.held = true;
+        (self.held, self.dirty) = (true, true);
         let unready = |s: &Slot| s.chat.is_some() && (!s.ready || s.read_only);
-        self.slots.iter_mut().filter(|s| unready(s) && !s.stopping).for_each(Slot::stop);
+        for slot in self.slots.iter_mut().filter(|s| unready(s) && !s.stopping) {
+            slot.held = true;
+            slot.stop();
+        }
         !self.slots.iter().any(unready)
     }
 
@@ -290,6 +317,7 @@ impl Chats {
 
     /// Its agent stops when its workspace isn't in `list`.
     pub fn adopt(&mut self, saved: SavedChat, list: &[Workspace]) {
+        self.dirty = true;
         let (notify, id) = (self.notify.clone(), saved.workspace);
         self.slots.retain(|s| s.ws.id != id);
         let chat = match Chat::adopt(&saved, &dir(id).join("agent.log"), move |event| notify(id, event)) {
@@ -303,19 +331,29 @@ impl Chats {
         self.slots.push(slot);
     }
 
-    pub fn release(&mut self) {
-        self.held = false;
+    /// Whether it was held.
+    pub fn release(&mut self) -> bool {
+        std::mem::take(&mut self.held)
+    }
+
+    pub fn show(&mut self, workspace: u64, list: &[Workspace]) {
+        if !self.shown.contains(&workspace) {
+            self.shown.push(workspace);
+            self.sync(list);
+        }
     }
 
     /// Starts a chat per ready workspace and stops those not in `list`, a successful read; folders go with `workspaces::forget`.
     pub fn sync(&mut self, list: &[Workspace]) {
+        self.dirty = true;
         let listed = |id: u64| list.iter().any(|w| w.id == id);
         self.slots.iter_mut().filter(|s| !listed(s.ws.id)).for_each(Slot::stop);
         self.slots.retain(|s| listed(s.ws.id));
         if self.held {
             return;
         }
-        let new: Vec<&Workspace> = list.iter().filter(|w| w.phase == Phase::Ready && !self.slots.iter().any(|s| s.ws.id == w.id)).collect();
+        let wanted = |w: &Workspace| w.phase == Phase::Ready && (!server::nested() || self.shown.contains(&w.id));
+        let new: Vec<&Workspace> = list.iter().filter(|w| wanted(w) && !self.slots.iter().any(|s| s.ws.id == w.id)).collect();
         for ws in new {
             let saved: Option<Saved> = fs::read(dir(ws.id).join("chat.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
             let (agent, session) = saved.map(|s| (s.agent, s.session)).unwrap_or_default();
@@ -325,14 +363,22 @@ impl Chats {
         }
     }
 
-    pub fn transcript(&self, workspace: u64) -> Vec<Entry> {
-        transcript::load(&dir(workspace).join("transcript.jsonl")).unwrap_or_else(|e| {
+    /// The newest entries that fit `TRANSCRIPT_BYTES`, and how many older ones are left out.
+    pub fn transcript(&self, workspace: u64) -> (Vec<Entry>, usize) {
+        let mut entries = transcript::load(&dir(workspace).join("transcript.jsonl")).unwrap_or_else(|e| {
             eprintln!("reading the chat of workspace {workspace}: {e}");
             Vec::new()
-        })
+        });
+        let mut used = 0;
+        let kept = entries.iter().rev().take_while(|e| {
+            used += serde_json::to_vec(e).map_or(0, |json| json.len());
+            used <= TRANSCRIPT_BYTES
+        });
+        let skipped = entries.len() - kept.count();
+        entries.drain(..skipped);
+        (entries, skipped)
     }
 
-    /// The entries recorded since the last call.
     pub fn drain(&mut self) -> Vec<(u64, Entry)> {
         self.slots
             .iter_mut()
@@ -345,6 +391,9 @@ impl Chats {
 
     /// The chats, when they or `upgrade_waiting` changed since the last call.
     pub fn changed(&mut self, upgrade_waiting: u32) -> Option<Vec<ChatInfo>> {
+        if !std::mem::take(&mut self.dirty) && upgrade_waiting == self.sent.1 {
+            return None;
+        }
         let now = (self.info(), upgrade_waiting);
         (now != self.sent).then(|| {
             self.sent = now.clone();
@@ -353,6 +402,7 @@ impl Chats {
     }
 
     pub fn request(&mut self, request: ToServer) -> Result<()> {
+        self.dirty = true;
         let (held, notify) = (self.held, self.notify.clone());
         let workspace = match &request {
             ToServer::Prompt { workspace, .. }
@@ -374,7 +424,7 @@ impl Chats {
                 prompt.extend(images.iter().map(|i| acp::ContentBlock::Image(acp::ImageContent::new(i.data.clone(), i.mime.clone()))));
                 prompt.extend(files.iter().map(|f| {
                     let name = f.file_name().unwrap_or_default().to_string_lossy();
-                    acp::ContentBlock::ResourceLink(acp::ResourceLink::new(name, file_uri(f)))
+                    acp::ContentBlock::ResourceLink(acp::ResourceLink::new(name, file_uri(&slot.ws.root.join(f))))
                 }));
                 slot.queue.push_back(prompt);
                 slot.record(Entry::Prompt { text, images, files });
@@ -402,6 +452,7 @@ impl Chats {
     }
 
     pub fn event(&mut self, workspace: u64, event: ChatEvent) {
+        self.dirty |= !matches!(event, ChatEvent::Entry(Entry::Update { .. }));
         let (held, notify) = (self.held, self.notify.clone());
         let Some(i) = self.slots.iter().position(|s| s.ws.id == workspace) else { return };
         let slot = &mut self.slots[i];
@@ -438,6 +489,7 @@ impl Chats {
             }
             ChatEvent::Exited { error } => {
                 let stopped = std::mem::take(&mut slot.stopping);
+                let held_stop = std::mem::take(&mut slot.held);
                 let error = error.filter(|_| !stopped);
                 (slot.chat, slot.ready) = (None, false);
                 for request in std::mem::take(&mut slot.waiting) {
@@ -449,7 +501,7 @@ impl Chats {
                     slot.record(Entry::Ended { stop_reason: None, error: error.clone() });
                 }
                 slot.error = error;
-                let restart = !held && stopped && slot.fresh;
+                let restart = !held && stopped && (slot.fresh || held_stop);
                 if !restart {
                     slot.drop_queue();
                 }
