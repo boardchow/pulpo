@@ -156,7 +156,7 @@ fn open_from(model: Entity<Model>, home: PathBuf, window: &mut Window, cx: &mut 
     window.open_dialog(cx, move |dialog, _, _| {
         let ok = form.clone();
         dialog
-            .title("New workspace")
+            .title(crate::theme::dialog_title("New workspace"))
             .centered()
             .w(px(480.))
             .child(form.clone())

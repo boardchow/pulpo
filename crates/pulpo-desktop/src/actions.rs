@@ -47,7 +47,7 @@ pub fn rename(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mu
     window.open_dialog(cx, move |dialog, _, cx| {
         let (ok, model, field, sent) = (input.clone(), model.clone(), input.clone(), offline.clone());
         dialog
-            .title("Rename workspace")
+            .title(crate::theme::dialog_title("Rename workspace"))
             .centered()
             .w(px(420.))
             .child(Input::new(&field).id("rename-input"))
@@ -91,7 +91,7 @@ fn open_delete_dialog(id: u64, label: String, lines: Vec<String>, model: Entity<
         let (model, sent) = (model.clone(), offline.clone());
         let text: SharedString = lines.join("\n").into();
         alert
-            .title(format!("Delete {label}?"))
+            .title(crate::theme::dialog_title(format!("Delete {label}?")))
             .centered()
             .child(v_flex().id("delete-body").test_support().aria_label(text.clone()).gap_1().text_sm().text_color(cx.theme().muted_foreground).children(lines.iter().map(|line| div().child(line.clone()))))
             .children(not_connected(&offline, cx))

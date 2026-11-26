@@ -4,7 +4,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{ActiveTheme as _, Disableable as _, Icon, IconName, Sizable as _, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, rgb, svg};
+use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, div, px, rgb, svg};
 use pulpo_server::workspaces::Phase;
 
 use crate::keys::{NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace};
@@ -17,6 +17,8 @@ use crate::sidebar::{self, repo_name};
 // Room for the traffic lights when the panel is the only column.
 const TRAFFIC_LIGHTS_INSET: gpui_kit::Pixels = px(80.);
 
+const BRANCH_POLL: std::time::Duration = std::time::Duration::from_secs(3);
+
 const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, "Arrives in slice 4"), ("Files", LucideIcon::Folder, "Arrives in slice 5"), ("Terminal", LucideIcon::SquareTerminal, "Arrives in slice 2")];
 
 pub struct Shell {
@@ -27,6 +29,9 @@ pub struct Shell {
     log_open: bool,
     has_log: bool,
     log_key: Option<(u64, std::mem::Discriminant<Phase>)>,
+    branch: Option<String>,
+    branch_root: Option<PathBuf>,
+    _branch_poll: Option<Task<()>>,
     focus: FocusHandle,
 }
 
@@ -40,12 +45,40 @@ impl Shell {
                 layout::save(&this.layout);
             }
             this.refresh_has_log(cx);
+            this.watch_branch(cx);
             cx.notify();
         })
         .detach();
-        let mut this = Self { model, tab: 0, layout: layout::load(), log: None, log_open: false, has_log: false, log_key: None, focus: cx.focus_handle() };
+        let mut this = Self { model, tab: 0, layout: layout::load(), log: None, log_open: false, has_log: false, log_key: None, branch: None, branch_root: None, _branch_poll: None, focus: cx.focus_handle() };
         this.refresh_has_log(cx);
+        this.watch_branch(cx);
         this
+    }
+
+    fn watch_branch(&mut self, cx: &mut Context<Self>) {
+        let root = self.model.read(cx).current().map(|ws| ws.root.clone());
+        if root == self.branch_root {
+            return;
+        }
+        self.branch_root = root.clone();
+        self.branch = None;
+        self._branch_poll = root.map(|root| {
+            cx.spawn(async move |this, cx| {
+                loop {
+                    let at = root.clone();
+                    let head = cx.background_spawn(async move { pulpo_server::git::head(&at) }).await;
+                    let Ok(()) = this.update(cx, |this, cx| {
+                        if this.branch != head {
+                            this.branch = head;
+                            cx.notify();
+                        }
+                    }) else {
+                        break;
+                    };
+                    cx.background_executor().timer(BRANCH_POLL).await;
+                }
+            })
+        });
     }
 
     fn refresh_has_log(&mut self, cx: &mut Context<Self>) {
@@ -125,12 +158,12 @@ impl Render for Shell {
         let setup_log_button = current
             .as_ref()
             .filter(|ws| ws.phase == Phase::Ready && !self.log_open && self.has_log)
-            .map(|_| Button::new("setup-log").ghost().xsmall().px_1p5().text_color(muted).icon(Icon::new(IconName::FileText).size(px(14.))).label("Setup log").on_click(cx.listener(|this, _, _, cx| {
+            .map(|_| Button::new("setup-log").ghost().small().text_color(muted).icon(Icon::new(IconName::FileText).size(crate::theme::icon_size())).label("Setup log").on_click(cx.listener(|this, _, _, cx| {
                 this.log_open = true;
                 cx.notify();
             })));
         let close_log = shows_log.filter(|ws| ws.phase == Phase::Ready).map(|_| {
-            Button::new("close-log").ghost().xsmall().icon(Icon::new(IconName::Close).size(px(14.)).text_color(muted)).on_click(cx.listener(|this, _, _, cx| {
+            Button::new("close-log").ghost().small().icon(Icon::new(IconName::Close).size(crate::theme::icon_size()).text_color(muted)).on_click(cx.listener(|this, _, _, cx| {
                 this.log_open = false;
                 cx.notify();
             }))
@@ -146,7 +179,6 @@ impl Render for Shell {
             .gap_1p5()
             .text_size(crate::theme::text())
             .when_some(m.current(), |el, ws| {
-                let branch = ws.worktree.as_ref().and_then(|wt| wt.branch.clone());
                 let repo = repo_name(&ws.repo);
                 let several = m.workspaces.iter().any(|w| w.repo != ws.repo) && repo != ws.label;
                 let name: SharedString = if several { format!("{repo} / {}", ws.label).into() } else { ws.label.clone().into() };
@@ -159,12 +191,28 @@ impl Render for Shell {
                         .when(several, |el| el.child(div().text_color(muted).child(repo)).child(div().text_color(muted).child("/")))
                         .child(ws.label.clone()),
                 )
-                .when_some(branch, |el, branch| el.child(div().ml_1().font_family(cx.theme().mono_font_family.clone()).text_size(crate::theme::small_text()).text_color(muted).child(branch)))
+                .when_some(self.branch.clone(), |el, branch| {
+                    el.child(
+                        h_flex()
+                            .id("branch")
+                            .test_support()
+                            .aria_label(branch.clone())
+                            .ml_2()
+                            .h(px(22.))
+                            .px_1p5()
+                            .gap_1()
+                            .rounded(px(6.))
+                            .bg(cx.theme().accent)
+                            .text_color(muted)
+                            .child(Icon::new(LucideIcon::GitBranch).size(crate::theme::icon_size()))
+                            .child(branch),
+                    )
+                })
             })
             .when(!m.connected, |el| el.child(div().text_color(muted).child("Connecting\u{2026}")));
         let hidden = self.layout.panel == Panel::Hidden;
         let show_panel = hidden.then(|| {
-            Button::new("show-panel").ghost().xsmall().icon(Icon::new(IconName::PanelRightOpen).size(px(14.)).text_color(muted)).tooltip("Show panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Shown, cx)))
+            Button::new("show-panel").ghost().small().icon(Icon::new(IconName::PanelRightOpen).size(crate::theme::icon_size()).text_color(muted)).tooltip("Show panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Shown, cx)))
         });
         let main_row = TitleBar::new().pl_3().pr_2().bg(cx.theme().background).child(title).child(h_flex().gap_2().children(status).children(close_log).children(setup_log_button).children(show_panel));
         let body = if m.workspaces.is_empty() {
@@ -196,14 +244,14 @@ impl Render for Shell {
                     .px_2()
                     .gap_1p5()
                     .rounded(px(6.))
-                    .text_size(crate::theme::small_text())
+                    .text_size(crate::theme::text())
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
                     .map(|el| if active { el.bg(theme.accent).text_color(theme.foreground) } else { el.text_color(theme.muted_foreground).hover(|el| el.text_color(theme.foreground)) })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = ix;
                         cx.notify();
                     }))
-                    .child(Icon::new(*icon).size(px(14.)))
+                    .child(Icon::new(*icon).size(crate::theme::icon_size()))
                     .child(*label)
             });
             let expanded = self.layout.panel == Panel::Expanded;
@@ -211,19 +259,19 @@ impl Render for Shell {
                 .pl(if expanded { TRAFFIC_LIGHTS_INSET } else { px(8.) })
                 .pr_2()
                 .bg(theme.title_bar)
-                .child(h_flex().gap_0p5().children(tabs).child(Button::new("new-terminal").ghost().xsmall().ml_1().icon(Icon::new(IconName::Plus).size(px(14.))).disabled(true)))
+                .child(h_flex().gap_0p5().children(tabs).child(Button::new("new-terminal").ghost().small().ml_1().icon(Icon::new(IconName::Plus).size(crate::theme::icon_size())).disabled(true)))
                 .child(
                     h_flex()
                         .gap_0p5()
                         .child(
                             Button::new("expand-panel")
                                 .ghost()
-                                .xsmall()
-                                .icon(Icon::new(if expanded { LucideIcon::Minimize2 } else { LucideIcon::Maximize2 }).size(px(14.)).text_color(muted))
+                                .small()
+                                .icon(Icon::new(if expanded { LucideIcon::Minimize2 } else { LucideIcon::Maximize2 }).size(crate::theme::icon_size()).text_color(muted))
                                 .tooltip(if expanded { "Restore" } else { "Expand" })
                                 .on_click(cx.listener(move |this, _, _, cx| this.set_panel(if expanded { Panel::Shown } else { Panel::Expanded }, cx))),
                         )
-                        .child(Button::new("hide-panel").ghost().xsmall().icon(Icon::new(IconName::PanelRightClose).size(px(14.)).text_color(muted)).tooltip("Hide panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Hidden, cx)))),
+                        .child(Button::new("hide-panel").ghost().small().icon(Icon::new(IconName::PanelRightClose).size(crate::theme::icon_size()).text_color(muted)).tooltip("Hide panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Hidden, cx)))),
                 );
             let panel = v_flex().size_full().bg(theme.title_bar).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(placeholder(TABS[self.tab].2, cx)));
             let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(theme.sidebar))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, cx)));
@@ -505,6 +553,36 @@ mod tests {
             })
         });
         assert_eq!(title(cx).as_deref(), Some("shop / fix"));
+    }
+
+    #[gpui_kit::test]
+    fn the_title_shows_the_checkout_branch_and_follows_it(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        let branch = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("branch").and_then(|b| b.label().map(String::from))
+            })
+            .unwrap()
+        };
+        assert_eq!(branch(cx), None);
+        let repo = layout::scratch("branch-repo");
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).current_dir(&repo).output().unwrap().status.success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.workspaces[0] = Workspace { root: repo.clone(), kind: Kind::Folder, worktree: None, ..m.workspaces[0].clone() };
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(branch(cx).as_deref(), Some("main"));
+        git(&["checkout", "-q", "-b", "feature"]);
+        cx.executor().advance_clock(BRANCH_POLL);
+        cx.run_until_parked();
+        assert_eq!(branch(cx).as_deref(), Some("feature"));
     }
 
     #[gpui_kit::test]

@@ -47,6 +47,11 @@ pub fn branch(root: &Path) -> Option<String> {
     git(root, &["symbolic-ref", "--short", "-q", "HEAD"]).ok().map(|b| b.trim().to_string()).filter(|b| !b.is_empty())
 }
 
+/// The branch, or the short commit when HEAD is detached.
+pub fn head(root: &Path) -> Option<String> {
+    branch(root).or_else(|| git(root, &["rev-parse", "--short", "HEAD"]).ok().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -62,5 +67,20 @@ mod tests {
         assert_eq!(git(&dir, &["symbolic-ref", "--short", "HEAD"]).unwrap().trim(), branch);
         assert_eq!(main_repo(&dir).unwrap().canonicalize().unwrap(), dir.canonicalize().unwrap());
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn head_is_the_branch_or_the_short_commit_when_detached() {
+        let dir = std::env::temp_dir().join(format!("pulpo-head-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        assert_eq!(head(&std::env::temp_dir()), None);
+        std::fs::create_dir_all(&dir).unwrap();
+        git(&dir, &["init", "-q", "-b", "trunk"]).unwrap();
+        git(&dir, &["-c", "user.email=t@t", "-c", "user.name=t", "commit", "-q", "--allow-empty", "-m", "first"]).unwrap();
+        assert_eq!(head(&dir).as_deref(), Some("trunk"));
+        let commit = git(&dir, &["rev-parse", "--short", "HEAD"]).unwrap();
+        git(&dir, &["checkout", "-q", "--detach"]).unwrap();
+        assert_eq!(head(&dir), Some(commit.trim().to_string()));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }

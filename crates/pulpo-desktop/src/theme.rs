@@ -1,6 +1,6 @@
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Pixels, hsla, px, rgb};
+use gpui_kit::{App, Div, ParentElement as _, Pixels, SharedString, Styled as _, div, hsla, px, rgb};
 
 pub fn pane_header() -> Pixels {
     px(40.)
@@ -10,8 +10,13 @@ pub fn text() -> Pixels {
     px(13.)
 }
 
-pub fn small_text() -> Pixels {
-    px(12.)
+pub fn icon_size() -> Pixels {
+    px(16.)
+}
+
+/// The kit's dialog titles are bigger than the rest of the text.
+pub fn dialog_title(title: impl Into<SharedString>) -> Div {
+    div().text_size(text()).child(title.into())
 }
 
 pub fn apply(cx: &mut App) {
@@ -19,6 +24,8 @@ pub fn apply(cx: &mut App) {
     Theme::change(ThemeMode::Dark, None, cx);
     Theme::update(cx, |theme| {
         theme.radius = px(8.);
+        // The kit sizes its text at 0.875 rem: this makes it 13px, like the rest.
+        theme.font_size = text() / 0.875;
         let t = &mut theme.colors;
         t.background = rgb(0x090909).into();
         for c in [&mut t.sidebar, &mut t.popover, &mut t.title_bar, &mut t.tab_bar] {
@@ -40,7 +47,7 @@ pub fn apply(cx: &mut App) {
         for c in [&mut t.accent, &mut t.sidebar_accent, &mut t.list_hover] {
             *c = rgb(0x1E2025).into();
         }
-        t.overlay = hsla(0., 0., 0., 0.6);
+        t.overlay = hsla(0., 0., 0., 0.);
         t.danger = rgb(0xEB5757).into();
         t.success = rgb(0x4CB782).into();
         t.warning = rgb(0xFCC581).into();
@@ -60,7 +67,8 @@ mod tests {
             apply(cx);
             assert_eq!(cx.theme().background, gpui_kit::rgb(0x090909).into());
             assert_eq!(cx.theme().primary, gpui_kit::rgb(0x5E6AD2).into());
-            assert_eq!(cx.theme().overlay, gpui_kit::hsla(0., 0., 0., 0.6));
+            assert_eq!(cx.theme().overlay.a, 0.);
+            assert_eq!(cx.theme().font_size * 0.875, text());
         });
     }
 

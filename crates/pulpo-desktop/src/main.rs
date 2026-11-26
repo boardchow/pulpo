@@ -41,7 +41,7 @@ fn main() -> ExitCode {
 
 struct Assets;
 
-icon_assets!(Icons, [FileDiff, Maximize2, Minimize2]);
+icon_assets!(Icons, [FileDiff, GitBranch, Maximize2, Minimize2]);
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {

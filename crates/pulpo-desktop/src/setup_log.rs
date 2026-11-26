@@ -5,7 +5,7 @@ use std::os::unix::fs::MetadataExt as _;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Size, h_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, h_flex};
 use gpui_kit::{AppContext as _, Context, FollowMode, InteractiveElement as _, IntoElement, ListAlignment, ListState, ParentElement as _, Render, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, div, list, px};
 use pulpo_server::scripts;
 use pulpo_server::workspaces::{Kind, Phase, Workspace, without_escapes};
@@ -144,7 +144,7 @@ impl Render for LogView {
             let text = this.lines.get(ix).unwrap_or(&this.partial).clone();
             div().w_full().min_h_4().child(text).into_any_element()
         };
-        div().size_full().px_3().py_2().font_family(cx.theme().mono_font_family.clone()).text_xs().child(list(self.state.clone(), cx.processor(row)).size_full())
+        div().size_full().px_3().py_2().font_family(cx.theme().mono_font_family.clone()).text_size(px(12.)).child(list(self.state.clone(), cx.processor(row)).size_full())
     }
 }
 
@@ -162,17 +162,17 @@ pub fn log_path(ws: &Workspace) -> Option<PathBuf> {
 
 pub fn status(ws: &Workspace, cx: &gpui_kit::App) -> impl IntoElement + use<> {
     let theme = cx.theme();
-    let spin = || Spin::new("log-spin", Size::Small, theme.muted_foreground).into_any_element();
-    let alert = || Icon::new(IconName::TriangleAlert).small().text_color(theme.danger).into_any_element();
+    let spin = || Spin::new("log-spin", Size::Size(crate::theme::icon_size()), theme.muted_foreground).into_any_element();
+    let alert = || Icon::new(IconName::TriangleAlert).size(crate::theme::icon_size()).text_color(theme.danger).into_any_element();
     let (lead, text) = match &ws.phase {
         Phase::Creating { .. } => (spin(), "Creating the worktree"),
         Phase::SettingUp { .. } => (spin(), "Setting up"),
         Phase::Removing { .. } => (spin(), "Removing"),
         Phase::SetupFailed { .. } => (alert(), "Setup failed"),
         Phase::RemoveFailed { .. } => (alert(), "Removal failed"),
-        Phase::Ready => (Icon::new(IconName::Info).small().text_color(theme.muted_foreground).into_any_element(), "Setup log"),
+        Phase::Ready => (Icon::new(IconName::FileText).size(crate::theme::icon_size()).text_color(theme.muted_foreground).into_any_element(), "Setup log"),
     };
-    h_flex().id("log-header").test_support().aria_label(text).gap_1p5().mr_1().text_size(crate::theme::small_text()).text_color(theme.muted_foreground).child(lead).child(text)
+    h_flex().id("log-header").test_support().aria_label(text).gap_1p5().mr_1().text_size(crate::theme::text()).text_color(theme.muted_foreground).child(lead).child(text)
 }
 
 #[cfg(test)]

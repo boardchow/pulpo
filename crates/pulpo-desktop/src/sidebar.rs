@@ -80,8 +80,8 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, window: &m
     let shown = active || *open.read(cx);
     let more = Button::new(format!("more-{id}"))
         .ghost()
-        .xsmall()
-        .icon(Icon::new(IconName::Ellipsis).size(px(14.)))
+        .small()
+        .icon(Icon::new(IconName::Ellipsis).size(theme::icon_size()))
         .accessibility_label("More")
         .dropdown_menu(menu(ws, model))
         .on_open_change(move |is_open, _, cx| {
@@ -97,12 +97,12 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, window: &m
         .aria_label(ws.label.clone())
         .aria_selected(active)
         .on_click(move |_, _, cx| select(&row_model, id, cx))
-        .child(badge(format!("{kind}-{id}"), kind_text, svg().path(kind_icon).size(px(16.)).text_color(muted), None))
+        .child(badge(format!("{kind}-{id}"), kind_text, svg().path(kind_icon).size(theme::icon_size()).text_color(muted), None))
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ws.label.clone()))
         .when_some(status, |el, status| {
             el.child(match status {
-                Status::Busy(text) => badge(format!("status-{id}"), text, Spin::new(format!("spin-{id}"), Size::XSmall, muted), None).into_any_element(),
-                Status::Failed(text) => badge(format!("status-{id}"), text, Icon::new(IconName::TriangleAlert).xsmall().text_color(cx.theme().danger), Some((id, model.clone()))).into_any_element(),
+                Status::Busy(text) => badge(format!("status-{id}"), text, Spin::new(format!("spin-{id}"), Size::Size(theme::icon_size()), muted), None).into_any_element(),
+                Status::Failed(text) => badge(format!("status-{id}"), text, Icon::new(IconName::TriangleAlert).size(theme::icon_size()).text_color(cx.theme().danger), Some((id, model.clone()))).into_any_element(),
             })
         })
         .child(div().id(format!("row-menu-{id}")).test_support().when(!shown, |el| el.invisible().group_hover(group, |style| style.visible())).child(more))
@@ -143,11 +143,11 @@ impl SidebarItem for Group {
             .h(px(28.))
             .px_2()
             .gap_1()
-            .text_size(theme::small_text())
+            .text_size(theme::text())
             .text_color(cx.theme().muted_foreground)
             .on_click(move |event, window, cx| toggle(event, window, cx))
             .child(name)
-            .child(Icon::new(if self.collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(px(12.)));
+            .child(Icon::new(if self.collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(theme::icon_size()));
         let rows: Vec<_> = if self.collapsed { vec![] } else { self.workspaces.iter().map(|ws| workspace_row(ws, self.current == Some(ws.id), &self.model, window, cx).into_any_element()).collect() };
         v_flex().gap_px().when(!self.first, |el| el.pt_4()).child(header).children(rows)
     }
@@ -161,7 +161,7 @@ pub fn render(model: &Entity<Model>, collapsed: &[PathBuf], cx: &Context<Shell>)
         .aria_label("New workspace")
         .on_click(move |_, window, cx| new_workspace::open(new.clone(), window, cx))
         .group("new-workspace")
-        .child(Icon::new(IconName::Plus).size(px(14.)).text_color(cx.theme().muted_foreground))
+        .child(Icon::new(IconName::Plus).size(theme::icon_size()).text_color(cx.theme().muted_foreground))
         .child(div().flex_1().child("New workspace"))
         .child(
             div()
@@ -170,7 +170,6 @@ pub fn render(model: &Entity<Model>, collapsed: &[PathBuf], cx: &Context<Shell>)
                 .aria_label("\u{2318}N")
                 .invisible()
                 .group_hover("new-workspace", |style| style.visible())
-                .text_size(theme::small_text())
                 .text_color(cx.theme().muted_foreground)
                 .child("\u{2318}N"),
         );

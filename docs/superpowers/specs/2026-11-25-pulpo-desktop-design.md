@@ -323,7 +323,8 @@ The mockup the owner approved is `docs/superpowers/mockups/layout.html`.
 - **Top row**: no separate title bar. Each column's top is one row of the same height, with one bottom border and
   the column dividers running through it; empty parts move the window and a double click zooms it. The sidebar's
   top holds the traffic lights ("+ New workspace", with ⌘N on hover, comes right below). The main column's top
-  shows the workspace (with its repository, muted, when several are listed), the branch in small muted monospace,
+  shows the workspace (with its repository, muted, when several are listed), then the checkout's current branch
+  (read live, the short commit when detached) as a quiet chip with a branch icon,
   "Connecting..." when disconnected, and on the right the setup status (spinner or alert), the Setup log or close
   button, and the show-panel button while the panel is hidden. The panel's top holds its tabs. Later in the main
   column's top: the PR number (click opens it on GitHub), CI state,
@@ -457,8 +458,12 @@ Pulpo Dark, from Pulpo's `theme.rs`:
 - Built as a gpui-kit theme.
 - Modern UI elements: rounded panes, quiet borders, compact cards, the system font for UI, a monospace for code
   and terminals.
-- Dense type: 13px for the UI, 11 to 12px for small labels, 12px monospace for logs. Sidebar rows are 28px with
-  6px corners; the selected row takes the hover color, not the accent. Borders are 1px and quiet.
+- One UI text size: 13px in the system font everywhere (titles, rows, project names, tabs, buttons, dialogs,
+  hints); hierarchy comes from color (text, muted, dim), dialog titles only add weight. Monospace only for
+  code-like content (the live log, later terminals, Changes and Files), at 12px.
+- One icon size: 16px for every icon. Sidebar rows are 28px with 6px corners; the selected row takes the hover
+  color, not the accent. Borders are 1px and quiet. Dialogs open centered, without animation and without dimming
+  the window behind them.
 - Claude Desktop is the reference for spacing and density. The visual-polish step compares screenshots side by
   side.
 
