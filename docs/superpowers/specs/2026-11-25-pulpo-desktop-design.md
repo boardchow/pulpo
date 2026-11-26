@@ -192,8 +192,8 @@ selected while it shows; Esc, picking a workspace or creating one leaves it. Wit
 the window shows. Dialogs are kept for alerts, like the delete confirmation.
 
 - Repository: a list in the card, the name with its folder muted beside it and a check on the chosen one: the
-  projects first (repositories already used), then repositories found under the home folder. A search field above narrows it by name or folder; it shows about
-  five rows and scrolls.
+  five most recently used repositories, then "Open folder…", which opens the macOS folder picker; the folder picked
+  goes first and is chosen.
 - Isolated: a switch, off by default (the workspace is then the repo folder). On, it shows:
   - Name.
   - Branch: optional; defaults to `<user>/<name>`.
