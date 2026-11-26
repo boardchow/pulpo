@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::fs::{self, OpenOptions};
 use std::io::{self, Write};
-use std::os::unix::fs::OpenOptionsExt;
+use std::os::unix::fs::{FileExt, OpenOptionsExt};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,7 @@ pub enum Item {
 pub enum Change {
     Appended,
     Updated(usize),
+    Reset,
     None,
 }
 
@@ -48,6 +49,7 @@ pub enum Change {
 pub struct Transcript {
     pub items: Vec<Item>,
     tools: HashMap<String, usize>,
+    plan_id: Option<String>,
 }
 
 impl Transcript {
@@ -68,12 +70,12 @@ impl Transcript {
             Entry::Update { update } => self.update(update),
             Entry::Permission { request, tool_call, options } => self.push(Item::Permission {
                 request: *request,
-                title: tool_call.fields.title.clone().unwrap_or_default(),
+                title: tool_call.fields.title.clone().or_else(|| self.tool_title(&tool_call.tool_call_id.to_string())).unwrap_or_default(),
                 options: options.clone(),
                 answer: None,
             }),
             Entry::Answered { request, option } => {
-                let found = self.items.iter().position(|i| matches!(i, Item::Permission { request: r, .. } if r == request));
+                let found = self.items.iter().rposition(|i| matches!(i, Item::Permission { request: r, .. } if r == request));
                 let Some(at) = found else { return Change::None };
                 if let Item::Permission { answer, .. } = &mut self.items[at] {
                     *answer = Some(option.clone());
@@ -122,17 +124,21 @@ impl Transcript {
                 }
                 Change::Updated(at)
             }
-            U::Plan(plan) => self.set_plan(plan.entries.clone()),
+            U::Plan(plan) => self.set_plan(plan.entries.clone(), None),
             U::PlanUpdate(update) => match &update.plan {
-                acp::PlanUpdateContent::Items(items) => self.set_plan(items.entries.clone()),
+                acp::PlanUpdateContent::Items(items) => self.set_plan(items.entries.clone(), Some(items.plan_id.to_string())),
                 _ => Change::None,
             },
-            U::PlanRemoved(_) => {
+            U::PlanRemoved(removed) => {
+                if self.plan_id.as_deref() != Some(removed.plan_id.to_string().as_str()) {
+                    return Change::None;
+                }
+                self.plan_id = None;
                 let Some(at) = self.items.iter().rposition(|i| matches!(i, Item::Plan { .. })) else { return Change::None };
                 self.items.remove(at);
                 self.tools.retain(|_, i| *i != at);
                 self.tools.values_mut().filter(|i| **i > at).for_each(|i| *i -= 1);
-                Change::Appended
+                Change::Reset
             }
             _ => Change::None,
         }
@@ -148,7 +154,15 @@ impl Transcript {
         Change::Updated(self.items.len() - 1)
     }
 
-    fn set_plan(&mut self, entries: Vec<acp::PlanEntry>) -> Change {
+    fn tool_title(&self, id: &str) -> Option<String> {
+        match self.items.get(*self.tools.get(id)?)? {
+            Item::Tool { title, .. } => Some(title.clone()),
+            _ => None,
+        }
+    }
+
+    fn set_plan(&mut self, entries: Vec<acp::PlanEntry>, id: Option<String>) -> Change {
+        self.plan_id = id;
         match self.items.last_mut() {
             Some(Item::Plan { entries: last }) => {
                 *last = entries;
@@ -171,7 +185,16 @@ fn text_of(block: &acp::ContentBlock) -> String {
 pub fn append(file: &Path, entry: &Entry) -> io::Result<()> {
     let mut line = serde_json::to_vec(entry)?;
     line.push(b'\n');
-    OpenOptions::new().create(true).append(true).mode(0o600).open(file)?.write_all(&line)
+    let mut open = OpenOptions::new().create(true).read(true).append(true).mode(0o600).open(file)?;
+    let len = open.metadata()?.len();
+    let mut last = [b'\n'];
+    if len > 0 {
+        open.read_exact_at(&mut last, len - 1)?;
+    }
+    if last[0] != b'\n' {
+        line.insert(0, b'\n');
+    }
+    open.write_all(&line)
 }
 
 pub fn load(file: &Path) -> io::Result<Vec<Entry>> {
@@ -180,7 +203,17 @@ pub fn load(file: &Path) -> io::Result<Vec<Entry>> {
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(e) => return Err(e),
     };
-    Ok(raw.split(|b| *b == b'\n').filter_map(|line| serde_json::from_slice(line).ok()).collect())
+    let lines: Vec<_> = raw.split(|b| *b == b'\n').enumerate().filter(|(_, l)| !l.is_empty()).collect();
+    let last = lines.len().saturating_sub(1);
+    let mut entries = Vec::new();
+    for (n, (at, line)) in lines.into_iter().enumerate() {
+        match serde_json::from_slice(line) {
+            Ok(entry) => entries.push(entry),
+            Err(e) if n < last => eprintln!("{}: skipping unreadable line {}: {e}", file.display(), at + 1),
+            Err(_) => {}
+        }
+    }
+    Ok(entries)
 }
 
 pub fn base64(bytes: &[u8]) -> String {
@@ -283,6 +316,54 @@ mod tests {
         std::fs::write(&file, raw).unwrap();
         assert_eq!(load(&file).unwrap(), vec![prompt("one"), prompt("two")]);
         assert!(load(&dir.join("missing.jsonl")).unwrap().is_empty());
+    }
+
+    #[test]
+    fn appending_after_a_torn_line_keeps_the_new_entry() {
+        let dir = crate::scratch("transcript-glue");
+        let file = dir.join("chat.jsonl");
+        append(&file, &prompt("one")).unwrap();
+        append(&file, &prompt("two")).unwrap();
+        let mut raw = std::fs::read(&file).unwrap();
+        raw.extend_from_slice(br#"{"type":"pro"#);
+        std::fs::write(&file, raw).unwrap();
+        append(&file, &prompt("three")).unwrap();
+        assert_eq!(load(&file).unwrap(), vec![prompt("one"), prompt("two"), prompt("three")]);
+    }
+
+    #[test]
+    fn the_latest_permission_with_a_request_id_gets_the_answer() {
+        let ask = |title: &str| Entry::Permission {
+            request: 1,
+            tool_call: from_value(json!({"toolCallId": "t", "title": title})).unwrap(),
+            options: vec![],
+        };
+        let mut t = Transcript::from_entries(&[ask("old"), ask("new")]);
+        assert_eq!(t.apply(&Entry::Answered { request: 1, option: None }), Change::Updated(1));
+        assert!(matches!(&t.items[0], Item::Permission { answer: None, .. }));
+    }
+
+    #[test]
+    fn a_permission_without_a_title_takes_its_tool_title() {
+        let call = update(json!({"sessionUpdate": "tool_call", "toolCallId": "t1", "title": "Read"}));
+        let ask = Entry::Permission { request: 1, tool_call: from_value(json!({"toolCallId": "t1"})).unwrap(), options: vec![] };
+        let t = Transcript::from_entries(&[call, ask]);
+        assert!(matches!(&t.items[1], Item::Permission { title, .. } if title == "Read"));
+    }
+
+    #[test]
+    fn removing_a_plan_resets_and_keeps_tool_ids_right() {
+        let tool = |id: &str| update(json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": id}));
+        let plan = update(json!({"sessionUpdate": "plan_update", "plan": {"type": "items", "planId": "p1",
+            "entries": [{"content": "x", "priority": "high", "status": "pending"}]}}));
+        let remove = |id: &str| update(json!({"sessionUpdate": "plan_removed", "planId": id}));
+        let done = update(json!({"sessionUpdate": "tool_call_update", "toolCallId": "b", "status": "completed"}));
+        let mut t = Transcript::from_entries(&[tool("a"), plan, tool("b")]);
+        assert_eq!(t.apply(&remove("other")), Change::None);
+        assert_eq!(t.items.len(), 3);
+        assert_eq!(t.apply(&remove("p1")), Change::Reset);
+        assert_eq!(t.apply(&done), Change::Updated(1));
+        assert!(matches!(&t.items[1], Item::Tool { id, status, .. } if id == "b" && *status == acp::ToolCallStatus::Completed));
     }
 
     #[test]
