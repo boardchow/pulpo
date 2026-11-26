@@ -40,11 +40,11 @@ pub fn base(root: &Path) -> String {
 }
 
 pub fn patch(root: &Path) -> String {
-    let mut patch = run(root, &["diff", "--no-color", "--no-ext-diff", "--no-renames", "--unified=1000000", &base(root)]).map(|(_, out)| out).unwrap_or_default();
+    let mut patch = run(root, &["-c", "core.quotepath=false", "diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff", "--no-renames", "--unified=1000000", &base(root)]).map(|(_, out)| out).unwrap_or_default();
     let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
     for path in untracked.split('\0').filter(|p| !p.is_empty()) {
         // `--no-index` exits 1 when the files differ, so the status is not checked.
-        patch += &run(root, &["diff", "--no-index", "--no-color", "--unified=1000000", "--", "/dev/null", path]).map(|(_, out)| out).unwrap_or_default();
+        patch += &run(root, &["-c", "core.quotepath=false", "diff", "--no-index", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--unified=1000000", "--", "/dev/null", path]).map(|(_, out)| out).unwrap_or_default();
     }
     cap(&patch)
 }
@@ -70,11 +70,13 @@ fn sides(patch: &str) -> HashMap<String, [Side; 2]> {
     let mut files: HashMap<String, [Side; 2]> = HashMap::new();
     let (mut path, mut at, mut in_hunk) = (String::new(), [1, 1], false);
     for line in patch.lines() {
-        if let Some(rest) = line.strip_prefix("diff --git a/") {
-            // No renames, so both names are the same.
-            path = rest[..rest.len().saturating_sub(3) / 2].to_string();
-            files.entry(path.clone()).or_default();
-            in_hunk = false;
+        if line.starts_with("diff --git ") {
+            (path, in_hunk) = (String::new(), false);
+            if let Some(rest) = line.strip_prefix("diff --git a/") {
+                // No renames, so both names are the same.
+                path = rest[..rest.len().saturating_sub(3) / 2].to_string();
+                files.entry(path.clone()).or_default();
+            }
         } else if let (Some(header), false) = (line.strip_prefix("@@ -"), path.is_empty()) {
             let start = |s: &str| s.split([',', ' ']).next().and_then(|n| n.parse().ok()).unwrap_or(1);
             at = [header.split('+').nth(1).map_or(1, start), start(header)];
@@ -230,6 +232,21 @@ mod tests {
         let patch = patch(&dir);
         assert!(patch.contains("nul.bin") && patch.contains("ff.txt"));
         follow(&mut [comment("ff.txt", 1, 1, &["a"])], &patch);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_file_with_a_quoted_header_does_not_disturb_its_neighbours() {
+        let dir = repo("changes-quoted");
+        commit(&dir, "a.txt", "one\ntwo\n");
+        std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
+        std::fs::write(dir.join("é.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("t\"q.txt"), "two\n").unwrap();
+        let patch = patch(&dir);
+        assert!(patch.contains("diff --git a/é.txt b/é.txt"));
+        let mut comments = [comment("a.txt", 2, 2, &["two"]), comment("é.txt", 1, 1, &["two"])];
+        assert!(!follow(&mut comments, &patch));
+        assert!(comments.iter().all(|c| !c.outdated));
         std::fs::remove_dir_all(dir).unwrap();
     }
 
