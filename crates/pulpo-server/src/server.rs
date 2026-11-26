@@ -815,7 +815,7 @@ impl Server {
             Some(id) => id,
             None => self.spawn(workspace, rows, cols)?,
         };
-        // shortcut: a new terminal's shell has not turned on bracketed paste yet, so a multi-line command is typed line by line; upgrade by waiting for the first prompt.
+        // shortcut: a new terminal's shell types a multi-line command line by line, wait for its first prompt to paste it whole.
         let bracketed = self.live(id).is_some_and(|t| t.terminal.bracketed_paste());
         self.type_into(client, id, keystrokes(command, bracketed));
         self.push_terminals();
@@ -1245,6 +1245,7 @@ mod tests {
         assert_eq!(keystrokes("a\nb", false), b"a\nb\r");
         assert_eq!(keystrokes("ls\n", true), b"ls\r");
         assert_eq!(keystrokes("a\x1b[201~\rb\n c", true), b"\x1b[200~a[201~b\n c\x1b[201~\r");
+        assert_eq!(keystrokes("a\x7fb\u{9b}c", false), b"abc\r");
     }
 
     #[test]

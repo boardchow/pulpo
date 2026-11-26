@@ -173,6 +173,7 @@ impl Terminal {
         // `clear` erases history, then the screen, which the emulator moves into history. shortcut: missed when the two arrive in separate reads.
         if bytes.windows(4).any(|w| w == b"\x1b[3J") {
             self.term.clear_screen(ClearMode::Saved);
+            self.pushed = 0;
         }
         let events = std::mem::take(&mut *self.events.0.lock().unwrap());
         let mut reply = Vec::new();
@@ -266,7 +267,7 @@ impl Terminal {
             } else if new > old {
                 // The emulator fills grown rows from history, even history no shrink of ours pushed there.
                 let allowed = self.pushed.min(new - old);
-                let extra = history.min(new - old) - allowed;
+                let extra = history.min(new - old).saturating_sub(allowed);
                 self.pushed -= allowed;
                 if extra > 0 {
                     self.term.scroll_up(extra);
@@ -497,6 +498,16 @@ mod tests {
         t.resize(2, 20);
         t.resize(4, 20);
         assert_eq!((0..4).map(|row| t.line_text(row)).collect::<Vec<_>>(), ["one", "two", "three", "four"]);
+    }
+
+    #[test]
+    fn growing_after_clear_drops_what_shrinking_pushed_up() {
+        let mut t = idle_terminal(6, 20);
+        t.feed(b"1\r\n2\r\n3\r\n4\r\n5\r\n6");
+        t.resize(3, 20);
+        t.feed(b"\x1b[3J");
+        t.resize(6, 20);
+        assert_eq!((0..6).map(|row| t.line_text(row)).collect::<Vec<_>>(), ["4", "5", "6", "", "", ""]);
     }
 
     #[test]

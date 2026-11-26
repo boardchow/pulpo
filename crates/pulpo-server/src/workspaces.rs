@@ -154,16 +154,16 @@ pub fn rename(id: u64, label: &str) -> Result<()> {
 pub fn forget(id: u64) -> Result<()> {
     update(|list| {
         list.retain(|w| w.id != id);
-        chats::forget(id);
         Ok(())
-    })
+    })?;
+    chats::forget(id);
+    Ok(())
 }
 
 pub fn forget_root(root: &Path) -> Result<()> {
-    update(|list| {
-        list.extract_if(.., |w| w.kind == Kind::Isolated && worktree::same_path(&w.root, root)).for_each(|w| chats::forget(w.id));
-        Ok(())
-    })
+    let gone: Vec<u64> = update(|list| Ok(list.extract_if(.., |w| w.kind == Kind::Isolated && worktree::same_path(&w.root, root)).map(|w| w.id).collect()))?;
+    gone.into_iter().for_each(chats::forget);
+    Ok(())
 }
 
 pub fn without_escapes(line: &str) -> String {
@@ -319,6 +319,19 @@ mod tests {
         assert_eq!(all().iter().map(|w| w.id).collect::<Vec<_>>(), [b.id]);
         let (c, _) = add_isolated(&repo, "three", None, &Config::default(), |_| {}).unwrap();
         assert_eq!(c.id, b.id + 1);
+    }
+
+    #[test]
+    fn a_failed_save_keeps_the_chat() {
+        let s = Scratch::new("forget-fails");
+        let repo = repo(&s, "shop");
+        let (isolated, _) = add_isolated(&repo, "one", None, &Config::default(), |_| {}).unwrap();
+        let folder = add_folder(&repo).unwrap();
+        let chats: Vec<PathBuf> = [isolated.id, folder.id].iter().map(|id| paths::state_dir().join(format!("chats/{id}"))).collect();
+        chats.iter().for_each(|c| fs::create_dir_all(c).unwrap());
+        fs::create_dir_all(paths::state_dir().join("workspaces.json.tmp")).unwrap();
+        assert!(forget_root(&isolated.root).is_err() && forget(folder.id).is_err());
+        assert!(chats.iter().all(|c| c.exists()));
     }
 
     #[test]
