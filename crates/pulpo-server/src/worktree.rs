@@ -4,6 +4,7 @@ use std::collections::BTreeSet;
 use std::ffi::CString;
 use std::fs;
 use std::io;
+use std::os::fd::FromRawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Component, Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -358,8 +359,27 @@ fn allocate(taken: &BTreeSet<u16>, count: usize, free: impl Fn(u16) -> bool) -> 
     })
 }
 
+/// Without SO_REUSEADDR, which std sets: with it, 127.0.0.1 binds while another program holds the port on every address.
 fn port_free(port: u16) -> bool {
-    std::net::TcpListener::bind(("127.0.0.1", port)).is_ok()
+    let v4 = libc::sockaddr_in {
+        sin_len: size_of::<libc::sockaddr_in>() as u8,
+        sin_family: libc::AF_INET as u8,
+        sin_port: port.to_be(),
+        sin_addr: libc::in_addr { s_addr: libc::INADDR_ANY },
+        sin_zero: [0; 8],
+    };
+    let v6 = libc::sockaddr_in6 { sin6_len: size_of::<libc::sockaddr_in6>() as u8, sin6_family: libc::AF_INET6 as u8, sin6_port: port.to_be(), ..unsafe { std::mem::zeroed() } };
+    binds(libc::AF_INET, (&raw const v4).cast(), size_of_val(&v4)) != Some(false) && binds(libc::AF_INET6, (&raw const v6).cast(), size_of_val(&v6)) != Some(false)
+}
+
+/// `None` when the system has no such sockets.
+fn binds(family: i32, addr: *const libc::sockaddr, len: usize) -> Option<bool> {
+    let fd = unsafe { libc::socket(family, libc::SOCK_STREAM, 0) };
+    if fd < 0 {
+        return None;
+    }
+    let _close = unsafe { std::os::fd::OwnedFd::from_raw_fd(fd) };
+    Some(unsafe { libc::bind(fd, addr, len as libc::socklen_t) } == 0)
 }
 
 /// What a workspace holds before git makes it: its folder, Compose project and ports.
@@ -966,6 +986,18 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_port_another_program_holds_on_every_address_is_not_free() {
+        let any = std::net::TcpListener::bind("0.0.0.0:0").unwrap();
+        let port = any.local_addr().unwrap().port();
+        assert!(!port_free(port));
+        drop(any);
+        let local = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        assert!(!port_free(local.local_addr().unwrap().port()));
+        drop(local);
+        assert!(port_free(port));
+    }
+
+    #[test]
     fn ports_start_at_thirty_thousand() {
         assert_eq!(allocate(&BTreeSet::new(), 10, |_| true), Some((30000..30010).collect::<Vec<u16>>()));
     }
@@ -1051,7 +1083,10 @@ pub(crate) mod tests {
     #[ignore]
     fn sets_up_any_compose_project_on_its_own() {
         let t = Scratch::new("docker");
-        let repo = t.join("shop");
+        // Its own Compose project names and ports: the owner's projects and workspaces may be running.
+        let repo = t.join(format!("pa-shop-{}", std::process::id()));
+        let free = || std::net::TcpListener::bind("127.0.0.1:0").unwrap().local_addr().unwrap().port();
+        let (pg, web) = (free(), free());
         fs::create_dir_all(&repo).unwrap();
         run_git(&repo, &["init", "-q"]);
         let compose = |extra: &str| format!(r#"services:
@@ -1064,11 +1099,11 @@ pub(crate) mod tests {
       interval: 1s
       retries: 30
     ports:
-      - ${{PG_PORT:-15432}}:5432
+      - ${{PG_PORT:-{pg}}}:5432
   web:
     build: .
     ports:
-      - "${{WEB_PORT:-18080}}:8000"
+      - "${{WEB_PORT:-{web}}}:8000"
     volumes:
       - .:/srv
     depends_on:
@@ -1091,16 +1126,12 @@ pub(crate) mod tests {
             let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
             (out.status.success(), text)
         };
-        // Left by a run that failed: its project names are fixed.
-        for project in ["shop", "shop-a", "shop-b"] {
-            sh(&repo, &format!("docker compose -p {project} down -v --remove-orphans"), vec![]);
-        }
         let (ok, out) = sh(&repo, "docker compose up -d --build --wait db web && docker compose exec -T db psql -U postgres -c 'create table kept (x int)' -c 'insert into kept values (7)'", vec![]);
         assert!(ok, "{out}");
         fs::write(repo.join("version"), "new").unwrap();
         run_git(&repo, &["commit", "-qam", "2"]);
 
-        let taken = std::cell::RefCell::new(BTreeSet::new());
+        let taken = std::cell::RefCell::new((FIRST_PORT..36000).collect::<BTreeSet<u16>>());
         let run = |name: &str| {
             let (config, warnings) = config(&repo, &repo).unwrap();
             let (wt, notes) = create(reserve(&repo, name, &config, &taken.borrow()).unwrap(), None, &config).unwrap();
