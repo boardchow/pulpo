@@ -36,6 +36,7 @@ const INPUT: usize = 256;
 const FRAME: Duration = Duration::from_millis(16);
 const MAX_SOCKET_PATH: usize = 103;
 
+/// A Pulpo started in its own terminal must not attach to the server that owns that terminal.
 pub fn dir() -> PathBuf {
     paths::state_dir().join(if std::env::var_os("PULPO_DESKTOP_TAB").is_some() { "server-nested" } else { "server" })
 }

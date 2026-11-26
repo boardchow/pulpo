@@ -112,6 +112,7 @@ pub fn serve_command(state: &Path, path: &str) -> Command {
     tool(state, "login-shell", &format!("export PATH=\"{}:$PATH\"\n{interactive}\nexec /bin/sh -c \"$4\"", state.join("login-bin").display()));
     let mut cmd = Command::new(env!("CARGO_BIN_EXE_pulpo-desktop"));
     cmd.arg("serve")
+        .env_remove("PULPO_DESKTOP_TAB")
         .env("HOME", state.join("home"))
         .env("XDG_STATE_HOME", state.join("state"))
         .env("XDG_CONFIG_HOME", state.join("config"))
