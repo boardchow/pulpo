@@ -9,10 +9,12 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 
 use crate::proto::{self, Frame, ToClient, ToServer};
+use crate::screen::Screen;
 use crate::server;
 
 pub enum Event {
     Message(ToClient),
+    Screen(u32, Screen),
     Gone,
 }
 
@@ -37,6 +39,18 @@ impl Link {
             }
             #[cfg(feature = "test-support")]
             Sink::Recorder(sent) => sent.lock().unwrap().push(message.clone()),
+        }
+    }
+
+    pub fn input(&self, id: u32, bytes: &[u8]) {
+        match &self.0 {
+            Sink::Socket(stream) => {
+                if let Ok(mut stream) = stream.lock() {
+                    let _ = stream.write_all(&proto::input(id, bytes));
+                }
+            }
+            #[cfg(feature = "test-support")]
+            Sink::Recorder(_) => {}
         }
     }
 }
@@ -72,10 +86,13 @@ pub fn connect(on_event: impl Fn(Event) + Send + 'static) -> Result<Link> {
     let mut reader = stream;
     std::thread::spawn(move || {
         while let Ok(frame) = proto::read_frame(&mut reader) {
-            if let Frame::Json(json) = frame
-                && let Ok(message) = serde_json::from_slice(&json)
-            {
-                on_event(Event::Message(message));
+            let event = match frame {
+                Frame::Json(json) => serde_json::from_slice(&json).ok().map(Event::Message),
+                Frame::Output(id, json) => serde_json::from_slice(&json).ok().map(|screen| Event::Screen(id, screen)),
+                Frame::Input(..) => None,
+            };
+            if let Some(event) = event {
+                on_event(event);
             }
         }
         on_event(Event::Gone);

@@ -86,15 +86,18 @@ fn layer(login: impl IntoIterator<Item = (String, String)>, workspace: Vec<(Stri
     env
 }
 
+pub fn env(workspace: Vec<(String, String)>) -> Vec<(String, String)> {
+    layer(LOGIN.get().cloned().unwrap_or_else(current_env), workspace)
+}
+
 /// In its own process group, so it outlives the server.
 pub fn run(script: &str, dir: &Path, workspace: Vec<(String, String)>, log: &Path) -> io::Result<Child> {
     let out = File::options().create(true).append(true).open(log)?;
-    let login = LOGIN.get().cloned().unwrap_or_else(current_env);
     Command::new("sh")
         .args(["-c", script])
         .current_dir(dir)
         .env_clear()
-        .envs(layer(login, workspace))
+        .envs(env(workspace))
         .stdin(Stdio::null())
         .stdout(out.try_clone()?)
         .stderr(out)

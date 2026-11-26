@@ -8,8 +8,14 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use pulpo_server::proto::{self, Frame, ToClient, ToServer};
+use pulpo_server::screen::Screen;
 
 pub struct Conn(UnixStream);
+
+pub enum Got {
+    Message(ToClient),
+    Screen(u32, Screen),
+}
 
 impl Conn {
     pub fn open(sock: &Path) -> Conn {
@@ -32,20 +38,55 @@ impl Conn {
         self.0.write_all(&proto::encode(message)).unwrap();
     }
 
+    pub fn wait_at_most(&mut self, limit: Duration) {
+        self.0.set_read_timeout(Some(limit)).unwrap();
+    }
+
+    pub fn input(&mut self, id: u32, bytes: &[u8]) {
+        use std::io::Write;
+        self.0.write_all(&proto::input(id, bytes)).unwrap();
+    }
+
     pub fn hung_up(&mut self) {
         while proto::read_frame(&mut self.0).is_ok() {}
     }
 
-    pub fn until(&mut self, pred: impl Fn(&ToClient) -> bool) -> ToClient {
+    pub fn next(&mut self) -> Got {
         loop {
-            if let Frame::Json(json) = proto::read_frame(&mut self.0).expect("the server hung up") {
-                let message = serde_json::from_slice(&json).unwrap();
-                if pred(&message) {
-                    return message;
-                }
+            match proto::read_frame(&mut self.0).expect("the server hung up") {
+                Frame::Json(json) => return Got::Message(serde_json::from_slice(&json).unwrap()),
+                Frame::Output(id, json) => return Got::Screen(id, serde_json::from_slice(&json).unwrap()),
+                Frame::Input(..) => {}
             }
         }
     }
+
+    pub fn until(&mut self, pred: impl Fn(&ToClient) -> bool) -> ToClient {
+        loop {
+            if let Got::Message(message) = self.next()
+                && pred(&message)
+            {
+                return message;
+            }
+        }
+    }
+
+    pub fn screen_until(&mut self, id: u32, limit: Duration, pred: impl Fn(&Screen) -> bool) -> Screen {
+        let started = Instant::now();
+        loop {
+            assert!(started.elapsed() < limit, "no such screen within {limit:?}");
+            if let Got::Screen(i, screen) = self.next()
+                && i == id
+                && pred(&screen)
+            {
+                return screen;
+            }
+        }
+    }
+}
+
+pub fn text(screen: &Screen) -> String {
+    screen.lines.iter().map(|l| l.runs.iter().map(|r| r.text.as_str()).collect::<String>() + "\n").collect()
 }
 
 // Socket paths are limited to 104 bytes, so not the usual temp dir.
@@ -61,11 +102,12 @@ pub fn serve(state: &Path) -> Child {
     serve_with_path(state, &format!("{}:{}", state.join("bin").display(), std::env::var("PATH").unwrap_or_default()))
 }
 
-/// Its login shell is a stand-in that adds `<state>/login-bin` to the server's PATH.
+/// Its login shell is a stand-in that adds `<state>/login-bin` to the server's PATH; with only `-l`, an interactive sh.
 pub fn serve_with_path(state: &Path, path: &str) -> Child {
     let log = File::options().create(true).append(true).open(state.join("server.log")).unwrap();
     let shell = state.join("login-shell");
-    tool(state, "login-shell", &format!("PATH=\"{}:$PATH\" exec /bin/sh -c \"$4\"", state.join("login-bin").display()));
+    let interactive = "[ $# = 1 ] && PS1='pulpo$ ' BASH_SILENCE_DEPRECATION_WARNING=1 exec /bin/sh -i";
+    tool(state, "login-shell", &format!("export PATH=\"{}:$PATH\"\n{interactive}\nexec /bin/sh -c \"$4\"", state.join("login-bin").display()));
     Command::new(env!("CARGO_BIN_EXE_pulpo-desktop"))
         .arg("serve")
         .env("HOME", state.join("home"))
@@ -78,6 +120,17 @@ pub fn serve_with_path(state: &Path, path: &str) -> Child {
         .stderr(log)
         .spawn()
         .unwrap()
+}
+
+/// Terminals keep a server running: a failed test must not leave it and its shells behind.
+pub struct KillOnPanic(pub u32);
+
+impl Drop for KillOnPanic {
+    fn drop(&mut self) {
+        if std::thread::panicking() {
+            let _ = Command::new("kill").args(["-9", &self.0.to_string()]).status();
+        }
+    }
 }
 
 pub fn tool(dir: &Path, name: &str, body: &str) {

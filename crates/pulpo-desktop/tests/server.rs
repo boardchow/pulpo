@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use pulpo_server::proto::{ToClient, ToServer};
+use pulpo_server::proto::{self, ToClient, ToServer};
 use pulpo_server::workspaces::{Kind, Phase, Workspace};
 
 #[test]
@@ -12,7 +12,7 @@ fn lists_workspaces_on_hello_and_exits_when_idle() {
     let state = common::state();
     let mut server = common::serve(&state);
     let mut conn = common::Conn::open(&common::sock(&state));
-    assert!(matches!(conn.until(|m| matches!(m, ToClient::Hello { .. })), ToClient::Hello { protocol: 1, .. }));
+    assert!(matches!(conn.until(|m| matches!(m, ToClient::Hello { .. })), ToClient::Hello { protocol: proto::PROTOCOL, .. }));
     assert_eq!(conn.until(|m| matches!(m, ToClient::Workspaces { .. })), ToClient::Workspaces { list: vec![] });
     drop(conn);
     assert!(server.wait().unwrap().success());
@@ -272,7 +272,7 @@ fn a_failing_upgrade_says_so_and_carries_on() {
     assert!(message.contains("could not upgrade"), "{message}");
     assert!(server.try_wait().unwrap().is_none());
     assert!(!state.join("state/pulpo-desktop/server/upgrade.json").exists());
-    conn.send(&ToServer::Hello { protocol: 1 });
+    conn.send(&ToServer::Hello { protocol: proto::PROTOCOL });
     assert!(matches!(conn.until(|m| matches!(m, ToClient::Hello { .. })), ToClient::Hello { pid, .. } if pid == server.id()));
     wait_for(&mut conn, |w| w.phase == Phase::Ready);
     stop(server, conn, &state);
@@ -375,5 +375,147 @@ fn deletes_a_workspace_whose_repository_is_gone() {
     wait_for_none(&mut conn);
     assert!(!ws.root.exists());
     assert!(state.join("home/.pulpo-desktop/workspaces/shop").is_dir());
+    stop(server, conn, &state);
+}
+
+fn folder(conn: &mut common::Conn, state: &Path) -> Workspace {
+    let repo = state.join("code/shop");
+    std::fs::create_dir_all(&repo).unwrap();
+    common::git(&repo, &["init", "-q"]);
+    conn.send(&ToServer::Create { repo, name: String::new(), branch: None, isolated: false });
+    wait_for(conn, |w| w.kind == Kind::Folder)
+}
+
+fn spawn(conn: &mut common::Conn, workspace: u64) -> u32 {
+    conn.send(&ToServer::Spawn { workspace, rows: 10, cols: 40 });
+    let ToClient::Spawned { id, .. } = conn.until(|m| matches!(m, ToClient::Spawned { workspace: w, .. } if *w == workspace)) else { unreachable!() };
+    conn.send(&ToServer::Watch { ids: vec![id] });
+    id
+}
+
+fn terminals_gone(conn: &mut common::Conn, ids: &[u32]) {
+    conn.until(|m| matches!(m, ToClient::Terminals { list } if !list.iter().any(|t| ids.contains(&t.id))));
+}
+
+fn close(conn: &mut common::Conn, ids: &[u32]) {
+    for &id in ids {
+        conn.send(&ToServer::Close { id });
+    }
+    terminals_gone(conn, ids);
+}
+
+fn prompt(screen: &pulpo_server::screen::Screen) -> bool {
+    common::text(screen).lines().any(|l| l.trim_end() == "pulpo$")
+}
+
+#[test]
+fn runs_a_shell_in_the_workspace_and_streams_its_screen() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    conn.send(&ToServer::Spawn { workspace: ws.id, rows: 10, cols: 40 });
+    let ToClient::Terminals { list } = conn.until(|m| matches!(m, ToClient::Terminals { list } if !list.is_empty())) else { unreachable!() };
+    let ToClient::Spawned { id, .. } = conn.until(|m| matches!(m, ToClient::Spawned { .. })) else { unreachable!() };
+    conn.send(&ToServer::Watch { ids: vec![id] });
+    assert_eq!((list[0].id, list[0].workspace, &list[0].cwd, &list[0].tag), (id, ws.id, &ws.root, &format!("{}-{id}", server.id())));
+    conn.input(id, b"echo pulpo-$((40+2)) $(basename $PWD)\r");
+    let screen = conn.screen_until(id, Duration::from_secs(5), |s| common::text(s).contains("pulpo-42"));
+    assert!(common::text(&screen).contains("pulpo-42 shop"), "{}", common::text(&screen));
+    conn.input(id, b"exit\r");
+    terminals_gone(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn a_flood_of_output_stays_bounded_and_stops_on_ctrl_c() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    conn.screen_until(id, Duration::from_secs(5), prompt);
+    conn.input(id, b"yes\r");
+    let started = Instant::now();
+    let mut frames = 0;
+    while started.elapsed() < Duration::from_secs(3) {
+        if let common::Got::Screen(i, _) = conn.next()
+            && i == id
+        {
+            frames += 1;
+        }
+    }
+    let rss = std::process::Command::new("ps").args(["-o", "rss=", "-p", &server.id().to_string()]).output().unwrap();
+    let kb: u64 = String::from_utf8_lossy(&rss.stdout).trim().parse().unwrap();
+    assert!((10..=3 * 70).contains(&frames), "{frames} frames in 3 s");
+    assert!(kb < 200 * 1024, "the server grew to {} MB", kb / 1024);
+    conn.input(id, b"\x03");
+    conn.screen_until(id, Duration::from_secs(5), prompt);
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn closing_escalates_until_the_program_is_gone() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    conn.input(id, b"trap '' INT; sleep 1000\r");
+    let running = || std::process::Command::new("pgrep").args(["-f", "sleep 1000"]).output().unwrap().status.success();
+    let started = Instant::now();
+    while !running() {
+        assert!(started.elapsed() < Duration::from_secs(5), "sleep never started");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    let started = Instant::now();
+    conn.wait_at_most(Duration::from_secs(25));
+    close(&mut conn, &[id]);
+    assert!(started.elapsed() < Duration::from_secs(25), "{:?}", started.elapsed());
+    assert!(!running(), "sleep 1000 outlived its terminal");
+    stop(server, conn, &state);
+}
+
+#[test]
+fn a_reconnected_app_gets_the_current_screen() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    conn.input(id, b"for i in $(seq 1 50); do echo line$i; sleep 0.05; done\r");
+    std::thread::sleep(Duration::from_millis(500));
+    drop(conn);
+    let mut conn = common::Conn::open(&common::sock(&state));
+    conn.until(|m| matches!(m, ToClient::Terminals { list } if list.iter().any(|t| t.id == id)));
+    conn.send(&ToServer::Watch { ids: vec![id] });
+    let common::Got::Screen(i, first) = (loop {
+        if let got @ common::Got::Screen(..) = conn.next() {
+            break got;
+        }
+    }) else { unreachable!() };
+    assert!(i == id && first.full);
+    assert!(common::text(&first).contains("line"), "{}", common::text(&first));
+    conn.screen_until(id, Duration::from_secs(5), |s| common::text(s).lines().any(|l| l.trim_end() == "line50"));
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn deleting_a_workspace_closes_its_terminals_first() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    conn.send(&ToServer::Delete { id: ws.id });
+    terminals_gone(&mut conn, &[id]);
+    wait_for_none(&mut conn);
     stop(server, conn, &state);
 }

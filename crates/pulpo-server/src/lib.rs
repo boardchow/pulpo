@@ -9,6 +9,7 @@ pub mod repos;
 pub mod screen;
 pub mod scripts;
 pub mod server;
+pub mod stopping;
 pub mod terminal;
 pub mod workspaces;
 pub mod worktree;

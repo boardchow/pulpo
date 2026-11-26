@@ -1,22 +1,24 @@
 use std::convert::Infallible;
 use std::fs::{self, File};
-use std::io::{self, Write};
-use std::os::fd::{AsRawFd, FromRawFd, RawFd};
+use std::io::{self, Read, Write};
+use std::os::fd::{AsRawFd, FromRawFd, OwnedFd, RawFd};
 use std::os::unix::fs::PermissionsExt;
 use std::os::unix::net::{UnixListener, UnixStream};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender, SyncSender, TrySendError};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TrySendError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::proto::{self, Frame, ToClient, ToServer};
+use crate::proto::{self, Frame, TermInfo, ToClient, ToServer};
+use crate::stopping::Stopping;
+use crate::terminal::Terminal;
 use crate::workspaces::{self, Phase, Workspace};
 use crate::worktree::{self, Worktree};
-use crate::{paths, projects, scripts};
+use crate::{paths, projects, pty, screen, scripts};
 
 /// Bumped when `Resume` changes so that an older server can't read it.
 const RESUME: u32 = 1;
@@ -24,6 +26,10 @@ const RESUME: u32 = 1;
 const IDLE: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_millis(250);
 const BACKLOG: usize = 4096;
+/// Output chunks in flight; when full, a program printing faster waits, as in any terminal.
+const OUTPUT: usize = 64;
+const INPUT: usize = 256;
+const FRAME: Duration = Duration::from_millis(16);
 const MAX_SOCKET_PATH: usize = 103;
 
 pub fn dir() -> PathBuf {
@@ -41,11 +47,13 @@ enum Event {
     Reserved,
     Made(u64, Result<Box<(Workspace, Vec<String>)>, String>),
     Stopped(u64, u64),
+    Output(u32, Vec<u8>),
+    Eof(u32),
 }
 
 /// Ends the creation even when its thread panics: `creating` must come back to zero.
 struct Creation {
-    tx: Sender<Event>,
+    tx: SyncSender<Event>,
     client: u64,
     reserved: Option<u64>,
     made: Option<Result<Box<(Workspace, Vec<String>)>, String>>,
@@ -67,12 +75,42 @@ struct Client {
     id: u64,
     frames: SyncSender<Vec<u8>>,
     stream: UnixStream,
+    watching: Vec<u32>,
+}
+
+struct Live {
+    terminal: Terminal,
+    /// Written by its own thread: a program that doesn't read would otherwise block every terminal.
+    input: SyncSender<Vec<u8>>,
+    dirty: bool,
+    framed: Instant,
+    eof: bool,
+    exited: Option<Instant>,
+    stopping: Option<Stopping>,
+}
+
+impl Live {
+    fn info(&self) -> TermInfo {
+        let t = &self.terminal;
+        TermInfo { id: t.id, tag: t.tag.clone(), workspace: t.workspace, title: t.title.clone(), cwd: t.cwd.clone(), working: false, unread: t.unread }
+    }
+
+    fn close(&mut self) {
+        self.stopping.get_or_insert_with(|| Stopping::new(&self.terminal.pty));
+    }
 }
 
 struct Server {
     clients: Vec<Client>,
     next_client: u64,
-    events: Sender<Event>,
+    terminals: Vec<Live>,
+    next_terminal: u32,
+    /// The terminals last sent to the apps.
+    sent: Vec<TermInfo>,
+    /// Client and workspace id: deleted once its terminals are gone.
+    deleting: Vec<(u64, u64)>,
+    wake: (OwnedFd, OwnedFd),
+    events: SyncSender<Event>,
     idle_since: Instant,
     idle: Duration,
     /// Workspace id and pid: still children after an upgrade, so reaped with `waitpid`.
@@ -127,7 +165,7 @@ fn start() -> Result<()> {
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     scripts::capture_login_env();
     eprintln!("pulpo-desktop server started, pid {}", std::process::id());
-    let (mut server, rx) = Server::new(lock, listener);
+    let (mut server, rx) = Server::new(lock, listener)?;
     server.serve(&rx);
     Ok(())
 }
@@ -144,7 +182,7 @@ fn resume(file: &Path) -> Result<()> {
     set_cloexec(lock.as_raw_fd(), true)?;
     set_cloexec(listener.as_raw_fd(), true)?;
     scripts::capture_login_env();
-    let (mut server, rx) = Server::new(lock, listener);
+    let (mut server, rx) = Server::new(lock, listener)?;
     server.scripts = saved.scripts;
     eprintln!("pulpo-desktop server upgraded, pid {}, {} script(s) kept", std::process::id(), server.scripts.len());
     server.serve(&rx);
@@ -160,8 +198,8 @@ fn read_resume(file: &Path) -> Result<Resume> {
 }
 
 impl Server {
-    fn new(lock: File, listener: UnixListener) -> (Server, Receiver<Event>) {
-        let (tx, rx) = mpsc::channel();
+    fn new(lock: File, listener: UnixListener) -> Result<(Server, Receiver<Event>)> {
+        let (tx, rx) = mpsc::sync_channel(OUTPUT);
         let fd = listener.as_raw_fd();
         let accept_tx = tx.clone();
         std::thread::spawn(move || {
@@ -175,6 +213,11 @@ impl Server {
         let server = Server {
             clients: Vec::new(),
             next_client: 1,
+            terminals: Vec::new(),
+            next_terminal: 1,
+            sent: Vec::new(),
+            deleting: Vec::new(),
+            wake: pipe()?,
             events: tx,
             idle_since: Instant::now(),
             idle,
@@ -187,7 +230,7 @@ impl Server {
             listener: fd,
             upgrade: None,
         };
-        (server, rx)
+        Ok((server, rx))
     }
 
     fn serve(&mut self, rx: &Receiver<Event>) {
@@ -197,8 +240,9 @@ impl Server {
     }
 
     fn run(&mut self, rx: &Receiver<Event>) {
+        let mut housekept = Instant::now();
         loop {
-            match rx.recv_timeout(TICK) {
+            match rx.recv_timeout(self.next_frame().unwrap_or(TICK)) {
                 Ok(event) => self.handle(event),
                 Err(RecvTimeoutError::Timeout) => {}
                 Err(RecvTimeoutError::Disconnected) => return,
@@ -216,9 +260,21 @@ impl Server {
                 eprintln!("upgrade to {} failed: {error:#}", exe.display());
                 self.send(client, &ToClient::Error { message: format!("the Pulpo app server could not upgrade: {error:#}") });
             }
-            self.reap();
-            self.watch();
-            if !self.clients.is_empty() || !self.scripts.is_empty() || self.creating > 0 || !self.stopping.is_empty() || self.orphans > 0 {
+            if housekept.elapsed() >= TICK {
+                self.reap();
+                self.watch();
+                self.reap_terminals();
+                housekept = Instant::now();
+            }
+            self.frames();
+            self.push_terminals();
+            if !self.clients.is_empty()
+                || !self.terminals.is_empty()
+                || !self.scripts.is_empty()
+                || self.creating > 0
+                || !self.stopping.is_empty()
+                || self.orphans > 0
+            {
                 self.idle_since = Instant::now();
             } else if self.idle_since.elapsed() >= self.idle {
                 return;
@@ -234,7 +290,26 @@ impl Server {
                 Ok(request) => self.request(client, request),
                 Err(e) => self.send(client, &ToClient::Error { message: format!("bad request: {e}") }),
             },
-            Event::Request(_, Frame::Output(..) | Frame::Input(..)) => {}
+            Event::Request(_, Frame::Input(id, bytes)) => {
+                if let Some(t) = self.live(id) {
+                    let _ = t.input.try_send(bytes);
+                }
+            }
+            Event::Request(_, Frame::Output(..)) => {}
+            Event::Output(id, bytes) => {
+                if let Some(t) = self.live(id) {
+                    let reply = t.terminal.feed(&bytes);
+                    if !reply.is_empty() {
+                        let _ = t.input.try_send(reply);
+                    }
+                    t.dirty = true;
+                }
+            }
+            Event::Eof(id) => {
+                if let Some(t) = self.live(id) {
+                    t.eof = true;
+                }
+            }
             Event::Reserved => self.broadcast(),
             Event::Made(client, made) => {
                 self.creating -= 1;
@@ -268,6 +343,31 @@ impl Server {
                 // An app that speaks another protocol only gets to upgrade.
                 if protocol == proto::PROTOCOL {
                     self.send(client, &ToClient::Workspaces { list: workspaces::all() });
+                    self.send(client, &ToClient::Terminals { list: self.terminals.iter().map(Live::info).collect() });
+                }
+            }
+            ToServer::Spawn { workspace, rows, cols } => match self.spawn(workspace, rows, cols) {
+                Ok(id) => {
+                    self.push_terminals();
+                    self.send(client, &ToClient::Spawned { workspace, id });
+                }
+                Err(e) => self.send(client, &ToClient::Error { message: format!("could not start a terminal: {e:#}") }),
+            },
+            ToServer::Resize { id, rows, cols } => {
+                if let Some(i) = self.terminals.iter().position(|t| t.terminal.id == id) {
+                    self.terminals[i].terminal.resize(rows, cols);
+                    self.frame(i, true);
+                }
+            }
+            ToServer::Close { id } => {
+                if let Some(t) = self.live(id) {
+                    t.close();
+                }
+            }
+            ToServer::Watch { ids } => self.watch_screens(client, ids),
+            ToServer::Seen { id } => {
+                if let Some(t) = self.live(id) {
+                    t.terminal.unread = false;
                 }
             }
             ToServer::Upgrade { exe } => self.upgrade = Some((client, exe)),
@@ -305,6 +405,13 @@ impl Server {
             ToServer::Rename { id, label } => workspaces::rename(id, &label)?,
             ToServer::Delete { id } => {
                 let ws = find(id)?;
+                if self.terminals.iter().any(|t| t.terminal.workspace == id) {
+                    self.terminals.iter_mut().filter(|t| t.terminal.workspace == id).for_each(Live::close);
+                    if !self.deleting.contains(&(client, id)) {
+                        self.deleting.push((client, id));
+                    }
+                    return Ok(());
+                }
                 let tracked = self.scripts.iter().position(|(s, _)| *s == id);
                 match (&ws.worktree, &ws.phase) {
                     (_, Phase::Creating { .. }) => bail!("Workspace {} is still being created: wait for it to finish.", ws.label),
@@ -322,7 +429,7 @@ impl Server {
                     (None, _) => workspaces::forget(id)?,
                 }
             }
-            ToServer::Hello { .. } | ToServer::Upgrade { .. } => {}
+            _ => {}
         }
         Ok(())
     }
@@ -433,8 +540,107 @@ impl Server {
         Err(error.into())
     }
 
+    fn spawn(&mut self, workspace: u64, rows: u16, cols: u16) -> Result<u32> {
+        let ws = workspaces::all().into_iter().find(|w| w.id == workspace).with_context(|| format!("no workspace {workspace}"))?;
+        let id = self.next_terminal;
+        let tag = format!("{}-{id}", std::process::id());
+        let mut env = scripts::env(ws.worktree.as_ref().map(worktree::env).unwrap_or_default());
+        // Don't let programs assume the features of the terminal the server was started from.
+        env.retain(|(k, _)| !k.starts_with("TERM_PROGRAM"));
+        env.extend([("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("PULPO_DESKTOP_TAB", &tag)].map(|(k, v)| (k.to_string(), v.to_string())));
+        let shell = env.iter().find(|(k, _)| k == "SHELL").map_or_else(|| "/bin/zsh".to_string(), |(_, v)| v.clone());
+        let inherited: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).filter(|k| !env.iter().any(|(e, _)| e == k)).collect();
+        let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+        let unset: Vec<&str> = inherited.iter().map(String::as_str).collect();
+        let pty = pty::spawn(&shell, &["-l".into()], &ws.root, &env, &unset, (rows, cols))?;
+        let input = writer(&pty.master)?;
+        reader(id, &pty.master, self.wake.0.as_raw_fd(), self.events.clone())?;
+        self.next_terminal += 1;
+        let terminal = Terminal::new(id, tag, workspace, ws.root, pty, rows, cols);
+        self.terminals.push(Live { terminal, input, dirty: false, framed: Instant::now(), eof: false, exited: None, stopping: None });
+        Ok(id)
+    }
+
+    fn live(&mut self, id: u32) -> Option<&mut Live> {
+        self.terminals.iter_mut().find(|t| t.terminal.id == id)
+    }
+
+    fn watched(&self, id: u32) -> bool {
+        self.clients.iter().any(|c| c.watching.contains(&id))
+    }
+
+    fn watch_screens(&mut self, client: u64, ids: Vec<u32>) {
+        let Some(c) = self.clients.iter_mut().find(|c| c.id == client) else { return };
+        let new: Vec<u32> = ids.iter().copied().filter(|id| !c.watching.contains(id)).collect();
+        c.watching = ids;
+        for id in new {
+            if let Some(i) = self.terminals.iter().position(|t| t.terminal.id == id) {
+                self.frame(i, true);
+            }
+        }
+    }
+
+    fn next_frame(&self) -> Option<Duration> {
+        self.terminals.iter().filter(|t| t.dirty && self.watched(t.terminal.id)).map(|t| FRAME.saturating_sub(t.framed.elapsed())).min()
+    }
+
+    fn frames(&mut self) {
+        for i in 0..self.terminals.len() {
+            let t = &self.terminals[i];
+            if t.dirty && t.framed.elapsed() >= FRAME && self.watched(t.terminal.id) {
+                self.frame(i, false);
+            }
+        }
+    }
+
+    /// To every app watching it: a full frame resets the damage the others would otherwise miss.
+    fn frame(&mut self, i: usize, full: bool) {
+        let t = &mut self.terminals[i];
+        let id = t.terminal.id;
+        // shortcut: JSON frames grow large under heavy output, move to a compact binary encoding if profiling shows the need.
+        let json = serde_json::to_vec(&screen::screen(t.terminal.term_mut(), full)).expect("screens always serialize");
+        (t.dirty, t.framed) = (false, Instant::now());
+        let frame = proto::output(id, &json);
+        for c in (0..self.clients.len()).rev() {
+            if self.clients[c].watching.contains(&id) {
+                self.deliver(c, frame.clone());
+            }
+        }
+    }
+
+    /// Waits on the shell, not only for EOF: a background job can keep the terminal open after its shell exits.
+    fn reap_terminals(&mut self) {
+        self.terminals.retain_mut(|t| {
+            if let Some(stopping) = &mut t.stopping
+                && !stopping.advance(&mut t.terminal.pty)
+            {
+                t.stopping = None;
+            }
+            if t.exited.is_none() && t.terminal.pty.exited() {
+                t.exited = Some(Instant::now());
+            }
+            t.stopping.is_some() || t.exited.is_none_or(|at| !t.eof && at.elapsed() < Duration::from_secs(1))
+        });
+        self.push_terminals();
+        let ready: Vec<(u64, u64)> = self.deleting.extract_if(.., |(_, ws)| !self.terminals.iter().any(|t| t.terminal.workspace == *ws)).collect();
+        for (client, id) in ready {
+            self.request(client, ToServer::Delete { id });
+        }
+    }
+
+    fn push_terminals(&mut self) {
+        let list: Vec<TermInfo> = self.terminals.iter().map(Live::info).collect();
+        if list != self.sent {
+            self.sent = list.clone();
+            self.send_all(proto::encode(&ToClient::Terminals { list }));
+        }
+    }
+
     fn broadcast(&mut self) {
-        let frame = proto::encode(&ToClient::Workspaces { list: workspaces::all() });
+        self.send_all(proto::encode(&ToClient::Workspaces { list: workspaces::all() }));
+    }
+
+    fn send_all(&mut self, frame: Vec<u8>) {
         for i in (0..self.clients.len()).rev() {
             self.deliver(i, frame.clone());
         }
@@ -461,7 +667,7 @@ impl Server {
             }
             let _ = tx.send(Event::Disconnected(id));
         });
-        self.clients.push(Client { id, frames, stream });
+        self.clients.push(Client { id, frames, stream, watching: Vec::new() });
     }
 
     fn send(&mut self, client: u64, message: &ToClient) {
@@ -488,6 +694,64 @@ fn stop(pid: i32) {
     }
     unsafe { libc::kill(-pid, libc::SIGKILL) };
     unsafe { libc::waitpid(pid, std::ptr::null_mut(), 0) };
+}
+
+fn reader(id: u32, master: &File, wake: RawFd, tx: SyncSender<Event>) -> io::Result<()> {
+    let mut master = master.try_clone()?;
+    std::thread::spawn(move || {
+        let mut buf = [0u8; 16 * 1024];
+        while readable(master.as_raw_fd(), wake) {
+            match master.read(&mut buf) {
+                Ok(n @ 1..) if tx.send(Event::Output(id, buf[..n].to_vec())).is_ok() => {}
+                _ => {
+                    let _ = tx.send(Event::Eof(id));
+                    return;
+                }
+            }
+        }
+    });
+    Ok(())
+}
+
+fn writer(master: &File) -> io::Result<SyncSender<Vec<u8>>> {
+    let mut master = master.try_clone()?;
+    let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(INPUT);
+    std::thread::spawn(move || {
+        for bytes in rx {
+            if master.write_all(&bytes).is_err() {
+                return;
+            }
+        }
+    });
+    Ok(tx)
+}
+
+/// `select`, because macOS doesn't support `poll` or kqueue on terminals.
+fn readable(fd: RawFd, wake: RawFd) -> bool {
+    loop {
+        let mut set: libc::fd_set = unsafe { std::mem::zeroed() };
+        unsafe {
+            libc::FD_ZERO(&mut set);
+            libc::FD_SET(fd, &mut set);
+            libc::FD_SET(wake, &mut set);
+        }
+        let n = unsafe { libc::select(fd.max(wake) + 1, &mut set, std::ptr::null_mut(), std::ptr::null_mut(), std::ptr::null_mut()) };
+        if n < 0 && io::Error::last_os_error().kind() == io::ErrorKind::Interrupted {
+            continue;
+        }
+        return n > 0 && !unsafe { libc::FD_ISSET(wake, &set) };
+    }
+}
+
+fn pipe() -> io::Result<(OwnedFd, OwnedFd)> {
+    let mut fds = [0; 2];
+    if unsafe { libc::pipe(fds.as_mut_ptr()) } != 0 {
+        return Err(io::Error::last_os_error());
+    }
+    let (read, write) = unsafe { (OwnedFd::from_raw_fd(fds[0]), OwnedFd::from_raw_fd(fds[1])) };
+    set_cloexec(read.as_raw_fd(), true)?;
+    set_cloexec(write.as_raw_fd(), true)?;
+    Ok((read, write))
 }
 
 fn alive(pid: i32) -> bool {
@@ -558,7 +822,7 @@ mod tests {
         let s = crate::worktree::tests::Scratch::new("creation-panics");
         let repo = s.join("shop");
         let ws = workspaces::add_folder(&repo).unwrap();
-        let (tx, rx) = mpsc::channel();
+        let (tx, rx) = mpsc::sync_channel(1);
         let caught = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut creation = Creation { tx, client: 7, reserved: None, made: None };
             creation.reserved = Some(ws.id);

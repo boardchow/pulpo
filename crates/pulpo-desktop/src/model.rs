@@ -79,6 +79,7 @@ impl Model {
                 }
             }
             Event::Message(ToClient::Error { message }) => window.push_notification(Notification::error(message), cx),
+            Event::Message(ToClient::Terminals { .. } | ToClient::Spawned { .. }) | Event::Screen(..) => {}
             Event::Gone => {
                 self.connected = false;
                 self.link = None;

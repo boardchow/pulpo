@@ -113,7 +113,7 @@ pub fn screen(term: &mut Term<impl EventListener>, full: bool) -> Screen {
             blank_from[p.line] = p.column.0 + 1;
         }
     }
-    let mut was_blank = false;
+    let (mut was_blank, mut current) = (false, 0);
     for cell in content.display_iter {
         let Some(point) = point_to_viewport(offset, cell.point) else {
             continue;
@@ -122,7 +122,10 @@ pub fn screen(term: &mut Term<impl EventListener>, full: bool) -> Screen {
         if flags.intersects(Flags::WIDE_CHAR_SPACER) {
             continue;
         }
-        let Some(line) = lines.iter_mut().find(|l| l.row as usize == point.line) else {
+        while lines.get(current).is_some_and(|l| (l.row as usize) < point.line) {
+            current += 1;
+        }
+        let Some(line) = lines.get_mut(current).filter(|l| l.row as usize == point.line) else {
             continue;
         };
         let wide = flags.contains(Flags::WIDE_CHAR);

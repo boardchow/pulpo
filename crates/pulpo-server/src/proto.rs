@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::workspaces::Workspace;
 
-pub const PROTOCOL: u32 = 1;
+pub const PROTOCOL: u32 = 2;
 const MAX_FRAME: usize = 64 << 20;
 
 const JSON: u8 = 0;
@@ -22,6 +22,11 @@ pub enum ToServer {
     Create { repo: PathBuf, name: String, branch: Option<String>, isolated: bool },
     Delete { id: u64 },
     Rename { id: u64, label: String },
+    Spawn { workspace: u64, rows: u16, cols: u16 },
+    Resize { id: u32, rows: u16, cols: u16 },
+    Close { id: u32 },
+    Watch { ids: Vec<u32> },
+    Seen { id: u32 },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -30,6 +35,19 @@ pub enum ToClient {
     Hello { protocol: u32, pid: u32, exe: PathBuf, built: u64 },
     Workspaces { list: Vec<Workspace> },
     Error { message: String },
+    Terminals { list: Vec<TermInfo> },
+    Spawned { workspace: u64, id: u32 },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct TermInfo {
+    pub id: u32,
+    pub tag: String,
+    pub workspace: u64,
+    pub title: String,
+    pub cwd: PathBuf,
+    pub working: bool,
+    pub unread: bool,
 }
 
 pub enum Frame {
@@ -41,6 +59,14 @@ pub enum Frame {
 pub fn encode(message: &impl Serialize) -> Vec<u8> {
     let json = serde_json::to_vec(message).expect("messages always serialize");
     frame(JSON, &[&json])
+}
+
+pub fn output(id: u32, bytes: &[u8]) -> Vec<u8> {
+    frame(OUTPUT, &[&id.to_be_bytes(), bytes])
+}
+
+pub fn input(id: u32, bytes: &[u8]) -> Vec<u8> {
+    frame(INPUT, &[&id.to_be_bytes(), bytes])
 }
 
 fn frame(kind: u8, parts: &[&[u8]]) -> Vec<u8> {
@@ -86,8 +112,8 @@ mod tests {
     fn frames_round_trip() {
         let hello = ToServer::Hello { protocol: PROTOCOL };
         let mut wire = encode(&hello);
-        wire.extend(frame(OUTPUT, &[&7u32.to_be_bytes(), b"\x1b[31mred"]));
-        wire.extend(frame(INPUT, &[&3u32.to_be_bytes()]));
+        wire.extend(output(7, b"\x1b[31mred"));
+        wire.extend(input(3, b""));
         let mut r = &wire[..];
         let Frame::Json(json) = read_frame(&mut r).unwrap() else { panic!() };
         assert_eq!(serde_json::from_slice::<ToServer>(&json).unwrap(), hello);
