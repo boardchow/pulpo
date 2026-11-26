@@ -255,15 +255,17 @@ resume = ["claude", "--resume", "{session}"]
 
 Fields: `name`, `command`, `args`, optional `env` and `resume`. Package names and flags change; the builder verifies
 the current ones when writing the defaults. Adding an agent is editing this file; no code names an agent. The New
-workspace dialog shows an agent picker once there is more than one.
+workspace page shows an agent picker once there is more than one.
 
 ### Chats (ACP)
 
 The server is the ACP client, using the official `agent-client-protocol` Rust crate. Each workspace has one
-chat, started when the workspace is created.
+chat, started once the workspace is Ready: an isolated one after its setup, so the agent never runs commands
+before the workspace's environment exists. A server started inside one of Pulpo's terminals (a development
+build) starts a chat only when its app first shows it, and its chats don't keep it from exiting when idle.
 
-- The server spawns the agent's command in the workspace's folder, with the workspace's environment, and talks
-  ACP over its stdio. `initialize`, then `session/new` with the workspace folder as `cwd`.
+- The server spawns the agent's command in the workspace's folder, with the environment a terminal of that
+  workspace gets, and talks ACP over its stdio. `initialize`, then `session/new` with the workspace folder as `cwd`.
 - The agent is fixed for the life of the chat. To use another agent, make another workspace.
 - **Agents keep running** for as long as their workspace exists, idle or not (the owner's choice). PR feedback
   reaches them at once. Resuming is only a recovery path, after a reboot or a crash. With agents always
@@ -272,12 +274,16 @@ chat, started when the workspace is created.
   Agents read, write and run commands with their own tools, which they all have; their tool-call updates still
   carry the diffs and output the chat shows. Offering them later is additive.
 - **The transcript** is kept by the server: every prompt and every `session/update` in order, persisted per
-  chat. A window attaching gets it whole and then live updates. History never depends on the adapter.
+  chat. A window attaching gets its newest entries, up to 16 MB, then live updates; older entries stay in the file
+  and the chat starts with "N earlier messages not shown". History never depends on the adapter.
 - **After a reboot or server death**: on next start, chats reattach with `session/resume` when the agent
   advertises it, else `session/load` when it advertises `loadSession`, else the chat shows its transcript read
   only with a "Continue in a new session" button (a new session in the same workspace, the old transcript kept
   above).
 - **Status**, from the protocol:
+  - *starting*: the agent is starting and has no session yet;
+  - *failed*: the agent could not start or exited on its own, with its error, a Retry button and, when the chat
+    has a session, "Continue in a new session";
   - *working*: a prompt turn is running;
   - *waiting*: a permission request is pending;
   - *to read* (magenta): a turn ended and the owner hasn't looked since;
@@ -308,7 +314,7 @@ chat, started when the workspace is created.
 - A composer with:
   - `/` autocompletion of the agent's advertised commands, so the owner's skills are a few keystrokes;
   - `@` to attach a file from the workspace;
-  - images by paste;
+  - images by paste, 5 MB at most each;
   - Enter to send, Shift-Enter for a new line;
   - a stop button while a turn runs (`session/cancel`), also Esc in the composer;
   - a draft kept per workspace, chips included.
