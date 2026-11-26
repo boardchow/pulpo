@@ -3,7 +3,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffParseOptions, DiffSide, DiffState};
+use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffParseError, DiffParseOptions, DiffSide, DiffState};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::list::ListItem;
@@ -33,14 +33,13 @@ pub struct ChangesView {
     error: Option<SharedString>,
     hovered: Option<DiffLinePosition>,
     root: Option<PathBuf>,
-    draft: Option<Draft>,
+    drafts: HashMap<u64, Draft>,
     followed: Vec<Comment>,
     _poll: Option<Task<()>>,
 }
 
 /// A comment being written; a new one has id 0.
 struct Draft {
-    workspace: u64,
     comment: Comment,
     input: Entity<TextareaState>,
     _enter: Subscription,
@@ -51,7 +50,7 @@ impl ChangesView {
         cx.observe(&model, |this, _, cx| this.watch(cx)).detach();
         let state = cx.new(|cx| DiffState::new([], cx));
         let items = cx.new(|cx| TreeState::new(cx));
-        let mut this = Self { model, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, root: None, draft: None, followed: vec![], _poll: None };
+        let mut this = Self { model, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, root: None, drafts: HashMap::new(), followed: vec![], _poll: None };
         this.watch(cx);
         this
     }
@@ -78,28 +77,34 @@ impl ChangesView {
         self.state.update(cx, |state, cx| state.scroll_to_file(path, cx));
     }
 
+    fn draft(&self, cx: &App) -> Option<&Draft> {
+        self.model.read(cx).current.and_then(|id| self.drafts.get(&id))
+    }
+
     fn watch(&mut self, cx: &mut Context<Self>) {
-        let current = self.model.read(cx).current;
-        if self.draft.as_ref().is_some_and(|draft| Some(draft.workspace) != current) {
-            self.draft = None;
-            cx.notify();
-        }
+        let workspaces = &self.model.read(cx).workspaces;
+        self.drafts.retain(|id, _| workspaces.iter().any(|ws| ws.id == *id));
         let root = self.model.read(cx).current().map(|ws| ws.root.clone());
         if root == self.root {
             return;
         }
         self.root = root.clone();
         self.hovered = None;
-        self.draft = None;
-        self.show(String::new(), cx);
+        self.show(String::new(), Ok(vec![]), cx);
         self._poll = root.map(|root| {
             cx.spawn(async move |this, cx| {
                 loop {
                     let at = root.clone();
-                    let patch = cx.background_spawn(async move { changes::patch(&at) }).await;
+                    let (patch, files) = cx
+                        .background_spawn(async move {
+                            let patch = changes::patch(&at);
+                            let files = DiffFile::parse_with(&patch, DiffParseOptions::new().truncated_hunks(true));
+                            (patch, files)
+                        })
+                        .await;
                     let shown = this.update(cx, |this, cx| {
                         this.follow(&patch, cx);
-                        this.show(patch, cx);
+                        this.show(patch, files, cx);
                     });
                     if shown.is_err() {
                         break;
@@ -115,7 +120,7 @@ impl ChangesView {
         if patch == self.patch && list == self.followed {
             return;
         }
-        if let Some(draft) = &mut self.draft {
+        if let Some(draft) = self.model.read(cx).current.and_then(|id| self.drafts.get_mut(&id)) {
             changes::follow(std::slice::from_mut(&mut draft.comment), patch);
         }
         if !list.is_empty() && changes::follow(&mut list, patch) {
@@ -131,20 +136,20 @@ impl ChangesView {
         }
     }
 
-    fn show(&mut self, patch: String, cx: &mut Context<Self>) {
+    fn show(&mut self, patch: String, files: Result<Vec<DiffFile>, DiffParseError>, cx: &mut Context<Self>) {
         if patch == self.patch {
             return;
         }
-        match DiffFile::parse_with(&patch, DiffParseOptions::new().truncated_hunks(true)) {
+        match files {
             Ok(files) => {
                 (self.files, self.error) = (files.len(), None);
                 let items = tree_items("", files.iter().map(|f| f.path().as_ref()).collect());
                 self.items.update(cx, |tree, cx| tree.set_items(items, cx));
-                let hovered = self.hovered.clone();
+                let anchor = self.draft(cx).map(|draft| DiffLinePosition::new(draft.comment.path.clone(), side(&draft.comment), draft.comment.last)).or(self.hovered.clone());
                 self.state.update(cx, |state, cx| {
                     state.set_files(files, cx);
-                    // shortcut: a refresh keeps the hovered line in view, not the exact scroll; fix when DiffState exposes its scroll offset.
-                    if let Some(line) = hovered.filter(|line| state.has_line(line) && !state.is_file_collapsed(line.path())) {
+                    // shortcut: a refresh keeps the draft's or hovered line in view, not the exact scroll; fix when DiffState exposes its scroll offset.
+                    if let Some(line) = anchor.filter(|line| state.has_line(line) && !state.is_file_collapsed(line.path())) {
                         state.scroll_to_line(line, cx);
                     }
                 });
@@ -156,6 +161,9 @@ impl ChangesView {
     }
 
     fn open(&mut self, range: &DiffLineRange, window: &mut Window, cx: &mut Context<Self>) {
+        if self.keeps_draft(window, cx) {
+            return;
+        }
         let (side, first, last) = match range.side() == range.end_side() {
             true => (range.side(), range.start().min(range.end()), range.start().max(range.end())),
             // shortcut: a range across both sides keeps only its line on the new side; take the whole range when the kit exposes the patch lines.
@@ -174,8 +182,18 @@ impl ChangesView {
         self.edit(Comment { id: 0, path: range.path().to_string(), deleted: side == DiffSide::Original, first, last, text: String::new(), code, outdated: false }, window, cx);
     }
 
+    /// Only Esc drops a draft with text in it.
+    fn keeps_draft(&self, window: &mut Window, cx: &mut App) -> bool {
+        let Some(input) = self.draft(cx).map(|draft| draft.input.clone()).filter(|input| !input.read(cx).value().trim().is_empty()) else { return false };
+        input.update(cx, |input, cx| input.focus(window, cx));
+        true
+    }
+
     fn edit(&mut self, comment: Comment, window: &mut Window, cx: &mut Context<Self>) {
         let Some(workspace) = self.model.read(cx).current else { return };
+        if self.keeps_draft(window, cx) {
+            return;
+        }
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true));
         input.update(cx, |input, cx| {
             input.set_value(comment.text.clone(), window, cx);
@@ -186,7 +204,7 @@ impl ChangesView {
                 this.save(window, cx);
             }
         });
-        self.draft = Some(Draft { workspace, comment, input, _enter });
+        self.drafts.insert(workspace, Draft { comment, input, _enter });
         cx.notify();
     }
 
@@ -194,7 +212,7 @@ impl ChangesView {
         self.state.update(cx, |state, cx| state.set_selected_lines(None, cx));
         window.focus(&self.state.focus_handle(cx), cx);
         cx.notify();
-        self.draft.take()
+        self.model.read(cx).current.and_then(|id| self.drafts.remove(&id))
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -305,6 +323,7 @@ impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let count = self.comments(cx).len();
         let offline = self.model.read(cx).link.is_none();
+        let composes = self.model.read(cx).current_chat().is_some_and(crate::composer::composes);
         let bar = (self.root.is_some() && count > 0).then(|| {
             let label = if count == 1 { "1 comment".to_string() } else { format!("{count} comments") };
             h_flex()
@@ -316,7 +335,7 @@ impl Render for ChangesView {
                 .text_size(theme::text())
                 .text_color(cx.theme().muted_foreground)
                 .child(if offline { div().text_color(cx.theme().danger).child(NOT_CONNECTED) } else { div().child(label) })
-                .child(Button::new("send-comments").primary().cursor_pointer().label(format!("Send {count} comment{}", if count == 1 { "" } else { "s" })).on_click(cx.listener(|this, _, _, cx| this.send_all(cx))))
+                .when(composes, |el| el.child(Button::new("send-comments").primary().cursor_pointer().label(format!("Send {count} comment{}", if count == 1 { "" } else { "s" })).on_click(cx.listener(|this, _, _, cx| this.send_all(cx)))))
         });
         let body = self.body(window, cx);
         v_flex().size_full().child(div().flex_1().min_h_0().child(body)).children(bar)
@@ -331,7 +350,7 @@ impl ChangesView {
             let (id, folder) = (entry.item().id.clone(), entry.is_folder());
             let icon = Icon::new(if folder { LucideIcon::Folder } else { LucideIcon::File }).size(theme::icon_size()).text_color(muted);
             let view = view.clone();
-            ListItem::new(ix).pl(px(8. + 12. * entry.depth() as f32)).pr_2().text_size(theme::text()).on_click({
+            ListItem::new(ix).pl(px(8. + 12. * entry.depth() as f32)).pr_2().cursor_pointer().text_size(theme::text()).on_click({
                 let id = id.clone();
                 move |_, _, cx| {
                     view.update(cx, |this, cx| this.scroll_to(&id, cx)).ok();
@@ -360,7 +379,7 @@ impl ChangesView {
             return note("No changes".into());
         }
         let mut comments = self.comments(cx).to_vec();
-        comments.extend(self.draft.as_ref().filter(|draft| draft.comment.id == 0).map(|draft| draft.comment.clone()));
+        comments.extend(self.draft(cx).filter(|draft| draft.comment.id == 0).map(|draft| draft.comment.clone()));
         let first_file = self.state.read(cx).files()[0].path().clone();
         let has_file = |path: &str| self.state.read(cx).files().iter().any(|f| f.path() == path);
         let annotations: Vec<DiffAnnotation> = comments
@@ -373,7 +392,7 @@ impl ChangesView {
             .collect();
         let tint = cx.theme().primary.opacity(0.15);
         let decorations: Vec<DiffDecoration> = comments.iter().filter(|c| !c.outdated).map(|c| DiffDecoration::new(DiffLineRange::new(c.path.clone(), side(c), c.first, c.last)).with_background(tint)).collect();
-        let draft = self.draft.as_ref().map(|draft| (draft.comment.id, draft.input.clone()));
+        let draft = self.draft(cx).map(|draft| (draft.comment.id, draft.input.clone()));
         let offline = self.model.read(cx).link.is_none();
         let (view, font) = (cx.entity().downgrade(), cx.theme().font_family.clone());
         let hover_view = view.clone();
@@ -561,7 +580,7 @@ pub(crate) mod tests {
     }
 
     fn draft_text(cx: &mut TestAppContext, view: &Entity<ChangesView>) -> Option<String> {
-        view.read_with(cx, |view, cx| view.draft.as_ref().map(|d| d.input.read(cx).value().to_string()))
+        view.read_with(cx, |view, cx| view.draft(cx).map(|d| d.input.read(cx).value().to_string()))
     }
 
     #[gpui_kit::test]
@@ -612,17 +631,38 @@ pub(crate) mod tests {
         cx.update(|cx| model.update(cx, |m, _| m.comments.insert(2, vec![theirs.clone()])));
         draft_on(cx, handle, &view, 2, 2);
         act(cx, handle, |window, cx| window.input("Mine", cx));
-        cx.update(|cx| {
-            model.update(cx, |m, cx| {
-                m.current = Some(2);
-                cx.notify();
-            })
-        });
-        cx.run_until_parked();
+        let change = |cx: &mut TestAppContext, f: fn(&mut Model)| {
+            cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    f(m);
+                    cx.notify();
+                })
+            });
+            cx.run_until_parked();
+        };
+        change(cx, |m| m.current = Some(2));
         assert_eq!(draft_text(cx, &view), None);
         act(cx, handle, |window, cx| window.press("enter", cx));
         assert!(!sent.lock().unwrap().iter().any(|m| matches!(m, ToServer::Comments { .. })));
         assert_eq!(model.read_with(cx, |m, _| m.comments[&2].clone()), [theirs]);
+        change(cx, |m| m.current = Some(1));
+        assert_eq!(draft_text(cx, &view).as_deref(), Some("Mine"));
+        change(cx, |m| m.workspaces.retain(|ws| ws.id != 1));
+        assert!(view.read_with(cx, |view, _| view.drafts.is_empty()), "a deleted workspace takes its draft along");
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_code_keeps_a_typed_draft(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        draft_on(cx, handle, &view, 2, 2);
+        act(cx, handle, |window, cx| window.input("Half a thought", cx));
+        act(cx, handle, |window, cx| {
+            window.render_frame(cx);
+            window.within(("diff-file", 0usize)).within(("new", 0usize)).click("source", cx);
+        });
+        assert_eq!(draft_text(cx, &view).as_deref(), Some("Half a thought"));
+        assert_eq!(view.read_with(cx, |view, cx| view.draft(cx).map(|d| (d.comment.first, d.comment.last))), Some((2, 2)));
     }
 
     #[gpui_kit::test]
@@ -636,7 +676,7 @@ pub(crate) mod tests {
         cx.run_until_parked();
         act(cx, handle, |window, cx| window.render_frame(cx));
         assert_eq!(draft_text(cx, &view).as_deref(), Some("Half a thought"));
-        assert_eq!(view.read_with(cx, |view, _| view.draft.as_ref().map(|d| (d.comment.first, d.comment.last))), Some((3, 3)), "the draft follows its line");
+        assert_eq!(view.read_with(cx, |view, cx| view.draft(cx).map(|d| (d.comment.first, d.comment.last))), Some((3, 3)), "the draft follows its line");
     }
 
     #[gpui_kit::test]

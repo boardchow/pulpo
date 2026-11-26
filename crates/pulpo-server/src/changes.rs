@@ -40,11 +40,11 @@ pub fn base(root: &Path) -> String {
 }
 
 pub fn patch(root: &Path) -> String {
-    let mut patch = run(root, &["-c", "core.quotepath=false", "diff", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff", "--no-renames", "--unified=1000000", &base(root)]).map(|(_, out)| out).unwrap_or_default();
+    let mut patch = run(root, &["-c", "core.quotepath=false", "diff", "--relative", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff", "--no-renames", "--unified=1000000", &base(root)]).map(|(_, out)| out).unwrap_or_default();
     let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
     for path in untracked.split('\0').filter(|p| !p.is_empty()) {
         // `--no-index` exits 1 when the files differ, so the status is not checked.
-        patch += &run(root, &["-c", "core.quotepath=false", "diff", "--no-index", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--unified=1000000", "--", "/dev/null", path]).map(|(_, out)| out).unwrap_or_default();
+        patch += &run(root, &["-c", "core.quotepath=false", "-c", "core.bigFileThreshold=1m", "diff", "--no-index", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff", "--unified=1000000", "--", "/dev/null", path]).map(|(_, out)| out).unwrap_or_default();
     }
     cap(&patch)
 }
@@ -66,7 +66,7 @@ fn cap(patch: &str) -> String {
 
 type Side = Vec<(usize, String)>;
 
-fn sides(patch: &str) -> HashMap<String, [Side; 2]> {
+fn sides(patch: &str, wanted: impl Fn(&str) -> bool) -> HashMap<String, [Side; 2]> {
     let mut files: HashMap<String, [Side; 2]> = HashMap::new();
     let (mut path, mut at, mut in_hunk) = (String::new(), [1, 1], false);
     for line in patch.lines() {
@@ -75,7 +75,11 @@ fn sides(patch: &str) -> HashMap<String, [Side; 2]> {
             if let Some(rest) = line.strip_prefix("diff --git a/") {
                 // No renames, so both names are the same.
                 path = rest[..rest.len().saturating_sub(3) / 2].to_string();
-                files.entry(path.clone()).or_default();
+                if wanted(&path) {
+                    files.entry(path.clone()).or_default();
+                } else {
+                    path.clear();
+                }
             }
         } else if let (Some(header), false) = (line.strip_prefix("@@ -"), path.is_empty()) {
             let start = |s: &str| s.split([',', ' ']).next().and_then(|n| n.parse().ok()).unwrap_or(1);
@@ -106,7 +110,7 @@ fn sides(patch: &str) -> HashMap<String, [Side; 2]> {
 }
 
 pub fn follow(comments: &mut [Comment], patch: &str) -> bool {
-    let files = sides(patch);
+    let files = sides(patch, |path| comments.iter().any(|c| c.path == path));
     let mut moved = false;
     for comment in comments.iter_mut().filter(|c| !c.code.is_empty()) {
         let before = (comment.first, comment.last, comment.outdated);
@@ -213,13 +217,32 @@ mod tests {
     fn a_huge_file_keeps_only_its_header() {
         let dir = repo("changes-huge");
         commit(&dir, "small.txt", "a\n");
+        commit(&dir, "big.txt", "a\n");
         std::fs::write(dir.join("small.txt"), "b\n").unwrap();
-        std::fs::write(dir.join("big.txt"), "x\n".repeat(MAX_FILE_PATCH / 2 + 1)).unwrap();
+        let huge = "x\n".repeat(MAX_FILE_PATCH / 2 + 1);
+        std::fs::write(dir.join("big.txt"), &huge).unwrap();
+        std::fs::write(dir.join("new.txt"), &huge).unwrap();
         let patch = patch(&dir);
         let section = |name: &str| patch.split("diff --git ").find(|s| s.starts_with(&format!("a/{name}"))).unwrap().to_string();
         let big = section("big.txt");
         assert!(big.contains("+++ b/big.txt") && !big.contains("@@"));
+        assert!(section("new.txt").contains("Binary files") && section("new.txt").len() < 200);
         assert!(section("small.txt").contains("@@") && section("small.txt").contains("+b"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_subfolder_shows_its_own_changes_relative_to_itself() {
+        let dir = repo("changes-subfolder");
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        commit(&dir, "sub/a.txt", "a\n");
+        commit(&dir, "top.txt", "t\n");
+        std::fs::write(dir.join("sub/a.txt"), "b\n").unwrap();
+        std::fs::write(dir.join("top.txt"), "u\n").unwrap();
+        std::fs::write(dir.join("sub/new.txt"), "n\n").unwrap();
+        let patch = patch(&dir.join("sub"));
+        assert!(patch.contains("diff --git a/a.txt b/a.txt") && patch.contains("diff --git a/new.txt b/new.txt"));
+        assert!(!patch.contains("top.txt"));
         std::fs::remove_dir_all(dir).unwrap();
     }
 

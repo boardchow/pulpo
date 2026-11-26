@@ -404,7 +404,7 @@ fn command_token(token: &InlineTokenContext, _: &mut Window, cx: &mut App) -> Di
 }
 
 const SEND: gpui_kit::Pixels = px(28.);
-/// The dropdown's padding, gap and arrow around its label.
+/// The dropdown's padding around its label.
 const PICKER_CHROME: gpui_kit::Pixels = px(20.);
 
 fn text_width(text: &SharedString, window: &mut Window, cx: &App) -> gpui_kit::Pixels {

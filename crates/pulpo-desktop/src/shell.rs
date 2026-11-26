@@ -183,7 +183,8 @@ impl Shell {
     /// The chat hides when the panel expands, and its focus would leave the window's keys with nowhere to go.
     fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let expand = self.layout.panel != Panel::Expanded;
-        if expand && !self.model.read(cx).views.values().any(|view| view.focus_handle(cx).is_focused(window)) {
+        let in_panel = self.model.read(cx).views.values().any(|view| view.focus_handle(cx).is_focused(window)) || self.changes.as_ref().is_some_and(|changes| changes.focus_handle(cx).contains_focused(window, cx));
+        if expand && !in_panel {
             window.focus(&self.focus, cx);
         }
         self.set_panel(if expand { Panel::Expanded } else { Panel::Shown }, cx);
@@ -334,7 +335,13 @@ impl Render for Shell {
             None => {
                 let changes = cx.new(|cx| ChangesView::new(model, window, cx));
                 changes.update(cx, |changes, cx| changes.set_tree(self.layout.tree, cx));
-                cx.subscribe_in(&changes, window, |this, _, ChangesEvent::Send(workspace, text), window, cx| this.chat.update(cx, |chat, cx| chat.append_to_composer(*workspace, text, window, cx))).detach();
+                cx.subscribe_in(&changes, window, |this, _, ChangesEvent::Send(workspace, text), window, cx| {
+                    if this.layout.panel == Panel::Expanded {
+                        this.set_panel(Panel::Shown, cx);
+                    }
+                    this.chat.update(cx, |chat, cx| chat.append_to_composer(*workspace, text, window, cx));
+                })
+                .detach();
                 self.changes.insert(changes).clone()
             }
         };
@@ -985,6 +992,32 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn cmd_shift_e_keeps_a_comment_draft_focused(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        cx.update(crate::keys::bind);
+        let repo = crate::changes_view::tests::repo(true);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.workspaces[0] = Workspace { root: repo.clone(), kind: Kind::Folder, worktree: None, ..m.workspaces[0].clone() };
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.within(("diff-file", 0usize)).within(("new", 1usize)).click("source", cx);
+            window.render_frame(cx);
+            window.press("cmd-shift-e", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(shell.read_with(cx, |shell, _| shell.layout.panel), Panel::Expanded);
+        assert!(cx.update_window(handle, |_, window, cx| shell.read(cx).changes.clone().unwrap().focus_handle(cx).contains_focused(window, cx)).unwrap());
+    }
+
+    #[gpui_kit::test]
     fn the_setup_log_button_needs_a_setup_log(cx: &mut TestAppContext) {
         let (handle, _) = open(cx, |_| Phase::Ready, None);
         assert_eq!(shown(cx, handle), (None, None));
@@ -1011,14 +1044,26 @@ mod tests {
             gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| Shell::new(model, cx))).unwrap()
         });
         cx.run_until_parked();
-        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
-        assert!(cx.update_window(handle, |_, window, _| window.try_find("send-comments").is_some()).unwrap());
+        let has_send = |cx: &mut TestAppContext, read_only: bool| {
+            cx.update(|cx| model.update(cx, |m, _| m.chats[0].read_only = read_only));
+            cx.update_window(handle, |_, window, cx| {
+                window.refresh();
+                window.render_frame(cx);
+                window.try_find("send-comments").is_some()
+            })
+            .unwrap()
+        };
+        assert!(!has_send(cx, true), "a chat that takes no message gets no Send");
+        assert!(has_send(cx, false));
         cx.update_window(handle, |_, window, cx| {
+            shell.update(cx, |shell, cx| shell.set_panel(Panel::Expanded, cx));
+            window.render_frame(cx);
             window.click("send-comments", cx);
             window.render_frame(cx);
         })
         .unwrap();
         cx.run_until_parked();
+        assert_eq!(shell.read_with(cx, |shell, _| shell.layout.panel), Panel::Shown, "the chat shows the composer it fills");
         let composer = shell.read_with(cx, |shell, cx| shell.chat.read(cx).composer.clone().unwrap());
         assert_eq!(composer.read_with(cx, |c, cx| c.text(cx)), pulpo_server::changes::message(&list));
         let sent = sent.lock().unwrap().clone();

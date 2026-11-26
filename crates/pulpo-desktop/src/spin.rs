@@ -62,7 +62,6 @@ struct Waving {
     color: Hsla,
 }
 
-/// Each dot's place in a unit square, `pulses` after the start.
 fn square(pulses: f32) -> [(f32, f32); 4] {
     let moving = (pulses.fract() / (1. - STILL)).min(1.);
     let reach = (1. - (std::f32::consts::TAU * moving).cos()) / 2.;
