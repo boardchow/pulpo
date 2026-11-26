@@ -282,12 +282,18 @@ impl Served {
     }
 }
 
+/// Pids get reused: only a live fake agent or hung `sleep` is still one of ours.
+fn ours(pid: &str) -> bool {
+    let comm = std::process::Command::new("ps").args(["-o", "comm=", "-p", pid]).output().map(|o| String::from_utf8_lossy(&o.stdout).trim().to_string()).unwrap_or_default();
+    matches!(comm.rsplit('/').next(), Some("fake-agent" | "sleep"))
+}
+
 impl Drop for Served {
     fn drop(&mut self) {
         let _ = self.server.kill();
         let _ = self.server.wait();
-        for pid in self.pids() {
-            let _ = std::process::Command::new("kill").args(["-9", &pid[4..]]).stderr(std::process::Stdio::null()).status();
+        for pid in self.pids().iter().map(|p| &p[4..]).filter(|p| ours(p)) {
+            let _ = std::process::Command::new("kill").args(["-9", pid]).stderr(std::process::Stdio::null()).status();
         }
         let _ = std::fs::remove_dir_all(&self.state);
     }

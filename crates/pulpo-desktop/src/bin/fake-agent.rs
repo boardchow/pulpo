@@ -32,6 +32,9 @@ fn main() {
     let mut log = std::env::var_os("FAKE_AGENT_LOG").map(|path| File::options().create(true).append(true).open(path).unwrap());
     if let Some(log) = &mut log {
         writeln!(log, "pid {}", std::process::id()).unwrap();
+        if let Ok(tab) = std::env::var("PULPO_DESKTOP_TAB") {
+            writeln!(log, "tab {tab}").unwrap();
+        }
     }
     let mut sessions = 0;
     let mut turn: Option<(Value, Value)> = None;
@@ -53,6 +56,9 @@ fn main() {
         };
         if let Some(log) = &mut log {
             writeln!(log, "{method}").unwrap();
+            for link in params["prompt"].as_array().into_iter().flatten().filter(|b| b["type"] == "resource_link") {
+                writeln!(log, "uri {}", link["uri"].as_str().unwrap_or_default()).unwrap();
+            }
         }
         match method {
             "initialize" => respond(id, json!({

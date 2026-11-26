@@ -68,6 +68,7 @@ fn real_claude() {
     std::fs::write(repo.join("README.md"), "demo\n").unwrap();
     common::git(&repo, &["init", "-q"]);
     let mut server = serve(&state);
+    let _first = common::KillOnPanic(server.id());
     let mut conn = common::Conn::open(&common::sock(&state));
     conn.send(&ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false, agent: None });
     let ToClient::Workspaces { list } = conn.until(|m| matches!(m, ToClient::Workspaces { list } if !list.is_empty())) else { unreachable!() };
@@ -87,6 +88,7 @@ fn real_claude() {
     let _ = server.wait();
     conn.hung_up();
     server = serve(&state);
+    let _second = common::KillOnPanic(server.id());
     let mut conn = common::Conn::open(&common::sock(&state));
     let again = chat(&mut conn, ws, |c| matches!(c.status, ChatStatus::Quiet | ChatStatus::ToRead | ChatStatus::Failed));
     println!("AFTER RESTART {:?} session={:?} same={} read_only={} error={:?}", again.status, again.session, again.session == first.session, again.read_only, again.error);
@@ -108,4 +110,5 @@ fn real_claude() {
     }
     let _ = server.kill();
     let _ = server.wait();
+    let _ = std::fs::remove_dir_all(&state);
 }
