@@ -1,5 +1,4 @@
-use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_resizable, resizable_panel, v_resizable};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, StyleRefinement, Styled as _, TestSupportExt as _, div, px};
 use pulpo_server::proto::ToServer;
@@ -86,10 +85,7 @@ fn pane(tag: &str, main: bool, model: &Entity<Model>, cx: &App) -> AnyElement {
         .invisible()
         .group_hover(group.clone(), |style| style.visible())
         .child(
-            Button::new(format!("close-{id}"))
-                .ghost()
-                .small()
-                .icon(Icon::new(IconName::Close).size(theme::icon_size()).text_color(cx.theme().foreground))
+            theme::icon_button(format!("close-{id}"), Icon::new(IconName::Close).text_color(cx.theme().foreground))
                 .tooltip("Close terminal")
                 .on_click(move |_, _, cx| closer.read(cx).send(&ToServer::Close { id })),
         );

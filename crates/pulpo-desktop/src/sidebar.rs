@@ -2,11 +2,10 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::component::Collapsible;
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem};
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, Sizable as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, ClickEvent, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, svg};
 use pulpo_server::workspaces::{Kind, Phase, Workspace};
@@ -78,10 +77,7 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, window: &m
     let group: SharedString = format!("workspace-{id}").into();
     let open = window.use_keyed_state(format!("menu-open-{id}"), cx, |_, _| false);
     let shown = active || *open.read(cx);
-    let more = Button::new(format!("more-{id}"))
-        .ghost()
-        .small()
-        .icon(Icon::new(IconName::Ellipsis).size(theme::icon_size()))
+    let more = theme::icon_button(format!("more-{id}"), Icon::new(IconName::Ellipsis))
         .accessibility_label("More")
         .dropdown_menu(menu(ws, model))
         .on_open_change(move |is_open, _, cx| {

@@ -1,6 +1,6 @@
 use std::ops::Range;
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::ActiveTheme as _;
 use gpui_kit::{
@@ -17,6 +17,7 @@ use crate::term_input::{self, MouseKind, Wheel};
 use crate::theme;
 
 const RESIZE_AFTER: Duration = Duration::from_millis(50);
+const BLINK: Duration = Duration::from_millis(530);
 /// One INPUT frame over the server's limit drops the connection, so big pastes go out in pieces.
 const INPUT_CHUNK: usize = 64 * 1024;
 
@@ -35,12 +36,14 @@ pub struct TermView {
     hovered: Option<(u16, u16)>,
     marked: Option<String>,
     scrolled: Pixels,
+    typed: Instant,
+    blinker: Option<Task<()>>,
 }
 
 impl TermView {
     pub fn new(id: u32, model: WeakEntity<Model>, cx: &mut Context<Self>) -> Self {
         let screen = Arc::new(Screen { rows: 0, cols: 0, full: true, lines: vec![], cursor: None, modes: Modes::default(), display_offset: 0, history: 0, selection: vec![] });
-        Self { id, screen, focus: cx.focus_handle(), model, origin: Point::default(), cell: Size::default(), grid: (0, 0), sent: (0, 0), resize: None, drag: None, pressed: None, hovered: None, marked: None, scrolled: px(0.) }
+        Self { id, screen, focus: cx.focus_handle(), model, origin: Point::default(), cell: Size::default(), grid: (0, 0), sent: (0, 0), resize: None, drag: None, pressed: None, hovered: None, marked: None, scrolled: px(0.), typed: Instant::now(), blinker: None }
     }
 
     pub fn apply(&mut self, frame: Screen) {
@@ -110,6 +113,7 @@ impl TermView {
             return;
         }
         if let Some(bytes) = term_input::key(&event.keystroke, &self.screen.modes) {
+            self.typed = Instant::now();
             self.input(&bytes, cx);
             cx.stop_propagation();
         }
@@ -123,6 +127,7 @@ impl TermView {
 
     fn paste(&mut self, _: &Paste, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = cx.read_from_clipboard().and_then(|item| item.text()) {
+            self.typed = Instant::now();
             self.input(&term_input::paste(&text, &self.screen.modes), cx);
         }
     }
@@ -297,7 +302,11 @@ impl Colors {
     }
 }
 
-fn paint(bounds: Bounds<Pixels>, screen: &Screen, cell: Size<Pixels>, focused: bool, colors: &Colors, window: &mut Window, cx: &mut App) {
+fn cursor_shown(focused: bool, since_typed: Duration) -> bool {
+    !focused || (since_typed.as_millis() / BLINK.as_millis()).is_multiple_of(2)
+}
+
+fn paint(bounds: Bounds<Pixels>, screen: &Screen, cell: Size<Pixels>, focused: bool, blink_on: bool, colors: &Colors, window: &mut Window, cx: &mut App) {
     let at = |row: u16, col: u16| point(bounds.origin.x + cell.width * col as f32, bounds.origin.y + cell.height * row as f32);
     let span = |row: u16, col: u16, cols: u16| Bounds::new(at(row, col), size(cell.width * cols as f32, cell.height));
     for line in &screen.lines {
@@ -333,7 +342,7 @@ fn paint(bounds: Bounds<Pixels>, screen: &Screen, cell: Size<Pixels>, focused: b
     for &(row, first, last) in &screen.selection {
         window.paint_quad(fill(span(row, first, last.saturating_sub(first) + 1), theme::terminal_selection()));
     }
-    let Some(cursor) = screen.cursor else { return };
+    let Some(cursor) = screen.cursor.filter(|_| blink_on) else { return };
     let under = run_at(screen, cursor.row, cursor.col);
     let (col, cols) = cursor_block(screen, cursor);
     let block = span(cursor.row, col, cols);
@@ -395,6 +404,7 @@ impl EntityInputHandler for TermView {
 
     fn replace_text_in_range(&mut self, _: Option<Range<usize>>, text: &str, _: &mut Window, cx: &mut Context<Self>) {
         self.marked = None;
+        self.typed = Instant::now();
         self.input(text.as_bytes(), cx);
         cx.notify();
     }
@@ -418,6 +428,7 @@ impl EntityInputHandler for TermView {
 
     fn paste(&mut self, item: ClipboardItem, _: &mut Window, cx: &mut Context<Self>) {
         if let Some(text) = item.text() {
+            self.typed = Instant::now();
             self.input(&term_input::paste(&text, &self.screen.modes), cx);
         }
     }
@@ -434,6 +445,20 @@ impl Render for TermView {
         let theme = cx.theme();
         let colors = Colors { fg: theme.foreground, bg: theme.title_bar, family: theme.mono_font_family.clone() };
         let (screen, focused, view) = (self.screen.clone(), self.focus.is_focused(window), cx.entity());
+        let blink_on = cursor_shown(focused, self.typed.elapsed());
+        if !focused {
+            self.blinker = None;
+        } else if self.blinker.is_none() {
+            self.blinker = Some(cx.spawn(async move |this, cx| {
+                loop {
+                    let Ok(since) = this.read_with(cx, |view, _| view.typed.elapsed()) else { return };
+                    cx.background_executor().timer(BLINK - Duration::from_millis((since.as_millis() % BLINK.as_millis()) as u64)).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            }));
+        }
         let (focus, marked) = (self.focus.clone(), self.marked.clone());
         let measure = {
             let view = view.clone();
@@ -448,7 +473,7 @@ impl Render for TermView {
         let draw = move |bounds: Bounds<Pixels>, cell: Size<Pixels>, window: &mut Window, cx: &mut App| {
             window.handle_input(&focus, ElementInputHandler::new(bounds, view.clone()), cx);
             window.with_content_mask(Some(ContentMask { bounds }), |window| {
-                paint(bounds, &screen, cell, focused, &colors, window, cx);
+                paint(bounds, &screen, cell, focused, blink_on, &colors, window, cx);
                 if let Some(text) = &marked {
                     let (row, col) = screen.cursor.map_or((0, 0), |cursor| (cursor.row, cursor_block(&screen, cursor).0));
                     paint_marked(text, bounds.origin + point(cell.width * col as f32, cell.height * row as f32), cell, &colors, window, cx);
@@ -526,6 +551,12 @@ mod tests {
         let cell = px(7.5);
         let placed: Vec<(Pixels, Pixels)> = columns(&line).map(|(col, run)| (cell * col as f32, glyph_width(run, cell))).collect();
         assert_eq!(placed, [(px(0.), cell), (cell, cell * 2.), (cell * 5., cell)]);
+    }
+
+    #[test]
+    fn the_cursor_blinks_only_while_focused() {
+        let shown = |focused, ms| cursor_shown(focused, Duration::from_millis(ms));
+        assert_eq!([shown(true, 0), shown(true, 600), shown(true, 1100), shown(false, 600)], [true, false, true, true]);
     }
 
     #[test]

@@ -3,7 +3,7 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Size, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px, rgb, svg};
 use pulpo_server::proto::ToServer;
@@ -355,7 +355,7 @@ impl Render for Shell {
             .when(!m.connected, |el| el.child(div().text_color(muted).child("Connecting\u{2026}")));
         let hidden = self.layout.panel == Panel::Hidden;
         let show_panel = hidden.then(|| {
-            Button::new("show-panel").ghost().small().icon(Icon::new(IconName::PanelRightOpen).size(crate::theme::icon_size()).text_color(muted)).tooltip("Show panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Shown, cx)))
+            crate::theme::icon_button("show-panel", Icon::new(IconName::PanelRightOpen).text_color(muted)).tooltip("Show panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Shown, cx)))
         });
         let main_row = TitleBar::new().pl_3().pr_2().bg(cx.theme().background).child(title).child(h_flex().gap_2().children(status).children(setup_log_tab).children(show_panel));
         let body = if m.workspaces.is_empty() {
@@ -408,20 +408,17 @@ impl Render for Shell {
                     h_flex()
                         .gap_0p5()
                         .children(tabs)
-                        .child(Button::new("new-terminal").ghost().small().icon(Icon::new(IconName::Plus).size(crate::theme::icon_size()).text_color(muted)).tooltip("New terminal").on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
+                        .child(crate::theme::icon_button("new-terminal", Icon::new(IconName::Plus).text_color(muted)).tooltip("New terminal").on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
                 )
                 .child(
                     h_flex()
                         .gap_0p5()
                         .child(
-                            Button::new("expand-panel")
-                                .ghost()
-                                .small()
-                                .icon(Icon::new(if expanded { LucideIcon::Minimize } else { LucideIcon::Maximize }).size(crate::theme::icon_size()).text_color(muted))
+                            crate::theme::icon_button("expand-panel", Icon::new(if expanded { LucideIcon::Minimize } else { LucideIcon::Maximize }).text_color(muted))
                                 .tooltip(if expanded { "Restore" } else { "Expand" })
                                 .on_click(cx.listener(move |this, _, _, cx| this.set_panel(if expanded { Panel::Shown } else { Panel::Expanded }, cx))),
                         )
-                        .child(Button::new("hide-panel").ghost().small().icon(Icon::new(IconName::PanelRightClose).size(crate::theme::icon_size()).text_color(muted)).tooltip("Hide panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Hidden, cx)))),
+                        .child(crate::theme::icon_button("hide-panel", Icon::new(IconName::PanelRightClose).text_color(muted)).tooltip("Hide panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Hidden, cx)))),
                 );
             let tree = m.current.filter(|_| self.tab == TERMINAL).and_then(|ws| self.layout.terminals.get(&ws));
             let content = match tree {

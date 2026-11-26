@@ -1,6 +1,7 @@
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
-use gpui_kit::component::{Theme, ThemeMode};
-use gpui_kit::{App, Div, Hsla, ParentElement as _, Pixels, SharedString, Styled as _, div, hsla, px, rgb, rgba};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::{Icon, Sizable as _, Size, Theme, ThemeMode};
+use gpui_kit::{App, Div, ElementId, Hsla, ParentElement as _, Pixels, SharedString, Styled as _, div, hsla, px, rgb, rgba};
 
 pub fn pane_header() -> Pixels {
     px(40.)
@@ -12,6 +13,11 @@ pub fn text() -> Pixels {
 
 pub fn icon_size() -> Pixels {
     px(16.)
+}
+
+/// The kit draws a button's icon at three quarters of the button, whatever size the icon asks for.
+pub fn icon_button(id: impl Into<ElementId>, icon: Icon) -> Button {
+    Button::new(id).ghost().with_size(Size::Size(icon_size() / 0.75)).icon(icon).size_6()
 }
 
 pub fn terminal_text() -> Pixels {
