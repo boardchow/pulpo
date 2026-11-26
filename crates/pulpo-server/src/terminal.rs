@@ -224,6 +224,7 @@ impl Terminal {
 
     pub fn resize(&mut self, rows: u16, cols: u16) {
         self.term.resize(size(rows, cols));
+        let (rows, cols) = self.size();
         self.pty.resize(rows, cols);
         self.typed(Instant::now());
     }
@@ -235,8 +236,14 @@ impl Terminal {
     }
 }
 
+/// Sizes come from the apps: a huge one would have the emulator allocate billions of cells.
+pub fn clamp(rows: u16, cols: u16) -> (u16, u16) {
+    (rows.clamp(1, 1000), cols.clamp(1, 2000))
+}
+
 fn size(rows: u16, cols: u16) -> TermSize {
-    TermSize::new(cols.max(1) as usize, rows.max(1) as usize)
+    let (rows, cols) = clamp(rows, cols);
+    TermSize::new(cols as usize, rows as usize)
 }
 
 #[cfg(test)]

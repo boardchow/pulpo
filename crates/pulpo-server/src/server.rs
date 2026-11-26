@@ -19,7 +19,7 @@ use serde::{Deserialize, Serialize};
 use crate::proto::{self, Frame, TermInfo, ToClient, ToServer};
 use crate::pty::Pty;
 use crate::stopping::Stopping;
-use crate::terminal::Terminal;
+use crate::terminal::{self, Terminal};
 use crate::workspaces::{self, Phase, Workspace};
 use crate::worktree::{self, Worktree};
 use crate::{paths, projects, pty, screen, scripts};
@@ -35,6 +35,7 @@ const BACKLOG_BYTES: usize = 32 << 20;
 /// Output chunks in flight; when full, a program printing faster waits, as in any terminal.
 const OUTPUT: usize = 64;
 const INPUT: usize = 256;
+const INPUT_BYTES: usize = 8 << 20;
 const FRAME: Duration = Duration::from_millis(16);
 const MAX_SOCKET_PATH: usize = 103;
 
@@ -89,13 +90,30 @@ struct Client {
 struct Live {
     terminal: Terminal,
     /// Written by its own thread: a program that doesn't read would otherwise block every terminal.
-    input: SyncSender<Vec<u8>>,
+    input: Input,
     reader: Option<JoinHandle<()>>,
     dirty: bool,
     framed: Instant,
     eof: bool,
     exited: Option<Instant>,
     stopping: Option<Stopping>,
+}
+
+struct Input {
+    tx: SyncSender<Vec<u8>>,
+    queued: Arc<AtomicUsize>,
+}
+
+impl Input {
+    /// False when the program has left more than `INPUT_BYTES` unread: the bytes are dropped.
+    fn send(&self, bytes: Vec<u8>) -> bool {
+        let len = bytes.len();
+        let taken = self.queued.fetch_add(len, Ordering::Relaxed) + len <= INPUT_BYTES && self.tx.try_send(bytes).is_ok();
+        if !taken {
+            self.queued.fetch_sub(len, Ordering::Relaxed);
+        }
+        taken
+    }
 }
 
 impl Live {
@@ -351,9 +369,13 @@ impl Server {
                 Ok(request) => self.request(client, request),
                 Err(e) => self.send(client, &ToClient::Error { message: format!("bad request: {e}") }),
             },
-            Event::Request(_, Frame::Input(id, bytes)) => {
+            Event::Request(client, Frame::Input(id, bytes)) => {
                 let Some(i) = self.terminals.iter().position(|t| t.terminal.id == id) else { return };
-                let _ = self.terminals[i].input.try_send(bytes);
+                let len = bytes.len();
+                if !self.terminals[i].input.send(bytes) {
+                    eprintln!("terminal {id}: dropped {len} bytes of input it isn't reading");
+                    self.send(client, &ToClient::Error { message: "The terminal isn't reading its input: what you typed or pasted was dropped.".into() });
+                }
                 self.terminals[i].terminal.typed(Instant::now());
                 if self.terminals[i].terminal.scroll_to_bottom() {
                     self.frame(i, true);
@@ -364,7 +386,7 @@ impl Server {
                 if let Some(t) = self.live(id) {
                     let reply = t.terminal.feed(&bytes);
                     if !reply.is_empty() {
-                        let _ = t.input.try_send(reply);
+                        t.input.send(reply);
                     }
                     t.dirty = true;
                 }
@@ -681,7 +703,7 @@ impl Server {
 
     /// `tag` is what the apps know the terminal by; `PULPO_DESKTOP_TAB` always names this server's pid and the terminal's id.
     fn open(&mut self, ws: &Workspace, tag: String, cwd: PathBuf, rows: u16, cols: u16) -> Result<u32> {
-        let id = self.next_terminal;
+        let (id, (rows, cols)) = (self.next_terminal, terminal::clamp(rows, cols));
         let tab = format!("{}-{id}", std::process::id());
         let mut env = scripts::env(ws.worktree.as_ref().map(worktree::env).unwrap_or_default());
         // Don't let programs assume the features of the terminal the server was started from.
@@ -940,17 +962,20 @@ fn ready(fd: RawFd) -> bool {
     }
 }
 
-fn writer(master: &File) -> io::Result<SyncSender<Vec<u8>>> {
+fn writer(master: &File) -> io::Result<Input> {
     let mut master = master.try_clone()?;
     let (tx, rx) = mpsc::sync_channel::<Vec<u8>>(INPUT);
+    let queued = Arc::new(AtomicUsize::new(0));
+    let written = queued.clone();
     std::thread::spawn(move || {
         for bytes in rx {
             if master.write_all(&bytes).is_err() {
                 return;
             }
+            written.fetch_sub(bytes.len(), Ordering::Relaxed);
         }
     });
-    Ok(tx)
+    Ok(Input { tx, queued })
 }
 
 /// `select`, because macOS doesn't support `poll` or kqueue on terminals.
@@ -1126,6 +1151,15 @@ mod tests {
         settled.unwrap();
         let list: Vec<(u64, Phase)> = workspaces::all().into_iter().map(|w| (w.id, w.phase)).collect();
         assert_eq!(list, [(reused, Phase::Ready)]);
+    }
+
+    #[test]
+    fn input_to_a_program_that_doesnt_read_stops_at_the_budget() {
+        let (read, write) = pipe().unwrap();
+        let input = writer(&File::from(write)).unwrap();
+        let taken = (0..9).filter(|_| input.send(vec![b'x'; 1 << 20])).count();
+        drop(read);
+        assert_eq!(taken, 8);
     }
 
     #[test]

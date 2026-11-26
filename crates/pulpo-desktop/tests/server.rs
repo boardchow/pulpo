@@ -659,6 +659,25 @@ fn hostile_scroll_and_select_numbers_leave_the_server_alive() {
     stop(server, conn, &state);
 }
 
+#[test]
+fn a_huge_size_is_clamped_and_leaves_the_server_alive() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    conn.send(&ToServer::Spawn { workspace: ws.id, rows: u16::MAX, cols: 0 });
+    let ToClient::Spawned { id, .. } = conn.until(|m| matches!(m, ToClient::Spawned { .. })) else { unreachable!() };
+    conn.send(&ToServer::Watch { ids: vec![id] });
+    conn.screen_until(id, Duration::from_secs(5), |s| (s.rows, s.cols) == (1000, 1));
+    conn.send(&ToServer::Resize { id, rows: u16::MAX, cols: u16::MAX });
+    conn.screen_until(id, Duration::from_secs(10), |s| (s.rows, s.cols) == (1000, 2000));
+    conn.send(&ToServer::Resize { id, rows: 10, cols: 40 });
+    run_in_shell(&mut conn, id, "stty size", "10 40");
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
 fn run_in_shell(conn: &mut common::Conn, id: u32, command: &str, done: &str) -> String {
     conn.input(id, format!("{command}\r").as_bytes());
     let screen = conn.screen_until(id, Duration::from_secs(10), |s| common::text(s).lines().any(|l| l.starts_with(done)));
