@@ -53,7 +53,8 @@ impl EventEmitter<RunCommand> for ChatView {}
 impl ChatView {
     pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
         let _subscriptions = [
-            cx.observe(&model, |_, model, cx| {
+            cx.observe(&model, |this, model, cx| {
+                this.track_busy(model.read(cx));
                 model.update(cx, |m, cx| m.show_chat(m.current, cx));
                 cx.notify();
             }),
@@ -63,6 +64,14 @@ impl ChatView {
         let mut this = Self { model, scroller, rows: vec![], open: HashSet::new(), seen: None, busy_since: HashMap::new(), composer: None, _subscriptions };
         this.apply(Change::Reset, cx);
         this
+    }
+
+    fn track_busy(&mut self, m: &Model) {
+        let now = Instant::now();
+        self.busy_since.retain(|ws, _| m.chats.iter().any(|c| c.workspace == *ws && busy(c)));
+        for c in m.chats.iter().filter(|c| busy(c)) {
+            self.busy_since.entry(c.workspace).or_insert(now);
+        }
     }
 
     pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -306,7 +315,7 @@ fn queued(model: &Entity<Model>, workspace: u64, queued: &Queued, cx: &App) -> i
                 .gap_2()
                 .text_size(px(11.))
                 .text_color(muted)
-                .child(h_flex().gap_1().opacity(0.).group_hover(group, |style| style.opacity(1.)).child(button("edit", Icon::new(LucideIcon::Pencil), "Edit", true)).child(button("remove", Icon::new(IconName::Close), "Remove", false)))
+                .child(h_flex().gap_1().opacity(0.4).group_hover(group, |style| style.opacity(1.)).child(button("edit", Icon::new(LucideIcon::Pencil), "Edit", true)).child(button("remove", Icon::new(IconName::Close), "Remove", false)))
                 .child(caption),
         )
 }
@@ -407,11 +416,6 @@ impl Render for ChatView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let m = self.model.read(cx);
         let chat = m.current_chat().cloned();
-        let now = Instant::now();
-        self.busy_since.retain(|ws, _| m.chats.iter().any(|c| c.workspace == *ws && busy(c)));
-        for c in m.chats.iter().filter(|c| busy(c)) {
-            self.busy_since.entry(c.workspace).or_insert(now);
-        }
         let to_read = chat.as_ref().filter(|c| c.status == ChatStatus::ToRead && window.is_window_active()).map(|c| c.workspace);
         if let Some(workspace) = to_read.filter(|_| to_read != self.seen) {
             m.send(&ToServer::ChatSeen { workspace });
