@@ -238,12 +238,12 @@ args = ["-y", "@agentclientprotocol/claude-agent-acp"]
 [[agent]]
 name = "Codex"
 command = "npx"
-args = ["-y", "@zed-industries/codex-acp"]
+args = ["-y", "@agentclientprotocol/codex-acp"]
 
 [[agent]]
 name = "Gemini"
-command = "gemini"
-args = ["--experimental-acp"]
+command = "npx"
+args = ["-y", "@google/gemini-cli", "--experimental-acp"]
 ```
 
 Fields: `name`, `command`, `args`, optional `env`. Package names and flags change; the builder verifies the
@@ -287,6 +287,13 @@ chat, started when the workspace is created.
 - Tool calls as compact, collapsible cards: kind and title, status; an edit shows its diff inline; a command
   shows its output.
 - The agent's plan, when it sends one, as a checklist that updates in place.
+- **Command blocks**: a shell code block (`bash`, `sh`, `shell`, `zsh`, `console`) in the agent's reply gets two
+  icon buttons on its right, like Claude's:
+  - **Run** (a play icon) types the block into the terminal the owner last used in that workspace and presses
+    Enter, then shows the Terminal tab. If that terminal is busy (a program other than the shell holds its
+    foreground, read from the PTY's foreground process group *(my call)*), or there is none, it opens a new
+    terminal and runs it there.
+  - **Copy** puts the block's text on the clipboard.
 - Permission requests as a card with the options the agent offers (allow, always, reject), answered with a
   click.
 - A model picker and a mode picker in the composer when the agent offers them.
