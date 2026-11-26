@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
-use crate::paths;
+use crate::{chats, paths};
 use crate::worktree::{self, Config, Worktree};
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -46,7 +46,7 @@ pub fn all() -> Vec<Workspace> {
     fs::read(registry_path()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
-fn load() -> Result<Vec<Workspace>> {
+pub fn load() -> Result<Vec<Workspace>> {
     let path = registry_path();
     match fs::read(&path) {
         Ok(bytes) => serde_json::from_slice(&bytes).with_context(|| format!("{} can't be read: fix or remove it", path.display())),
@@ -154,13 +154,14 @@ pub fn rename(id: u64, label: &str) -> Result<()> {
 pub fn forget(id: u64) -> Result<()> {
     update(|list| {
         list.retain(|w| w.id != id);
+        chats::forget(id);
         Ok(())
     })
 }
 
 pub fn forget_root(root: &Path) -> Result<()> {
     update(|list| {
-        list.retain(|w| w.kind != Kind::Isolated || !worktree::same_path(&w.root, root));
+        list.extract_if(.., |w| w.kind == Kind::Isolated && worktree::same_path(&w.root, root)).for_each(|w| chats::forget(w.id));
         Ok(())
     })
 }

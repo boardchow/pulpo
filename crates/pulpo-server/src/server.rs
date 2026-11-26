@@ -513,7 +513,11 @@ impl Server {
             | ToServer::SetOption { .. }
             | ToServer::NewSession { .. }
             | ToServer::ChatSeen { .. }
-            | ToServer::RetryChat { .. }) => self.chats.request(request),
+            | ToServer::RetryChat { .. }) => {
+                if let Err(e) = self.chats.request(request) {
+                    self.send(client, &ToClient::Error { message: format!("{e:#}") });
+                }
+            }
             ToServer::Create { repo, name, branch, isolated: true, agent } => {
                 self.creating += 1;
                 let tx = self.events.clone();
@@ -947,9 +951,11 @@ impl Server {
     }
 
     fn broadcast(&mut self) {
-        let list = workspaces::all();
-        self.chats.sync(&list);
-        self.send_all(proto::encode(&ToClient::Workspaces { list }));
+        let read = workspaces::load();
+        if let Ok(list) = &read {
+            self.chats.sync(list);
+        }
+        self.send_all(proto::encode(&ToClient::Workspaces { list: read.unwrap_or_default() }));
     }
 
     fn send_all(&mut self, frame: Vec<u8>) {

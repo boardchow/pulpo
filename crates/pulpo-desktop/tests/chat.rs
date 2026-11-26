@@ -207,11 +207,11 @@ impl Served {
         Served { state, server, conn }
     }
 
-    fn folder(&mut self) -> u64 {
+    fn folder(&mut self, agent: Option<&str>) -> u64 {
         let repo = self.state.join("code/shop");
         std::fs::create_dir_all(&repo).unwrap();
         common::git(&repo, &["init", "-q"]);
-        self.conn.send(&ToServer::Create { repo, name: String::new(), branch: None, isolated: false, agent: Some("Fake".into()) });
+        self.conn.send(&ToServer::Create { repo, name: String::new(), branch: None, isolated: false, agent: agent.map(Into::into) });
         let ToClient::Workspaces { list } = self.conn.until(|m| matches!(m, ToClient::Workspaces { list } if !list.is_empty())) else { unreachable!() };
         list[0].id
     }
@@ -245,19 +245,19 @@ impl Served {
         self.conn.send(&ToServer::Prompt { workspace: ws, text: text.into(), images: vec![], files: vec![] });
     }
 
-    /// The entries and statuses seen until the turn has ended and the chat left working.
-    fn turn(&mut self, ws: u64) -> (Vec<Entry>, Vec<ChatStatus>) {
-        let (mut entries, mut statuses) = (vec![], vec![]);
+    /// The entries and chat states seen until the turn has ended and the chat left working.
+    fn turn(&mut self, ws: u64) -> (Vec<Entry>, Vec<ChatInfo>) {
+        let (mut entries, mut statuses): (_, Vec<ChatInfo>) = (vec![], vec![]);
         let started = Instant::now();
         loop {
             assert!(started.elapsed() < Duration::from_secs(10), "no end of turn: {entries:?} {statuses:?}");
             match self.conn.next() {
                 common::Got::Message(ToClient::ChatEntry { workspace, entry }) if workspace == ws => entries.push(entry),
-                common::Got::Message(ToClient::Chats { list, .. }) => statuses.extend(list.iter().filter(|c| c.workspace == ws).map(|c| c.status)),
+                common::Got::Message(ToClient::Chats { list, .. }) => statuses.extend(list.into_iter().filter(|c| c.workspace == ws)),
                 _ => {}
             }
             let ended = matches!(entries.last(), Some(Entry::Ended { .. }));
-            if ended && statuses.last().is_some_and(|s| !matches!(s, ChatStatus::Working | ChatStatus::Waiting)) {
+            if ended && statuses.last().is_some_and(|c| !matches!(c.status, ChatStatus::Working | ChatStatus::Waiting)) {
                 return (entries, statuses);
             }
         }
@@ -280,7 +280,7 @@ fn served() -> (Served, u64) {
     let state = common::state();
     common::agents_toml(&state, &[("FAKE_AGENT_LOG", &state.join("fake-agent.log").display().to_string())]);
     let mut served = Served::start(state);
-    let ws = served.folder();
+    let ws = served.folder(Some("Fake"));
     (served, ws)
 }
 
@@ -296,7 +296,8 @@ fn a_new_workspace_gets_a_chat_that_answers() {
     assert_eq!(chat.commands.iter().map(|c| c.name.as_str()).collect::<Vec<_>>(), ["review"]);
     assert_eq!(s.show(ws), []);
     s.prompt(ws, "hello");
-    let (entries, statuses) = s.turn(ws);
+    let (entries, chats) = s.turn(ws);
+    let statuses: Vec<ChatStatus> = chats.iter().map(|c| c.status).collect();
     assert_eq!(
         Transcript::from_entries(&entries).items,
         [
@@ -354,7 +355,7 @@ fn a_missing_agent_shows_its_error_and_retries() {
     std::fs::create_dir_all(state.join("config/pulpo-desktop")).unwrap();
     std::fs::write(state.join("config/pulpo-desktop/agents.toml"), "[[agent]]\nname = \"Fake\"\ncommand = \"/nonexistent/agent\"\n").unwrap();
     let mut s = Served::start(state);
-    let ws = s.folder();
+    let ws = s.folder(Some("Fake"));
     let failed = s.chat(ws, |c| c.status == ChatStatus::Failed);
     assert!(failed.error.as_deref().is_some_and(|e| e.contains("/nonexistent/agent")), "{failed:?}");
     common::agents_toml(&s.state, &[]);
@@ -368,9 +369,9 @@ fn an_agent_dying_mid_turn_ends_the_turn() {
     s.chat(ws, quiet);
     s.show(ws);
     s.prompt(ws, "crash");
-    let (entries, _) = s.turn(ws);
+    let (entries, chats) = s.turn(ws);
     assert!(matches!(entries.last(), Some(Entry::Ended { error: Some(_), .. })), "{entries:?}");
-    let failed = s.chat(ws, |c| c.status == ChatStatus::Failed);
+    let failed = chats.into_iter().last().filter(|c| c.status == ChatStatus::Failed).unwrap_or_else(|| s.chat(ws, |c| c.status == ChatStatus::Failed));
     assert!(failed.error.as_deref().is_some_and(|e| e.contains("boom")), "{failed:?}");
 }
 
@@ -399,8 +400,8 @@ fn a_stale_answer_is_ignored() {
     s.conn.send(&ToServer::Answer { workspace: ws, request: 999, option: None });
     s.show(ws);
     s.prompt(ws, "hello");
-    let (_, statuses) = s.turn(ws);
-    assert_eq!(statuses.last(), Some(&ChatStatus::ToRead));
+    let (_, chats) = s.turn(ws);
+    assert_eq!(chats.last().map(|c| c.status), Some(ChatStatus::ToRead));
 }
 
 #[test]
@@ -416,4 +417,60 @@ fn an_upgrade_starts_the_chat_again_on_its_session() {
     s.conn = common::Conn::open(&common::sock(&s.state));
     s.chat(ws, |c| quiet(c) && c.session == session);
     assert_eq!(s.agent_log().lines().filter(|l| *l == "session/load").count(), 2, "{}", s.agent_log());
+}
+
+#[test]
+fn a_broken_agents_toml_fails_until_it_is_fixed() {
+    let state = common::state();
+    std::fs::create_dir_all(state.join("config/pulpo-desktop")).unwrap();
+    std::fs::write(state.join("config/pulpo-desktop/agents.toml"), "[[agent\n").unwrap();
+    let mut s = Served::start(state);
+    let ws = s.folder(None);
+    let failed = s.chat(ws, |c| c.status == ChatStatus::Failed);
+    assert!(failed.error.as_deref().is_some_and(|e| e.contains("can't be read: fix or remove it")), "{failed:?}");
+    common::agents_toml(&s.state, &[]);
+    s.conn.send(&ToServer::RetryChat { workspace: ws });
+    assert_eq!(s.chat(ws, quiet).agent, "Fake");
+}
+
+#[test]
+fn a_corrupt_workspace_list_keeps_the_chats() {
+    let (mut s, ws) = served();
+    let session = s.chat(ws, quiet).session;
+    let registry = s.state.join("state/pulpo-desktop/workspaces.json");
+    let good = std::fs::read(&registry).unwrap();
+    std::fs::write(&registry, "{").unwrap();
+    s.restart();
+    s.conn.until(|m| matches!(m, ToClient::Workspaces { .. }));
+    assert!(s.state.join(format!("state/pulpo-desktop/chats/{ws}/chat.json")).exists());
+    std::fs::write(&registry, good).unwrap();
+    s.restart();
+    s.chat(ws, |c| quiet(c) && c.session == session);
+}
+
+#[test]
+fn a_pending_permission_is_answered_when_its_agent_stops() {
+    let (mut s, ws) = served();
+    let session = s.chat(ws, quiet).session;
+    s.prompt(ws, "ask");
+    s.chat(ws, |c| c.status == ChatStatus::Waiting);
+    s.conn.send(&ToServer::NewSession { workspace: ws });
+    s.chat(ws, |c| c.status == ChatStatus::ToRead && c.session.is_some() && c.session != session);
+    let entries = s.show(ws);
+    let Some(&Entry::Permission { request, .. }) = entries.iter().find(|e| matches!(e, Entry::Permission { .. })) else { panic!("{entries:?}") };
+    assert!(entries.contains(&Entry::Answered { request, option: None }), "{entries:?}");
+    assert!(matches!(entries.last(), Some(Entry::Started { .. })), "{entries:?}");
+}
+
+#[test]
+fn a_read_only_session_refuses_prompts() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    common::agents_toml(&s.state, &[("FAKE_AGENT_NO_LOAD", "1")]);
+    s.restart();
+    s.chat(ws, |c| quiet(c) && c.read_only);
+    s.prompt(ws, "hello");
+    let ToClient::Error { message } = s.conn.until(|m| matches!(m, ToClient::Error { .. })) else { unreachable!() };
+    assert_eq!(message, "This session can't be continued here: continue in a new session.");
+    assert_eq!(s.show(ws), []);
 }
