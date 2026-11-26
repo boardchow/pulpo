@@ -6,11 +6,11 @@ use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffChangeIndicator, DiffD
 use gpui_kit::component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
 use pulpo_server::changes::{self, Comment};
 use pulpo_server::proto::ToServer;
 
-use crate::model::Model;
+use crate::model::{Model, NOT_CONNECTED};
 use crate::theme;
 
 const CHANGES_POLL: Duration = Duration::from_secs(2);
@@ -24,11 +24,13 @@ pub struct ChangesView {
     hovered: Option<DiffLinePosition>,
     root: Option<PathBuf>,
     draft: Option<Draft>,
+    followed: Vec<Comment>,
     _poll: Option<Task<()>>,
 }
 
 /// A comment being written; a new one has id 0.
 struct Draft {
+    workspace: u64,
     comment: Comment,
     input: Entity<TextareaState>,
     _enter: Subscription,
@@ -38,7 +40,7 @@ impl ChangesView {
     pub fn new(model: Entity<Model>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |this, _, cx| this.watch(cx)).detach();
         let state = cx.new(|cx| DiffState::new([], cx));
-        let mut this = Self { model, patch: String::new(), state, files: 0, error: None, hovered: None, root: None, draft: None, _poll: None };
+        let mut this = Self { model, patch: String::new(), state, files: 0, error: None, hovered: None, root: None, draft: None, followed: vec![], _poll: None };
         this.watch(cx);
         this
     }
@@ -61,6 +63,11 @@ impl ChangesView {
     }
 
     fn watch(&mut self, cx: &mut Context<Self>) {
+        let current = self.model.read(cx).current;
+        if self.draft.as_ref().is_some_and(|draft| Some(draft.workspace) != current) {
+            self.draft = None;
+            cx.notify();
+        }
         let root = self.model.read(cx).current().map(|ws| ws.root.clone());
         if root == self.root {
             return;
@@ -88,13 +95,17 @@ impl ChangesView {
     }
 
     fn follow(&mut self, patch: &str, cx: &mut Context<Self>) {
+        let mut list = self.comments(cx).to_vec();
+        if patch == self.patch && list == self.followed {
+            return;
+        }
         if let Some(draft) = &mut self.draft {
             changes::follow(std::slice::from_mut(&mut draft.comment), patch);
         }
-        let mut list = self.comments(cx).to_vec();
         if !list.is_empty() && changes::follow(&mut list, patch) {
-            self.send(list, cx);
+            self.send(list.clone(), cx);
         }
+        self.followed = list;
     }
 
     fn send(&self, list: Vec<Comment>, cx: &App) {
@@ -146,6 +157,7 @@ impl ChangesView {
     }
 
     fn edit(&mut self, comment: Comment, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.model.read(cx).current else { return };
         let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true));
         input.update(cx, |input, cx| {
             input.set_value(comment.text.clone(), window, cx);
@@ -156,7 +168,7 @@ impl ChangesView {
                 this.save(window, cx);
             }
         });
-        self.draft = Some(Draft { comment, input, _enter });
+        self.draft = Some(Draft { workspace, comment, input, _enter });
         cx.notify();
     }
 
@@ -168,6 +180,9 @@ impl ChangesView {
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.model.read(cx).link.is_none() {
+            return;
+        }
         let Some(Draft { comment, input, .. }) = self.close(window, cx) else { return };
         let text = input.read(cx).value().to_string();
         if text.trim().is_empty() {
@@ -263,6 +278,7 @@ impl Render for ChangesView {
         let tint = cx.theme().primary.opacity(0.15);
         let decorations: Vec<DiffDecoration> = comments.iter().filter(|c| !c.outdated).map(|c| DiffDecoration::new(DiffLineRange::new(c.path.clone(), side(c), c.first, c.last)).with_background(tint)).collect();
         let draft = self.draft.as_ref().map(|draft| (draft.comment.id, draft.input.clone()));
+        let offline = self.model.read(cx).link.is_none();
         let (view, font) = (cx.entity().downgrade(), cx.theme().font_family.clone());
         let hover_view = view.clone();
         let diff = Diff::new(&self.state)
@@ -283,6 +299,7 @@ impl Render for ChangesView {
                             view.update(cx, |this, cx| this.close(window, cx)).ok();
                         })
                         .child(Textarea::new(input).appearance(false).cursor_text())
+                        .when(offline, |el| el.child(div().id("not-connected").test_support().aria_label(NOT_CONNECTED).text_color(cx.theme().danger).child(NOT_CONNECTED)))
                         .into_any_element()
                     }
                     None => row.child(comment_row(comment, view.clone(), cx)).into_any_element(),
@@ -458,6 +475,41 @@ pub(crate) mod tests {
         act(cx, handle, |window, cx| window.press("escape", cx));
         assert_eq!(draft_text(cx, &view), None);
         assert!(sent_comments(&sent).is_empty());
+    }
+
+    #[gpui_kit::test]
+    fn saving_while_disconnected_keeps_the_draft(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, model, view, sent) = open(cx, &[&repo]);
+        cx.update(|cx| model.update(cx, |m, _| (m.link, m.connected) = (None, false)));
+        draft_on(cx, handle, &view, 2, 2);
+        act(cx, handle, |window, cx| window.input("Keep me", cx));
+        act(cx, handle, |window, cx| window.press("enter", cx));
+        assert_eq!(draft_text(cx, &view).as_deref(), Some("Keep me"));
+        assert!(sent_comments(&sent).is_empty());
+        act(cx, handle, |window, cx| window.render_frame(cx));
+        assert!(cx.update_window(handle, |_, window, _| window.try_find("not-connected").is_some()).unwrap());
+    }
+
+    #[gpui_kit::test]
+    fn a_draft_stays_with_its_workspace(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, model, view, sent) = open(cx, &[&repo, &repo]);
+        let theirs = Comment { id: 1, path: "a.txt".into(), deleted: false, first: 2, last: 2, text: "Theirs".into(), code: vec!["2".into()], outdated: false };
+        cx.update(|cx| model.update(cx, |m, _| m.comments.insert(2, vec![theirs.clone()])));
+        draft_on(cx, handle, &view, 2, 2);
+        act(cx, handle, |window, cx| window.input("Mine", cx));
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.current = Some(2);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(draft_text(cx, &view), None);
+        act(cx, handle, |window, cx| window.press("enter", cx));
+        assert!(!sent.lock().unwrap().iter().any(|m| matches!(m, ToServer::Comments { .. })));
+        assert_eq!(model.read_with(cx, |m, _| m.comments[&2].clone()), [theirs]);
     }
 
     #[gpui_kit::test]
