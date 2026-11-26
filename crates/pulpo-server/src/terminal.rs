@@ -1,10 +1,9 @@
 use crate::proto::SelectKind;
 use crate::pty::Pty;
-use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::event::{Event, EventListener, WindowSize};
+use alacritty_terminal::grid::{Dimensions, Scroll};
 use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
-use alacritty_terminal::event::{Event, EventListener, WindowSize};
-use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Term};
 use alacritty_terminal::vte::ansi::{Processor, Rgb};
@@ -133,7 +132,9 @@ impl Terminal {
     }
 
     pub fn scroll(&mut self, delta: i32) {
-        self.term.scroll_display(Scroll::Delta(delta));
+        // The client's number is clamped before it reaches alacritty's unchecked addition.
+        let reach = (self.term.history_size() + self.term.screen_lines()) as i32;
+        self.term.scroll_display(Scroll::Delta(delta.clamp(-reach, reach)));
     }
 
     /// Whether it was scrolled up.
@@ -146,7 +147,8 @@ impl Terminal {
     /// Points are (viewport row, col); a grid line is the viewport row less how far the view is scrolled up.
     pub fn select(&mut self, kind: SelectKind, start: (i32, u16), end: (i32, u16)) {
         let offset = self.term.grid().display_offset() as i32;
-        let point = |(row, col): (i32, u16)| Point::new(Line(row - offset), Column(col as usize));
+        let (top, bottom) = (-(self.term.history_size() as i32) - 1, self.term.screen_lines() as i32);
+        let point = |(row, col): (i32, u16)| Point::new(Line(row.clamp(top, bottom) - offset), Column(col as usize));
         let ty = match kind {
             SelectKind::Simple => SelectionType::Simple,
             SelectKind::Word => SelectionType::Semantic,

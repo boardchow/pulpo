@@ -613,3 +613,33 @@ fn copies_the_selected_text() {
     close(&mut conn, &[id]);
     stop(server, conn, &state);
 }
+
+#[test]
+fn hostile_scroll_and_select_numbers_leave_the_server_alive() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    conn.screen_until(id, Duration::from_secs(5), prompt);
+    conn.input(id, b"seq 1 100\r");
+    conn.screen_until(id, Duration::from_secs(5), |s| common::text(s).lines().any(|l| l.trim_end() == "100") && prompt(s));
+    conn.send(&ToServer::Scroll { id, delta: 30 });
+    conn.screen_until(id, Duration::from_secs(5), |s| s.display_offset == 30);
+    for delta in [i32::MAX, i32::MIN, i32::MAX] {
+        conn.send(&ToServer::Scroll { id, delta });
+        let screen = conn.screen_until(id, Duration::from_secs(5), |_| true);
+        assert!(screen.display_offset <= screen.history);
+    }
+    conn.send(&ToServer::Scroll { id, delta: i32::MIN });
+    conn.send(&ToServer::Scroll { id, delta: 30 });
+    conn.screen_until(id, Duration::from_secs(5), |s| s.display_offset == 30);
+    for (start, end) in [((i32::MIN, 0), (i32::MAX, 5)), ((i32::MAX, 0), (i32::MIN, 5))] {
+        conn.send(&ToServer::Select { id, kind: SelectKind::Simple, start, end });
+        conn.send(&ToServer::Copy { id });
+        conn.until(|m| matches!(m, ToClient::Copied { .. }));
+    }
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
