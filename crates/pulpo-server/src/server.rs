@@ -130,6 +130,16 @@ struct Server {
     lock: File,
     listener: RawFd,
     upgrade: Option<(u64, PathBuf)>,
+    kept: Vec<Reopen>,
+}
+
+#[derive(Serialize, Deserialize, PartialEq)]
+struct Reopen {
+    tag: String,
+    workspace: u64,
+    cwd: PathBuf,
+    rows: u16,
+    cols: u16,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -191,6 +201,7 @@ fn start() -> Result<()> {
     scripts::capture_login_env();
     eprintln!("pulpo-desktop server started, pid {}", std::process::id());
     let (mut server, rx) = Server::new(lock, listener)?;
+    server.reopen();
     server.serve(&rx);
     Ok(())
 }
@@ -273,6 +284,7 @@ impl Server {
             lock,
             listener: fd,
             upgrade: None,
+            kept: Vec::new(),
         };
         Ok((server, rx))
     }
@@ -662,20 +674,65 @@ impl Server {
             bail!("the workspace is being deleted");
         }
         let ws = workspaces::all().into_iter().find(|w| w.id == workspace).with_context(|| format!("no workspace {workspace}"))?;
+        let tag = format!("{}-{}", std::process::id(), self.next_terminal);
+        let cwd = ws.root.clone();
+        self.open(&ws, tag, cwd, rows, cols)
+    }
+
+    /// `tag` is what the apps know the terminal by; `PULPO_DESKTOP_TAB` always names this server's pid and the terminal's id.
+    fn open(&mut self, ws: &Workspace, tag: String, cwd: PathBuf, rows: u16, cols: u16) -> Result<u32> {
         let id = self.next_terminal;
-        let tag = format!("{}-{id}", std::process::id());
+        let tab = format!("{}-{id}", std::process::id());
         let mut env = scripts::env(ws.worktree.as_ref().map(worktree::env).unwrap_or_default());
         // Don't let programs assume the features of the terminal the server was started from.
         env.retain(|(k, _)| !k.starts_with("TERM_PROGRAM"));
-        env.extend([("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("PULPO_DESKTOP_TAB", &tag)].map(|(k, v)| (k.to_string(), v.to_string())));
+        env.extend([("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("PULPO_DESKTOP_TAB", &tab)].map(|(k, v)| (k.to_string(), v.to_string())));
         let shell = env.iter().find(|(k, _)| k == "SHELL").map_or_else(|| "/bin/zsh".to_string(), |(_, v)| v.clone());
         let inherited: Vec<String> = std::env::vars_os().filter_map(|(k, _)| k.into_string().ok()).filter(|k| !env.iter().any(|(e, _)| e == k)).collect();
         let env: Vec<(&str, &str)> = env.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
         let unset: Vec<&str> = inherited.iter().map(String::as_str).collect();
-        let pty = pty::spawn(&shell, &["-l".into()], &ws.root, &env, &unset, (rows, cols))?;
-        self.add(Terminal::new(id, tag, workspace, ws.root, pty, rows, cols))?;
+        let pty = pty::spawn(&shell, &["-l".into()], &cwd, &env, &unset, (rows, cols))?;
+        self.add(Terminal::new(id, tag, ws.id, cwd, pty, rows, cols))?;
         self.next_terminal += 1;
         Ok(id)
+    }
+
+    fn reopen(&mut self) {
+        let Ok(bytes) = fs::read(reopen_file()) else { return };
+        let saved: Vec<Reopen> = serde_json::from_slice(&bytes).unwrap_or_else(|e| {
+            eprintln!("reading the terminals to reopen: {e}");
+            Vec::new()
+        });
+        let list = workspaces::all();
+        for r in saved {
+            let Some(ws) = list.iter().find(|w| w.id == r.workspace && w.root.is_dir()) else { continue };
+            let cwd = if r.cwd.is_dir() { r.cwd } else { ws.root.clone() };
+            if let Err(e) = self.open(ws, r.tag, cwd, r.rows, r.cols) {
+                eprintln!("could not reopen a terminal: {e:#}");
+            }
+        }
+        self.persist();
+    }
+
+    fn persist(&mut self) {
+        let kept: Vec<Reopen> = self
+            .terminals
+            .iter()
+            .filter(|t| t.exited.is_none() && t.stopping.is_none())
+            .map(|t| {
+                let t = &t.terminal;
+                let (rows, cols) = t.size();
+                Reopen { tag: t.tag.clone(), workspace: t.workspace, cwd: t.cwd.clone(), rows, cols }
+            })
+            .collect();
+        if kept == self.kept {
+            return;
+        }
+        let (file, tmp) = (reopen_file(), dir().join("terminals.json.tmp"));
+        match serde_json::to_vec(&kept).map_err(io::Error::from).and_then(|json| write_private(&tmp, &json)).and_then(|()| fs::rename(&tmp, &file)) {
+            Ok(()) => self.kept = kept,
+            Err(e) => eprintln!("saving the terminals to reopen: {e}"),
+        }
     }
 
     fn add(&mut self, terminal: Terminal) -> io::Result<()> {
@@ -772,6 +829,7 @@ impl Server {
     }
 
     fn push_terminals(&mut self) {
+        self.persist();
         let list: Vec<TermInfo> = self.terminals.iter().map(Live::info).collect();
         if list != self.sent {
             self.sent = list.clone();
@@ -958,6 +1016,10 @@ fn set_cloexec(fd: RawFd, on: bool) -> io::Result<()> {
         return Err(io::Error::last_os_error());
     }
     Ok(())
+}
+
+fn reopen_file() -> PathBuf {
+    dir().join("terminals.json")
 }
 
 fn buffer_file(id: u32) -> PathBuf {

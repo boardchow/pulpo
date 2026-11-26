@@ -805,3 +805,34 @@ fn a_fresh_start_removes_buffer_files_left_by_an_upgrade() {
     assert!(!stale.exists());
     stop(server, conn, &state);
 }
+
+fn terminals(conn: &mut common::Conn, count: usize) -> Vec<pulpo_server::proto::TermInfo> {
+    let ToClient::Terminals { list } = conn.until(|m| matches!(m, ToClient::Terminals { list } if list.len() == count)) else { unreachable!() };
+    list
+}
+
+#[test]
+fn reopens_shells_after_the_server_restarts() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let ids = [spawn(&mut conn, ws.id), spawn(&mut conn, ws.id), spawn(&mut conn, ws.id)];
+    close(&mut conn, &ids[2..]);
+    let before = terminals(&mut common::Conn::open(&common::sock(&state)), 2);
+    let (server, mut conn) = crash(server, conn, &state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut after = terminals(&mut conn, 2);
+    let mut before = before;
+    before.sort_by(|a, b| a.tag.cmp(&b.tag));
+    after.sort_by(|a, b| a.tag.cmp(&b.tag));
+    assert_eq!(after.iter().map(|t| (&t.tag, &t.cwd, t.workspace)).collect::<Vec<_>>(), before.iter().map(|t| (&t.tag, &t.cwd, t.workspace)).collect::<Vec<_>>());
+    let new = after[0].id;
+    conn.send(&ToServer::Watch { ids: vec![new] });
+    conn.input(new, b"echo tab=$PULPO_DESKTOP_TAB\r");
+    let screen = conn.screen_until(new, Duration::from_secs(10), |s| common::text(s).contains(&format!("tab={}-{new}", server.id())));
+    assert!(!common::text(&screen).contains(&after[0].tag));
+    close(&mut conn, &after.iter().map(|t| t.id).collect::<Vec<_>>());
+    stop(server, conn, &state);
+}
