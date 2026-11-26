@@ -1,3 +1,5 @@
+pub use agent_client_protocol::v1::schema as acp;
+
 pub mod agents;
 pub mod client;
 pub mod git;
@@ -12,6 +14,7 @@ pub mod scripts;
 pub mod server;
 pub mod stopping;
 pub mod terminal;
+pub mod transcript;
 pub mod workspaces;
 pub mod worktree;
 

@@ -9,6 +9,7 @@ license = "MIT"
 test-support = []
 
 [dependencies]
+agent-client-protocol.workspace = true
 alacritty_terminal.workspace = true
 anyhow.workspace = true
 ignore.workspace = true
