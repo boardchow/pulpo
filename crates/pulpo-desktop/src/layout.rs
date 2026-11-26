@@ -1,12 +1,9 @@
-use std::collections::BTreeMap;
 use std::fs;
 use std::path::PathBuf;
 
 use pulpo_server::paths::state_dir;
 use pulpo_server::server;
 use serde::{Deserialize, Serialize};
-
-use crate::terminals::Node;
 
 #[derive(Debug, Default, Clone, Copy, PartialEq, Serialize, Deserialize)]
 pub enum Panel {
@@ -23,7 +20,6 @@ pub struct Layout {
     pub divider: Vec<f32>,
     pub collapsed: Vec<PathBuf>,
     pub panel: Panel,
-    pub terminals: BTreeMap<u64, Node>,
 }
 
 /// A development app run from one of our terminals keeps its own, like its server.
@@ -65,13 +61,11 @@ mod tests {
     }
 
     #[test]
-    fn layout_keeps_the_splits_per_workspace() {
+    fn a_layout_saved_with_terminal_splits_still_loads() {
         pulpo_server::paths::use_test_root(&scratch("layout-splits"));
-        let leaf = |tag: &str| Box::new(Node::Leaf(tag.into()));
-        let terminals = BTreeMap::from([(3, Node::Split { down: true, a: leaf("a"), b: leaf("b") }), (7, Node::Leaf("c".into()))]);
-        let layout = Layout { terminals, ..Layout::default() };
-        save(&layout);
-        assert_eq!(load(), layout);
+        std::fs::create_dir_all(state_dir()).unwrap();
+        std::fs::write(file(), r#"{"current":3,"terminals":{"3":{"Leaf":"a"}}}"#).unwrap();
+        assert_eq!(load().current, Some(3));
     }
 
     #[test]

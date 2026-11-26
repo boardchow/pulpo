@@ -1,12 +1,11 @@
-use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px, rgb, svg};
-use pulpo_server::proto::ToServer;
+use gpui_kit::{AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px, rgb, svg};
+use pulpo_server::proto::{TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
 use crate::keys::{CloseTerminal, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace};
@@ -25,6 +24,7 @@ const BRANCH_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 
 const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, "Arrives in slice 4"), ("Files", LucideIcon::Folder, "Arrives in slice 5"), ("Terminal", LucideIcon::SquareTerminal, "No terminals")];
 const TERMINAL: usize = 2;
+const PANEL_BUTTONS: gpui_kit::Pixels = px(56.);
 
 pub struct Shell {
     model: Entity<Model>,
@@ -142,31 +142,13 @@ impl Shell {
     }
 
     fn shown_terminals(&self, cx: &App) -> Vec<u32> {
-        let m = self.model.read(cx);
-        match m.current().filter(|_| self.tab == TERMINAL && self.layout.panel != Panel::Hidden) {
-            Some(ws) => m.terminals.iter().filter(|t| t.workspace == ws.id).map(|t| t.id).collect(),
-            None => vec![],
-        }
+        selected_terminal(self.model.read(cx)).filter(|_| self.tab == TERMINAL && self.layout.panel != Panel::Hidden).into_iter().collect()
     }
 
-    /// Keeps the splits, the watched screens, the read marks and the first shell in step with the model.
+    /// Keeps the watched screens, the read marks and the first shell in step with the model.
     fn sync(&mut self, cx: &mut Context<Self>) {
         let shown = self.shown_terminals(cx);
         let m = self.model.read(cx);
-        if m.listed {
-            let workspaces: BTreeSet<u64> = self.layout.terminals.keys().copied().chain(m.terminals.iter().map(|t| t.workspace)).collect();
-            let trees: BTreeMap<u64, terminals::Node> = workspaces
-                .into_iter()
-                .filter_map(|ws| {
-                    let live: Vec<&str> = m.terminals.iter().filter(|t| t.workspace == ws).map(|t| t.tag.as_str()).collect();
-                    terminals::arrange(self.layout.terminals.get(&ws).cloned(), &live).map(|tree| (ws, tree))
-                })
-                .collect();
-            if trees != self.layout.terminals {
-                self.layout.terminals = trees;
-                layout::save(&self.layout);
-            }
-        }
         if m.link.is_none() {
             (self.watching, self.first_shell) = (None, None);
         } else if self.watching.as_ref() != Some(&shown) {
@@ -199,19 +181,26 @@ impl Shell {
         cx.notify();
     }
 
-    fn focus_main_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    fn show_terminal(&mut self, id: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
+        self.tab = TERMINAL;
+        self.model.update(cx, |m, _| {
+            if let (Some(ws), Some(id)) = (m.current, id) {
+                m.shown_terminal.insert(ws, id);
+            }
+        });
         let m = self.model.read(cx);
-        let main = m.current.and_then(|ws| self.layout.terminals.get(&ws)).map(terminals::main);
-        if let Some(view) = m.terminals.iter().find(|t| Some(t.tag.as_str()) == main).and_then(|t| m.views.get(&t.id)) {
-            window.focus(&view.focus_handle(cx), cx);
+        if let Some(handle) = selected_terminal(m).and_then(|id| m.views.get(&id)).map(|view| view.focus_handle(cx)) {
+            window.focus(&handle, cx);
         }
+        self.sync(cx);
+        cx.notify();
     }
 
     fn close_focused_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
-        let main = m.current.and_then(|ws| self.layout.terminals.get(&ws)).map(terminals::main);
+        let main = workspace_terminals(m).next().map(|t| t.id);
         let focused = m.terminals.iter().find(|t| m.views.get(&t.id).is_some_and(|view| view.focus_handle(cx).is_focused(window)));
-        if let Some(t) = focused.filter(|t| Some(t.tag.as_str()) != main) {
+        if let Some(t) = focused.filter(|t| Some(t.id) != main) {
             m.send(&ToServer::Close { id: t.id });
         }
     }
@@ -234,7 +223,7 @@ fn top(id: &'static str, bar: TitleBar) -> impl IntoElement {
     div().id(id).test_support().flex_shrink_0().child(bar.h(crate::theme::pane_header()))
 }
 
-fn tab(id: ElementId, label: &'static str, active: bool, cx: &App) -> impl StatefulInteractiveElement + ParentElement + IntoElement + use<> {
+fn tab(id: ElementId, label: SharedString, active: bool, cx: &App) -> impl StatefulInteractiveElement + ParentElement + IntoElement + use<> {
     let theme = cx.theme();
     h_flex()
         .id(id)
@@ -243,6 +232,7 @@ fn tab(id: ElementId, label: &'static str, active: bool, cx: &App) -> impl State
         .aria_label(label)
         .aria_selected(active)
         .relative()
+        .flex_shrink_0()
         .h(px(26.))
         .px_2()
         .gap_1p5()
@@ -250,6 +240,15 @@ fn tab(id: ElementId, label: &'static str, active: bool, cx: &App) -> impl State
         .text_size(crate::theme::text())
         .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
         .map(|el| if active { el.bg(theme.accent).text_color(theme.foreground) } else { el.text_color(theme.muted_foreground).hover(|el| el.text_color(theme.foreground)) })
+}
+
+fn workspace_terminals(m: &Model) -> impl Iterator<Item = &TermInfo> {
+    m.terminals.iter().filter(move |t| Some(t.workspace) == m.current)
+}
+
+fn selected_terminal(m: &Model) -> Option<u32> {
+    let wanted = m.current.and_then(|ws| m.shown_terminal.get(&ws));
+    workspace_terminals(m).find(|t| Some(&t.id) == wanted).or_else(|| workspace_terminals(m).next()).map(|t| t.id)
 }
 
 fn placeholder(text: impl Into<SharedString>, cx: &Context<Shell>) -> impl IntoElement {
@@ -299,7 +298,7 @@ impl Render for Shell {
                     this.log_open = false;
                     cx.notify();
                 }));
-            tab("setup-log".into(), "Setup log", open, cx)
+            tab("setup-log".into(), "Setup log".into(), open, cx)
                 .group("setup-log")
                 .when(!open, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| {
@@ -375,54 +374,110 @@ impl Render for Shell {
                 .into_any_element()
         } else {
             let theme = cx.theme();
-            let current_terminals = || m.terminals.iter().filter(|t| Some(t.workspace) == m.current);
-            let activity = if current_terminals().any(|t| t.working) {
-                Some(("Working", div().rounded_full().bg(theme.title_bar).child(Spin::new("terminal-spin", Size::Size(px(10.)), muted)).into_any_element()))
-            } else if current_terminals().any(|t| t.unread) {
-                Some(("Unread", div().size(px(10.)).rounded_full().border_2().border_color(theme.title_bar).bg(crate::theme::unread()).into_any_element()))
-            } else {
-                None
+            let selected = selected_terminal(m);
+            let mark = |t: &TermInfo| {
+                let mark = if t.working {
+                    Some(("Working", div().rounded_full().bg(theme.title_bar).child(Spin::new(SharedString::from(format!("terminal-spin-{}", t.id)), Size::Size(px(10.)), muted)).into_any_element()))
+                } else if t.unread {
+                    Some(("Unread", div().size(px(10.)).rounded_full().border_2().border_color(theme.title_bar).bg(crate::theme::unread()).into_any_element()))
+                } else {
+                    None
+                };
+                // Over the icon's corner, so nothing moves when it comes and goes.
+                mark.map(|(label, mark)| div().id(SharedString::from(format!("terminal-activity-{}", t.id))).test_support().aria_label(label).absolute().top(px(-4.)).right(px(-5.)).child(mark))
             };
-            // Over the icon's corner, so nothing moves when it comes and goes.
-            let mut mark = activity.filter(|_| self.tab != TERMINAL).map(|(label, mark)| div().id("terminal-activity").test_support().aria_label(label).absolute().top(px(-4.)).right(px(-5.)).child(mark));
-            let tabs = TABS.iter().enumerate().map(|(ix, (label, icon, _))| {
-                let mark = if ix == TERMINAL { mark.take() } else { None };
-                tab(format!("tab-{}", label.to_lowercase()).into(), label, ix == self.tab, cx)
-                    .on_click(cx.listener(move |this, _, window, cx| {
+            let fixed = TABS[..TERMINAL].iter().enumerate().map(|(ix, (label, icon, _))| {
+                tab(format!("tab-{}", label.to_lowercase()).into(), (*label).into(), ix == self.tab, cx)
+                    .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = ix;
-                        if ix == TERMINAL {
-                            this.focus_main_terminal(window, cx);
-                        }
                         this.sync(cx);
                         cx.notify();
                     }))
-                    .child(div().relative().child(Icon::new(*icon).size(crate::theme::icon_size())).children(mark))
+                    .child(Icon::new(*icon).size(crate::theme::icon_size()))
                     .child(*label)
+                    .into_any_element()
             });
+            let terminal_icon = || Icon::new(TABS[TERMINAL].1).size(crate::theme::icon_size());
+            let listed: Vec<&TermInfo> = workspace_terminals(m).collect();
+            let terminal_tabs: Vec<AnyElement> = if listed.is_empty() {
+                vec![tab("tab-terminal".into(), "Terminal".into(), self.tab == TERMINAL, cx).on_click(cx.listener(|this, _, window, cx| this.show_terminal(None, window, cx))).child(terminal_icon()).child("Terminal").into_any_element()]
+            } else {
+                listed
+                    .iter()
+                    .enumerate()
+                    .map(|(ix, t)| {
+                        let id = t.id;
+                        let active = self.tab == TERMINAL && selected == Some(id);
+                        let name: SharedString = if ix == 0 { "tab-terminal".into() } else { format!("tab-terminal-{id}").into() };
+                        let close = (ix > 0).then(|| {
+                            let model = self.model.clone();
+                            div()
+                                .id(SharedString::from(format!("close-{id}")))
+                                .test_support()
+                                .aria_label("Close terminal")
+                                .absolute()
+                                .top(px(3.))
+                                .right(px(3.))
+                                .size(px(20.))
+                                .flex()
+                                .items_center()
+                                .justify_center()
+                                .rounded(px(4.))
+                                .bg(crate::theme::raised())
+                                .invisible()
+                                .group_hover(name.clone(), |style| style.visible())
+                                .child(Icon::new(IconName::Close).size(crate::theme::icon_size()).text_color(theme.foreground))
+                                .on_click(move |_, _, cx| {
+                                    cx.stop_propagation();
+                                    model.read(cx).send(&ToServer::Close { id });
+                                })
+                        });
+                        tab(name.clone().into(), terminals::label(ix), active, cx)
+                            .group(name)
+                            .on_click(cx.listener(move |this, _, window, cx| this.show_terminal(Some(id), window, cx)))
+                            .child(div().relative().child(terminal_icon()).children(mark(t).filter(|_| !active)))
+                            .child(terminals::label(ix))
+                            .children(close)
+                            .into_any_element()
+                    })
+                    .collect()
+            };
             let expanded = self.layout.panel == Panel::Expanded;
-            let panel_row = TitleBar::new()
-                .pl(if expanded { TRAFFIC_LIGHTS_INSET } else { px(8.) })
-                .pr_2()
-                .bg(theme.title_bar)
-                .child(
-                    h_flex()
-                        .gap_0p5()
-                        .children(tabs)
-                        .child(crate::theme::icon_button("new-terminal", Icon::new(IconName::Plus).text_color(muted)).tooltip("New terminal").on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
-                )
-                .child(
-                    h_flex()
-                        .gap_0p5()
-                        .child(
-                            crate::theme::icon_button("expand-panel", Icon::new(if expanded { LucideIcon::Minimize } else { LucideIcon::Maximize }).text_color(muted))
-                                .tooltip(if expanded { "Restore" } else { "Expand" })
-                                .on_click(cx.listener(move |this, _, _, cx| this.set_panel(if expanded { Panel::Shown } else { Panel::Expanded }, cx))),
-                        )
-                        .child(crate::theme::icon_button("hide-panel", Icon::new(IconName::PanelRightClose).text_color(muted)).tooltip("Hide panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Hidden, cx)))),
-                );
-            let tree = m.current.filter(|_| self.tab == TERMINAL).and_then(|ws| self.layout.terminals.get(&ws));
-            let content = match tree {
-                Some(tree) => terminals::render(tree, terminals::main(tree), &self.model, cx),
+            let panel_row = TitleBar::new().pl(if expanded { TRAFFIC_LIGHTS_INSET } else { px(8.) }).pr_2().bg(theme.title_bar).child(
+                // Positioned, so many tabs scroll instead of widening the bar: the kit sizes its row to the content.
+                div()
+                    .relative()
+                    .size_full()
+                    .child(
+                        h_flex()
+                            .id("panel-tabs")
+                            .test_support()
+                            .absolute()
+                            .inset_0()
+                            .right(PANEL_BUTTONS)
+                            .overflow_x_scroll()
+                            .gap_0p5()
+                            .children(fixed)
+                            .children(terminal_tabs)
+                            .child(crate::theme::icon_button("new-terminal", Icon::new(IconName::Plus).text_color(muted)).tooltip("New terminal").on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
+                    )
+                    .child(
+                        h_flex()
+                            .absolute()
+                            .top_0()
+                            .bottom_0()
+                            .right_0()
+                            .gap_0p5()
+                            .child(
+                                crate::theme::icon_button("expand-panel", Icon::new(if expanded { LucideIcon::Minimize } else { LucideIcon::Maximize }).text_color(muted))
+                                    .tooltip(if expanded { "Restore" } else { "Expand" })
+                                    .on_click(cx.listener(move |this, _, _, cx| this.set_panel(if expanded { Panel::Shown } else { Panel::Expanded }, cx))),
+                            )
+                            .child(crate::theme::icon_button("hide-panel", Icon::new(IconName::PanelRightClose).text_color(muted)).tooltip("Hide panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Hidden, cx)))),
+                    ),
+            );
+            let content = match selected.filter(|_| self.tab == TERMINAL) {
+                Some(id) => terminals::pane(id, &self.model, cx),
                 None => placeholder(TABS[self.tab].2, cx).into_any_element(),
             };
             let panel = v_flex().size_full().bg(theme.title_bar).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(content));

@@ -31,6 +31,8 @@ pub struct Model {
     pub focus_spawned: bool,
     /// Spawned at this app's request, focused as soon as the server lists it.
     pub focus_next: Option<u32>,
+    /// The terminal tab each workspace shows; its first terminal when unset or gone.
+    pub shown_terminal: HashMap<u64, u32>,
     pub views: HashMap<u32, Entity<TermView>>,
 }
 
@@ -110,8 +112,9 @@ impl Model {
                 (self.terminals, self.listed) = (list, true);
                 self.focus_next(window, cx);
             }
-            Event::Message(ToClient::Spawned { id, .. }) => {
+            Event::Message(ToClient::Spawned { workspace, id }) => {
                 if std::mem::take(&mut self.focus_spawned) {
+                    self.shown_terminal.insert(workspace, id);
                     self.focus_next = Some(id);
                     self.focus_next(window, cx);
                 }

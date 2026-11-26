@@ -353,8 +353,8 @@ The mockup the owner approved is `docs/superpowers/mockups/layout.html`.
   - At the right of the tab strip, expand gives the panel the whole content area (sidebar and chat hidden, the tabs
     inset past the traffic lights) until pressed again, and hide collapses it so the chat takes the space; a button at the right of the main column's top shows it again. The
     panel's state is remembered.
-- **Terminal tab indicator**: a pulsing dot while a terminal prints on its own, a magenta dot when one finished
-  or rang the bell, until the tab is opened. *(My call.)*
+- **Terminal tab indicator**: a spinner on a terminal's tab while it prints on its own, a magenta dot when it
+  finished or rang the bell, until its tab is opened. *(My call.)*
 - **Empty state** (no workspace yet): the pulpo, "No workspaces", and the New workspace button.
 
 ### Changes tab
@@ -392,18 +392,16 @@ Claude Desktop's model.
 
 - A workspace's terminals, drawn by an element we write from the screen frames the server sends: cells grouped
   into runs, cursor, scrollback, selection and copy. The emulator is not in the app.
-- Layout, Pulpo's rule:
-  - the first terminal takes the whole tab;
-  - a second goes below it;
-  - a third splits the bottom one side by side;
-  - more keep splitting the last pane.
-
-  Dividers are draggable. Split sizes are not saved across restarts.
+- One terminal per tab (the owner dropped Pulpo's splits, 2026-11-26): the first is the **Terminal** tab, each
+  further one gets its own tab after it, "Terminal 2", "Terminal 3", in the order they opened. One terminal shows
+  at a time. The tab strip scrolls sideways when the tabs don't fit; expand and hide stay in place.
 - **+** (or ⌘T, which also opens the Terminal tab) adds a shell in the workspace's folder, with the workspace's
-  environment. ⌘W or the pane's × closes
-  one (Pulpo's stop sequence: Ctrl-C, wait, hang up the process groups).
-- Each pane has a header with its title (from the program), a spinner while it works, and a close button. A mark on
-  the Terminal tab shows activity in a terminal you are not looking at.
+  environment, opens its tab and focuses it. Clicking a terminal's tab shows and focuses it.
+- The first terminal can't be closed. The others show a × on hover inside their tab, like the Setup log tab; that
+  or ⌘W closes one (Pulpo's stop sequence: Ctrl-C, wait, hang up the process groups). When the shown terminal
+  closes, the first one shows. If the first terminal's shell exits, the next becomes the first.
+- A terminal you are not looking at that works shows a spinner on its tab's icon, one that finished or rang the
+  bell a magenta dot, until you open it.
 - A workspace gets its first shell lazily, when it becomes current and has none.
 - A terminal watches the server only while it is visible.
 - Keys: ⌘C copies the selection, ⌘V pastes, everything else goes to the program. Option is Meta (it sends Esc
@@ -494,8 +492,7 @@ Pulpo Dark, from Pulpo's `theme.rs`:
 ### Persistence (all in the state folder)
 
 - **Registry of workspaces**: Pulpo's format and `flock`.
-- **Layout**: the workspace on screen, the tab per workspace, the divider, the terminal splits, open terminals
-  by tag.
+- **Layout**: the workspace on screen, the divider, the panel's state, the folded projects.
 - **Per chat**: the transcript, agent, ACP session id.
 - **PR watcher**: items already delivered.
 - **Logs**: setup and teardown logs, the server log.
