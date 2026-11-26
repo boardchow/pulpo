@@ -387,7 +387,11 @@ fn folder(conn: &mut common::Conn, state: &Path) -> Workspace {
 }
 
 fn spawn(conn: &mut common::Conn, workspace: u64) -> u32 {
-    conn.send(&ToServer::Spawn { workspace, rows: 10, cols: 40 });
+    spawn_wide(conn, workspace, 40)
+}
+
+fn spawn_wide(conn: &mut common::Conn, workspace: u64, cols: u16) -> u32 {
+    conn.send(&ToServer::Spawn { workspace, rows: 10, cols });
     let ToClient::Spawned { id, .. } = conn.until(|m| matches!(m, ToClient::Spawned { workspace: w, .. } if *w == workspace)) else { unreachable!() };
     conn.send(&ToServer::Watch { ids: vec![id] });
     id
@@ -642,4 +646,59 @@ fn hostile_scroll_and_select_numbers_leave_the_server_alive() {
     }
     close(&mut conn, &[id]);
     stop(server, conn, &state);
+}
+
+fn run_in_shell(conn: &mut common::Conn, id: u32, command: &str, done: &str) -> String {
+    conn.input(id, format!("{command}\r").as_bytes());
+    let screen = conn.screen_until(id, Duration::from_secs(10), |s| common::text(s).lines().any(|l| l.starts_with(done)));
+    common::text(&screen)
+}
+
+#[test]
+fn an_isolated_workspace_shell_has_its_ports_and_compose_project() {
+    let state = common::state();
+    let repo = common::repo_with_origin(&state.join("code"));
+    settings(&state, "setup = \"true\"\n");
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    create(&mut conn, &repo, "one");
+    let ws = wait_for(&mut conn, |w| w.phase == Phase::Ready && w.kind == Kind::Isolated);
+    let wt = ws.worktree.clone().unwrap();
+    let id = spawn_wide(&mut conn, ws.id, 200);
+    let text = run_in_shell(&mut conn, id, "echo env:$PULPO_PORT:$COMPOSE_PROJECT_NAME:$PULPO_WORKSPACE_NAME:$TERM:$COLORTERM:${TERM_PROGRAM-unset}", "env:");
+    let expected = format!("env:{}:{}:{}:xterm-256color:truecolor:unset", wt.port.unwrap(), wt.project, wt.name);
+    assert!(text.lines().any(|l| l.trim_end() == expected), "{text}");
+    close(&mut conn, &[id]);
+    conn.send(&ToServer::Delete { id: ws.id });
+    wait_for_none(&mut conn);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn a_folder_workspace_shell_has_no_workspace_variables() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn_wide(&mut conn, ws.id, 200);
+    let text = run_in_shell(&mut conn, id, "echo env:${PULPO_PORT-none}:${COMPOSE_PROJECT_NAME-none}:${PULPO_WORKSPACE_NAME-none}:$TERM:$PULPO_DESKTOP_TAB", "env:");
+    let expected = format!("env:none:none:none:xterm-256color:{}-{id}", server.id());
+    assert!(text.lines().any(|l| l.trim_end() == expected), "{text}");
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn a_server_started_inside_a_terminal_uses_the_nested_folder() {
+    let state = common::state();
+    let nested = state.join("state/pulpo-desktop/server-nested");
+    let mut server = common::serve_command(&state, &std::env::var("PATH").unwrap_or_default()).env("PULPO_DESKTOP_TAB", "1-1").spawn().unwrap();
+    let _kill = common::KillOnPanic(server.id());
+    let conn = common::Conn::open(&nested.join("sock"));
+    assert!(!state.join("state/pulpo-desktop/server").exists());
+    drop(conn);
+    assert!(server.wait().unwrap().success());
+    let _ = std::fs::remove_dir_all(&state);
 }

@@ -102,12 +102,16 @@ pub fn serve(state: &Path) -> Child {
 
 /// Its login shell is a stand-in that adds `<state>/login-bin` to the server's PATH; with only `-l`, an interactive sh.
 pub fn serve_with_path(state: &Path, path: &str) -> Child {
+    serve_command(state, path).spawn().unwrap()
+}
+
+pub fn serve_command(state: &Path, path: &str) -> Command {
     let log = File::options().create(true).append(true).open(state.join("server.log")).unwrap();
     let shell = state.join("login-shell");
     let interactive = "[ $# = 1 ] && PS1='pulpo$ ' BASH_SILENCE_DEPRECATION_WARNING=1 exec /bin/sh -i";
     tool(state, "login-shell", &format!("export PATH=\"{}:$PATH\"\n{interactive}\nexec /bin/sh -c \"$4\"", state.join("login-bin").display()));
-    Command::new(env!("CARGO_BIN_EXE_pulpo-desktop"))
-        .arg("serve")
+    let mut cmd = Command::new(env!("CARGO_BIN_EXE_pulpo-desktop"));
+    cmd.arg("serve")
         .env("HOME", state.join("home"))
         .env("XDG_STATE_HOME", state.join("state"))
         .env("XDG_CONFIG_HOME", state.join("config"))
@@ -115,9 +119,8 @@ pub fn serve_with_path(state: &Path, path: &str) -> Child {
         .env("SHELL", shell)
         .env("PATH", path)
         .stdout(log.try_clone().unwrap())
-        .stderr(log)
-        .spawn()
-        .unwrap()
+        .stderr(log);
+    cmd
 }
 
 /// Terminals keep a server running: a failed test must not leave it and its shells behind.
