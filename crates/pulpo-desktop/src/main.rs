@@ -7,6 +7,7 @@ mod setup_log;
 mod shell;
 mod sidebar;
 mod spin;
+mod term_input;
 mod term_view;
 mod theme;
 mod upgrade;
