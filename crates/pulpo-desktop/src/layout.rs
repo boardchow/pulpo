@@ -3,6 +3,7 @@ use std::fs;
 use std::path::PathBuf;
 
 use pulpo_server::paths::state_dir;
+use pulpo_server::server;
 use serde::{Deserialize, Serialize};
 
 use crate::terminals::Node;
@@ -25,14 +26,18 @@ pub struct Layout {
     pub terminals: BTreeMap<u64, Node>,
 }
 
+/// A development app run from one of our terminals keeps its own, like its server.
+fn file() -> PathBuf {
+    state_dir().join(if server::nested() { "layout-nested.json" } else { "layout.json" })
+}
+
 pub fn load() -> Layout {
-    fs::read(state_dir().join("layout.json")).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    fs::read(file()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
 }
 
 pub fn save(layout: &Layout) {
-    let dir = state_dir();
-    let tmp = dir.join("layout.json.tmp");
-    let _ = fs::create_dir_all(&dir).and_then(|()| fs::write(&tmp, serde_json::to_vec(layout).expect("a layout serializes"))).and_then(|()| fs::rename(&tmp, dir.join("layout.json")));
+    let (file, tmp) = (file(), file().with_extension("json.tmp"));
+    let _ = fs::create_dir_all(state_dir()).and_then(|()| fs::write(&tmp, serde_json::to_vec(layout).expect("a layout serializes"))).and_then(|()| fs::rename(&tmp, file));
 }
 
 #[cfg(test)]
@@ -55,6 +60,8 @@ mod tests {
         let layout = Layout { current: Some(4), divider: vec![220., 640., 420.], collapsed: vec!["/code/shop".into()], panel: Panel::Expanded, ..Layout::default() };
         save(&layout);
         assert_eq!(load(), layout);
+        let nested = std::env::var_os("PULPO_DESKTOP_TAB").is_some();
+        assert_eq!((state_dir().join("layout.json").exists(), state_dir().join("layout-nested.json").exists()), (!nested, nested));
     }
 
     #[test]
