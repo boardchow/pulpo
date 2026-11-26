@@ -18,3 +18,24 @@ Findings from the slice 1 task reviews and final review that were judged safe to
 - Final fix-wave re-review (deferred): scripts may get a different XDG_* than the server (self-heals); a moved repository keeps a locked worktree record, so re-creating the same name fails at git worktree add (unlock/prune our own missing path first); commit-failure undo path in add_isolated untested; stale `pending` selection after a refused Create; resume() recaptures the login environment (up to 10 s) instead of carrying it in Resume; hand-deleted log makes a live orphan look ended.
 - Formatting: cargo fmt --check reports many diffs and there is no rustfmt.toml; add one matching the style or format once.
 - PROTOCOL was not bumped for the Creating phase (fine while unreleased).
+
+## Slice 2 (terminals)
+
+Deferred minor items from the slice 2 reviews.
+
+- Option is Meta unconditionally, so layouts that type | [ ] { } with Option lose them; make Left Option configurable later.
+- Split sizes are not saved across restarts.
+- After ⌘W, focus goes to the Shell instead of the neighbouring terminal.
+- Scrollback older than the 4 MB output buffer is lost across an upgrade.
+- Keystrokes queued and query replies pending at the moment of an upgrade are lost.
+- The reader thread of a removed terminal can outlive it while a background job holds the slave.
+- The terminal list is rewritten to `terminals.json` on every resize; stale entries linger when nothing reopens; an unreadable file is silent.
+- Shift+F1 to F4 are sent unmodified; UTF-8 mouse reports above column 2047 are not handled.
+- Ligature fonts are not drawn as ligatures.
+- ZWJ sequences, variation selectors and combining marks have little render coverage.
+- `pressed` can stick if a mouse-up is never delivered; Up is skipped if Shift is pressed mid drag in a reported drag.
+- IME was not tried with a real input source.
+- Cmd-C with a selection scrolled out of view; empty key_char input; spawn size is taken from an arbitrary view.
+- Server: TermSize comes from alacritty's test module; DimWhite range is 259..=265 instead of 259..=266; inverse default ignores OSC 10/11; the screen is walked twice per frame.
+- Server: the pty Drop reaps once with WNOHANG; a buffer file may remain if a resume crashes; the rows==1 nudge does nothing.
+- Tests missing for: the Full-damage fallback, a wide char in a selection, the agent double Ctrl-C in stopping.rs, output produced during an upgrade handover, the failed-exec CLOEXEC restore, input time and Seen end to end, the nested server beyond its socket location.

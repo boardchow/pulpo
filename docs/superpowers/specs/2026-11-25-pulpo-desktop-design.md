@@ -126,7 +126,7 @@ Pulpo.app
 ├── app (GPUI + gpui-kit)        the window; a client of the server
 └── server (`serve`)             owns everything that runs
     ├── workspaces               registry, worktrees, Compose, ports, scripts   (ported from Pulpo)
-    ├── terminals                PTY + alacritty_terminal per terminal          (PTY code ported)
+    ├── terminals                PTY + alacritty_terminal per terminal, the only emulator   (PTY code ported)
     ├── chats                    one ACP connection per chat, the transcript
     ├── changes                  diff against the branch's base, file watching
     └── PR watcher               `gh` polling per workspace with a branch
@@ -137,9 +137,16 @@ Pulpo.app
 - Several windows may attach at once; the last resize of a terminal wins.
 - **Upgrade in place** (Pulpo's design): the server reports its binary's path and build time; an app from the
   same path built later asks it to upgrade. The server stops its readers, writes down every terminal (master
-  fd, pid, size, snapshot) and every chat (adapter pid and pipes, session id, transcript position), checks the
+  fd, pid, size, a 4 MB raw output buffer) and every chat (adapter pid and pipes, session id, transcript position), checks the
   new binary can read that, then `execve`s itself with `--resume`. Agent processes and terminals stay its
   children throughout. If the check or exec fails, it carries on as it was.
+- **Terminals**: the emulator (`alacritty_terminal` 0.26) runs once, in the server. The server streams screen
+  frames and the app only draws them. A frame holds the changed lines only, at most one per terminal every 16 ms,
+  as JSON inside the binary OUTPUT frame. Each client's queue is bounded at 32 MB; a client that falls behind is
+  dropped. An upgrade hands over the PTY fds and replays the 4 MB buffer into the new emulator, then nudges
+  full-screen programs to redraw. Scrollback older than that buffer is lost across an upgrade. After a server
+  restart terminals reopen as fresh shells, listed in `terminals.json` in the server folder; a nested server
+  keeps its own.
 - **An upgrade waits until every chat is idle** *(my call)*: no turn running, no permission request pending, no
   partial message on the pipe. An ACP connection mid-turn has protocol state (open requests both ways) that
   can't be handed over, but an idle one is just two pipes: the new server builds a fresh connection over the
@@ -373,21 +380,27 @@ Claude Desktop's model.
 
 ### Terminal tab
 
-- A workspace's terminals, drawn with `alacritty_terminal` by an element we write: cells grouped into runs,
-  cursor, selection and copy, scrollback with the wheel, mouse reporting for programs that ask for it, IME,
-  paste, links opened with ⌘-click.
+- A workspace's terminals, drawn by an element we write from the screen frames the server sends: cells grouped
+  into runs, cursor, scrollback, selection and copy. The emulator is not in the app.
 - Layout, Pulpo's rule:
   - the first terminal takes the whole tab;
   - a second goes below it;
   - a third splits the bottom one side by side;
   - more keep splitting the last pane.
 
-  Dividers are draggable. The layout is kept per workspace across restarts.
-- **+** (or ⌘T) adds a shell in the workspace's folder, with the workspace's environment, and opens the tab. ⌘W
-  or the pane's × closes one (Pulpo's stop sequence: Ctrl-C, wait, hang up the process groups).
-- Each pane's header: its title (from the program) and a working dot.
-- A workspace starts with one shell. *(My call.)*
-- After a reboot, terminals reopen as shells in their folders. Nothing is re-run.
+  Dividers are draggable. Split sizes are not saved across restarts.
+- **+** (or ⌘T) adds a shell in the workspace's folder, with the workspace's environment. ⌘W or the pane's × closes
+  one (Pulpo's stop sequence: Ctrl-C, wait, hang up the process groups).
+- Each pane has a header with its title (from the program) and a close button. A mark on the Terminal tab shows
+  activity in a terminal you are not looking at.
+- A workspace gets its first shell lazily, when it becomes current and has none.
+- A terminal watches the server only while it is visible.
+- Keys: ⌘C copies the selection, ⌘V pastes, everything else goes to the program. Option is Meta (it sends Esc
+  before the key). Dead keys and IME composition work.
+- Mouse: click and drag select; double click selects a word, triple click a line. A program that asks for mouse
+  reporting gets the mouse, and Shift bypasses it to select. The wheel scrolls the history, or sends arrow keys
+  in the alternate screen. ⌘-click opens a URL.
+- After a server restart or a reboot, terminals reopen as fresh shells in their folders. Nothing is re-run.
 
 ### PR watcher
 
@@ -432,7 +445,7 @@ Clicking one opens the workspace. At most one per workspace every 10 s.
 ### Keys
 
 - ⌘N new workspace, ⌘1–9 switch workspace, ⌘⇧↑ / ⌘⇧↓ previous / next workspace.
-- ⌘T new terminal, ⌘W close terminal.
+- ⌘T new terminal, ⌘W close the focused terminal.
 - ⌘⇧C, ⌘⇧F, ⌘⇧T the Changes, Files, Terminal tabs.
 - ⌘L focus the composer. ⌘P find a file (Files' filter), ⌘F find in the open file.
 - ⌘K the command palette, listing every action.
