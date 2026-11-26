@@ -252,10 +252,35 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn many_terminal_tabs_scroll_and_keep_the_panel_buttons_in_view(cx: &mut TestAppContext) {
+    fn many_terminal_tabs_scroll_with_plus_and_the_panel_buttons_in_view(cx: &mut TestAppContext) {
         let o = open(cx, (1..=15).map(|id| info(id, false, false)).collect());
-        let (hide, width) = o.window(cx, |window, _| (window.find("hide-panel").bounds(), window.bounds().size.width));
-        assert!(hide.right() <= width, "{hide:?}");
+        o.click(cx, "tab-terminal");
+        o.click(cx, "new-terminal");
+        o.apply(cx, Event::Message(ToClient::Spawned { workspace: 1, id: 16 }));
+        o.terminals(cx, (1..=16).map(|id| info(id, false, false)).collect());
+        o.window(cx, |_, _| ());
+        let (strip, newest, plus, hide) = o.window(cx, |window, _| (window.find("panel-tabs").bounds(), window.find("tab-terminal-16").bounds(), window.find("new-terminal").bounds(), window.find("hide-panel").bounds()));
+        assert!(plus.right() <= hide.left() && plus.left() >= strip.right(), "{strip:?} {plus:?} {hide:?}");
+        assert!(newest.left() >= strip.left() && newest.right() <= strip.right(), "the new tab scrolls into view: {strip:?} {newest:?}");
+    }
+
+    #[gpui_kit::test]
+    fn panel_shortcuts_switch_tabs_and_toggle_the_panel(cx: &mut TestAppContext) {
+        let o = open(cx, vec![info(1, false, false)]);
+        let selected = |cx: &mut TestAppContext, id: &'static str| o.window(cx, |window, _| window.find(id).selected());
+        o.window(cx, |window, cx| window.press("cmd-shift-f", cx));
+        assert_eq!(selected(cx, "tab-files"), Some(true));
+        o.window(cx, |window, cx| window.press("cmd-shift-c", cx));
+        assert_eq!(selected(cx, "tab-changes"), Some(true));
+        o.window(cx, |window, cx| window.press("cmd-shift-t", cx));
+        assert_eq!(selected(cx, "tab-terminal"), Some(true));
+        assert!(o.focused(cx, 1));
+        o.window(cx, |window, cx| window.press("cmd-.", cx));
+        assert_eq!(layout::load().panel, layout::Panel::Hidden);
+        o.window(cx, |window, cx| window.press("cmd-.", cx));
+        assert_eq!(layout::load().panel, layout::Panel::Shown);
+        o.window(cx, |window, cx| window.press("cmd-shift-e", cx));
+        assert_eq!(layout::load().panel, layout::Panel::Expanded);
     }
 
     #[gpui_kit::test]

@@ -455,7 +455,10 @@ Clicking one opens the workspace. At most one per workspace every 10 s.
 
 - ⌘N new workspace, ⌘1–9 switch workspace, ⌘⇧↑ / ⌘⇧↓ previous / next workspace.
 - ⌘T new terminal (opening the Terminal tab), ⌘W close the focused terminal.
-- ⌘⇧C, ⌘⇧F, ⌘⇧T the Changes, Files, Terminal tabs.
+- ⌘⇧C, ⌘⇧F, ⌘⇧T the Changes, Files, Terminal tabs. ⌘. shows or hides the panel, ⌘⇧E expands it, ⌘⇧L opens or
+  closes the Setup log. A View menu lists them.
+- Every control that has a shortcut shows it in its tooltip, taken from the key bindings so it never drifts. The
+  sidebar shows ⌘1–⌘9 on a workspace row when you hover it, and on all of them while ⌘ is held.
 - ⌘L focus the composer. ⌘P find a file (Files' filter), ⌘F find in the open file.
 - ⌘K the command palette, listing every action.
 

@@ -2,7 +2,7 @@ use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, NoAction, actions};
 
 use crate::model::Model;
 
-actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste]);
+actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ExpandPanel, ToggleSetupLog]);
 
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = pulpo, no_json)]
@@ -18,6 +18,12 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-q", Quit, None),
         KeyBinding::new("cmd-t", NewTerminal, None),
         KeyBinding::new("cmd-w", CloseTerminal, None),
+        KeyBinding::new("cmd-shift-c", ShowChanges, None),
+        KeyBinding::new("cmd-shift-f", ShowFiles, None),
+        KeyBinding::new("cmd-shift-t", ShowTerminal, None),
+        KeyBinding::new("cmd-.", TogglePanel, None),
+        KeyBinding::new("cmd-shift-e", ExpandPanel, None),
+        KeyBinding::new("cmd-shift-l", ToggleSetupLog, None),
         KeyBinding::new("cmd-c", CopySelection, Some("Terminal")),
         KeyBinding::new("cmd-v", Paste, Some("Terminal")),
         // The kit moves focus on Tab; in a terminal the program gets it.
@@ -40,11 +46,24 @@ pub fn bind(cx: &mut App) {
             ],
             disabled: false,
         },
+        Menu {
+            name: "View".into(),
+            items: vec![
+                MenuItem::action("Changes", ShowChanges),
+                MenuItem::action("Files", ShowFiles),
+                MenuItem::action("Terminal", ShowTerminal),
+                MenuItem::separator(),
+                MenuItem::action("Show or hide the panel", TogglePanel),
+                MenuItem::action("Expand the panel", ExpandPanel),
+                MenuItem::action("Setup log", ToggleSetupLog),
+            ],
+            disabled: false,
+        },
     ]);
 }
 
 impl Model {
-    fn order(&self) -> Vec<u64> {
+    pub fn order(&self) -> Vec<u64> {
         self.groups().into_iter().flat_map(|(_, list)| list.into_iter().map(|w| w.id)).collect()
     }
 

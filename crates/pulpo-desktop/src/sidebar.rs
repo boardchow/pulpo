@@ -77,6 +77,8 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, window: &m
     let group: SharedString = format!("workspace-{id}").into();
     let open = window.use_keyed_state(format!("menu-open-{id}"), cx, |_, _| false);
     let shown = active || *open.read(cx);
+    let digit = model.read(cx).order().iter().position(|w| *w == id).filter(|n| *n < 9).map(|n| n + 1);
+    let held = window.modifiers().platform;
     let more = theme::icon_button(format!("more-{id}"), Icon::new(IconName::Ellipsis))
         .accessibility_label("More")
         .dropdown_menu(menu(ws, model))
@@ -100,6 +102,17 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, window: &m
                 Status::Busy(text) => badge(format!("status-{id}"), text, Spin::new(format!("spin-{id}"), Size::Size(theme::icon_size()), muted), None).into_any_element(),
                 Status::Failed(text) => badge(format!("status-{id}"), text, Icon::new(IconName::TriangleAlert).size(theme::icon_size()).text_color(cx.theme().danger), Some((id, model.clone()))).into_any_element(),
             })
+        })
+        .when_some(digit, |el, digit| {
+            el.child(
+                div()
+                    .id(format!("workspace-shortcut-{id}"))
+                    .test_support()
+                    .aria_label(format!("\u{2318}{digit}"))
+                    .text_color(muted)
+                    .when(!held, |el| el.invisible().group_hover(group.clone(), |style| style.visible()))
+                    .child(format!("\u{2318}{digit}")),
+            )
         })
         .child(div().id(format!("row-menu-{id}")).test_support().when(!shown, |el| el.invisible().group_hover(group, |style| style.visible())).child(more))
         .context_menu(menu(ws, model))
@@ -217,6 +230,23 @@ mod tests {
             window.hover("sidebar-new-workspace", cx);
             assert!(window.find("new-workspace-shortcut").visible());
             assert_eq!(window.find("new-workspace-shortcut").label(), Some("\u{2318}N"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn workspace_rows_show_their_shortcut_on_hover_and_while_cmd_is_held(cx: &mut TestAppContext) {
+        let (handle, _) = open(cx, Kind::Isolated, Phase::Ready);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.hover("workspace-1", cx);
+            assert_eq!((window.find("workspace-shortcut-1").visible(), window.find("workspace-shortcut-2").visible()), (true, false));
+            let mut labels = [window.find("workspace-shortcut-1").label().map(String::from), window.find("workspace-shortcut-2").label().map(String::from)];
+            labels.sort();
+            assert_eq!(labels, [Some("\u{2318}1".to_string()), Some("\u{2318}2".to_string())]);
+            window.dispatch_event(gpui_kit::PlatformInput::ModifiersChanged(gpui_kit::ModifiersChangedEvent { modifiers: gpui_kit::Modifiers::command(), capslock: Default::default() }), cx);
+            window.render_frame(cx);
+            assert!(window.find("workspace-shortcut-2").visible());
         })
         .unwrap();
     }

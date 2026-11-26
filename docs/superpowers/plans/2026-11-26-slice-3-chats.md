@@ -21,6 +21,7 @@
 - Status names and colors: working (blue, glowing), waiting (magenta), to read (magenta), quiet (grey).
 - Claude only in this slice (owner, 2026-11-26). The default `agents.toml` holds one agent, Claude: `npx -y @agentclientprotocol/claude-agent-acp` (verified on npm 2026-11-26), `resume = ["claude", "--resume", "{session}"]`. Nothing in the code may name Claude: adding Codex or Gemini later is adding an `[[agent]]` entry. The file's header comment shows the Codex and Gemini entries commented out.
 - The server protocol stays backward compatible with the previous build: new request fields are `#[serde(default)]`; `PROTOCOL` becomes 3.
+- Every control that has a shortcut shows it in its tooltip (`Tooltip::new(..).action(&Action, None)` or `Button::tooltip_with_action`), e.g. the composer's ⌘L, Send, Stop; terminal tabs and panel buttons already do (owner, 2026-11-26).
 - AGENTS.md rules: smallest complete change, zero comments by default, `shortcut:` notes for known limits, `make test` passes.
 
 ## Review Focus

@@ -2,13 +2,14 @@ use std::path::PathBuf;
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px, rgb, svg};
+use gpui_kit::{Action, AnyElement, AnyView, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, ScrollHandle, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px, rgb, svg};
 use pulpo_server::proto::{TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
-use crate::keys::{CloseTerminal, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace};
+use crate::keys::{CloseTerminal, ExpandPanel, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ToggleSetupLog};
 use crate::layout::{self, Layout, Panel};
 use crate::model::Model;
 use crate::new_workspace;
@@ -40,6 +41,8 @@ pub struct Shell {
     focus: FocusHandle,
     watching: Option<Vec<u32>>,
     first_shell: Option<u64>,
+    tab_scroll: ScrollHandle,
+    scrolled_to: Option<u32>,
 }
 
 impl Shell {
@@ -71,6 +74,8 @@ impl Shell {
             focus: cx.focus_handle(),
             watching: None,
             first_shell: None,
+            tab_scroll: ScrollHandle::new(),
+            scrolled_to: None,
         };
         this.refresh_has_log(cx);
         this.watch_branch(cx);
@@ -132,6 +137,22 @@ impl Shell {
         }
         layout::save(&self.layout);
         cx.notify();
+    }
+
+    fn show_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
+        self.tab = tab;
+        if self.layout.panel == Panel::Hidden {
+            self.set_panel(Panel::Shown, cx);
+        }
+        self.sync(cx);
+        cx.notify();
+    }
+
+    fn toggle_setup_log(&mut self, cx: &mut Context<Self>) {
+        if self.model.read(cx).current().is_some_and(|ws| ws.phase == Phase::Ready) && (self.log_open || self.has_log) {
+            self.log_open = !self.log_open;
+            cx.notify();
+        }
     }
 
     fn set_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
@@ -242,6 +263,10 @@ fn tab(id: ElementId, label: SharedString, active: bool, cx: &App) -> impl State
         .map(|el| if active { el.bg(theme.accent).text_color(theme.foreground) } else { el.text_color(theme.muted_foreground).hover(|el| el.text_color(theme.foreground)) })
 }
 
+fn hint(text: &'static str, action: impl Action) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
+    move |window, cx| Tooltip::new(text).action(&action, None).build(window, cx)
+}
+
 fn workspace_terminals(m: &Model) -> impl Iterator<Item = &TermInfo> {
     m.terminals.iter().filter(move |t| Some(t.workspace) == m.current)
 }
@@ -293,6 +318,7 @@ impl Render for Shell {
                 .bg(crate::theme::raised())
                 .invisible()
                 .group_hover("setup-log", |style| style.visible())
+                .tooltip(hint("Close the setup log", ToggleSetupLog))
                 .child(Icon::new(IconName::Close).size(crate::theme::icon_size()).text_color(cx.theme().foreground))
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.log_open = false;
@@ -300,6 +326,7 @@ impl Render for Shell {
                 }));
             tab("setup-log".into(), "Setup log".into(), open, cx)
                 .group("setup-log")
+                .tooltip(hint("Setup log", ToggleSetupLog))
                 .when(!open, |el| {
                     el.on_click(cx.listener(|this, _, _, cx| {
                         this.log_open = true;
@@ -354,7 +381,7 @@ impl Render for Shell {
             .when(!m.connected, |el| el.child(div().text_color(muted).child("Connecting\u{2026}")));
         let hidden = self.layout.panel == Panel::Hidden;
         let show_panel = hidden.then(|| {
-            crate::theme::icon_button("show-panel", Icon::new(IconName::PanelRightOpen).text_color(muted)).tooltip("Show panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Shown, cx)))
+            crate::theme::icon_button("show-panel", Icon::new(IconName::PanelRightOpen).text_color(muted)).tooltip_with_action("Show panel", &TogglePanel, None).on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Shown, cx)))
         });
         let main_row = TitleBar::new().pl_3().pr_2().bg(cx.theme().background).child(title).child(h_flex().gap_2().children(status).children(setup_log_tab).children(show_panel));
         let body = if m.workspaces.is_empty() {
@@ -388,6 +415,7 @@ impl Render for Shell {
             };
             let fixed = TABS[..TERMINAL].iter().enumerate().map(|(ix, (label, icon, _))| {
                 tab(format!("tab-{}", label.to_lowercase()).into(), (*label).into(), ix == self.tab, cx)
+                    .map(|el| if ix == 0 { el.tooltip(hint("Changes", ShowChanges)) } else { el.tooltip(hint("Files", ShowFiles)) })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = ix;
                         this.sync(cx);
@@ -397,10 +425,16 @@ impl Render for Shell {
                     .child(*label)
                     .into_any_element()
             });
+            if self.tab == TERMINAL && selected != self.scrolled_to {
+                if let Some(ix) = workspace_terminals(m).position(|t| Some(t.id) == selected) {
+                    self.tab_scroll.scroll_to_item(TERMINAL + ix);
+                }
+                self.scrolled_to = selected;
+            }
             let terminal_icon = || Icon::new(TABS[TERMINAL].1).size(crate::theme::icon_size());
             let listed: Vec<&TermInfo> = workspace_terminals(m).collect();
             let terminal_tabs: Vec<AnyElement> = if listed.is_empty() {
-                vec![tab("tab-terminal".into(), "Terminal".into(), self.tab == TERMINAL, cx).on_click(cx.listener(|this, _, window, cx| this.show_terminal(None, window, cx))).child(terminal_icon()).child("Terminal").into_any_element()]
+                vec![tab("tab-terminal".into(), "Terminal".into(), self.tab == TERMINAL, cx).tooltip(hint("Terminal", ShowTerminal)).on_click(cx.listener(|this, _, window, cx| this.show_terminal(None, window, cx))).child(terminal_icon()).child("Terminal").into_any_element()]
             } else {
                 listed
                     .iter()
@@ -426,6 +460,7 @@ impl Render for Shell {
                                 .bg(crate::theme::raised())
                                 .invisible()
                                 .group_hover(name.clone(), |style| style.visible())
+                                .tooltip(hint("Close terminal", CloseTerminal))
                                 .child(Icon::new(IconName::Close).size(crate::theme::icon_size()).text_color(theme.foreground))
                                 .on_click(move |_, _, cx| {
                                     cx.stop_propagation();
@@ -434,6 +469,7 @@ impl Render for Shell {
                         });
                         tab(name.clone().into(), terminals::label(ix), active, cx)
                             .group(name)
+                            .when(ix == 0, |el| el.tooltip(hint("Terminal", ShowTerminal)))
                             .on_click(cx.listener(move |this, _, window, cx| this.show_terminal(Some(id), window, cx)))
                             .child(div().relative().child(terminal_icon()).children(mark(t).filter(|_| !active)))
                             .child(terminals::label(ix))
@@ -450,16 +486,12 @@ impl Render for Shell {
                     .size_full()
                     .child(
                         h_flex()
-                            .id("panel-tabs")
-                            .test_support()
                             .absolute()
                             .inset_0()
                             .right(PANEL_BUTTONS)
-                            .overflow_x_scroll()
                             .gap_0p5()
-                            .children(fixed)
-                            .children(terminal_tabs)
-                            .child(crate::theme::icon_button("new-terminal", Icon::new(IconName::Plus).text_color(muted)).tooltip("New terminal").on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
+                            .child(h_flex().id("panel-tabs").test_support().min_w_0().overflow_x_scroll().track_scroll(&self.tab_scroll).gap_0p5().children(fixed).children(terminal_tabs))
+                            .child(crate::theme::icon_button("new-terminal", Icon::new(IconName::Plus).text_color(muted)).flex_shrink_0().tooltip_with_action("New terminal", &NewTerminal, None).on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
                     )
                     .child(
                         h_flex()
@@ -470,10 +502,10 @@ impl Render for Shell {
                             .gap_0p5()
                             .child(
                                 crate::theme::icon_button("expand-panel", Icon::new(if expanded { LucideIcon::Minimize } else { LucideIcon::Maximize }).text_color(muted))
-                                    .tooltip(if expanded { "Restore" } else { "Expand" })
+                                    .tooltip_with_action(if expanded { "Restore" } else { "Expand" }, &ExpandPanel, None)
                                     .on_click(cx.listener(move |this, _, _, cx| this.set_panel(if expanded { Panel::Shown } else { Panel::Expanded }, cx))),
                             )
-                            .child(crate::theme::icon_button("hide-panel", Icon::new(IconName::PanelRightClose).text_color(muted)).tooltip("Hide panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Hidden, cx)))),
+                            .child(crate::theme::icon_button("hide-panel", Icon::new(IconName::PanelRightClose).text_color(muted)).tooltip_with_action("Hide panel", &TogglePanel, None).on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Hidden, cx)))),
                     ),
             );
             let content = match selected.filter(|_| self.tab == TERMINAL) {
@@ -513,6 +545,16 @@ impl Render for Shell {
             .on_action(cx.listener(|this, action: &SelectWorkspace, _, cx| this.change(cx, |m| m.select_nth(action.0))))
             .on_action(cx.listener(|this, _: &NewTerminal, _, cx| this.new_terminal(cx)))
             .on_action(cx.listener(|this, _: &CloseTerminal, window, cx| this.close_focused_terminal(window, cx)))
+            .on_action(cx.listener(|this, _: &ShowChanges, _, cx| this.show_tab(0, cx)))
+            .on_action(cx.listener(|this, _: &ShowFiles, _, cx| this.show_tab(1, cx)))
+            .on_action(cx.listener(|this, _: &ShowTerminal, window, cx| {
+                this.show_tab(TERMINAL, cx);
+                this.show_terminal(None, window, cx);
+            }))
+            .on_action(cx.listener(|this, _: &TogglePanel, _, cx| this.set_panel(if this.layout.panel == Panel::Hidden { Panel::Shown } else { Panel::Hidden }, cx)))
+            .on_action(cx.listener(|this, _: &ExpandPanel, _, cx| this.set_panel(if this.layout.panel == Panel::Expanded { Panel::Shown } else { Panel::Expanded }, cx)))
+            .on_action(cx.listener(|this, _: &ToggleSetupLog, _, cx| this.toggle_setup_log(cx)))
+            .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
@@ -698,6 +740,17 @@ mod tests {
             window.click("close-log", cx);
         })
         .unwrap();
+        assert_eq!(shown(cx, handle), (None, Some(false)));
+    }
+
+    #[gpui_kit::test]
+    fn cmd_shift_l_opens_and_closes_the_setup_log(cx: &mut TestAppContext) {
+        let (handle, _) = open(cx, |_| Phase::Ready, Some("npm install\n"));
+        cx.update(crate::keys::bind);
+        shown(cx, handle);
+        cx.update_window(handle, |_, window, cx| window.press("cmd-shift-l", cx)).unwrap();
+        assert_eq!(shown(cx, handle), (None, Some(true)));
+        cx.update_window(handle, |_, window, cx| window.press("cmd-shift-l", cx)).unwrap();
         assert_eq!(shown(cx, handle), (None, Some(false)));
     }
 
