@@ -263,6 +263,20 @@ impl Served {
         }
     }
 
+    fn upgrade(&mut self) {
+        common::upgrade(&mut self.conn, &self.state);
+        self.upgraded();
+    }
+
+    fn upgraded(&mut self) {
+        let ToClient::Hello { exe, .. } = self.conn.until(|m| matches!(m, ToClient::Hello { .. })) else { unreachable!() };
+        assert!(exe.ends_with("newer-pulpo-desktop"), "not upgraded: {}", exe.display());
+    }
+
+    fn pids(&self) -> Vec<String> {
+        self.agent_log().lines().filter(|l| l.starts_with("pid ")).map(Into::into).collect()
+    }
+
     fn agent_log(&self) -> String {
         std::fs::read_to_string(self.state.join("fake-agent.log")).unwrap_or_default()
     }
@@ -405,18 +419,58 @@ fn a_stale_answer_is_ignored() {
 }
 
 #[test]
-fn an_upgrade_starts_the_chat_again_on_its_session() {
+fn an_upgrade_keeps_the_agent_and_its_session() {
     let (mut s, ws) = served();
     let session = s.chat(ws, quiet).session;
+    s.show(ws);
+    s.prompt(ws, "hello");
+    s.turn(ws);
+    let pids = s.pids();
+    s.upgrade();
+    s.chat(ws, |c| c.status == ChatStatus::ToRead && c.session == session);
+    assert_eq!(s.pids(), pids);
+    s.show(ws);
+    s.prompt(ws, "again");
+    s.turn(ws);
+    let user = |text: &str| Item::User { text: text.into(), images: vec![], files: vec![] };
+    let ended = || Item::Ended { stop_reason: Some(acp::StopReason::EndTurn), error: None };
+    assert_eq!(
+        Transcript::from_entries(&s.show(ws)).items,
+        [user("hello"), Item::Agent { markdown: "echo: hello".into() }, ended(), user("again"), Item::Agent { markdown: "echo: again".into() }, ended()]
+    );
+}
+
+#[test]
+fn an_upgrade_waits_for_a_running_turn() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    s.prompt(ws, "wait");
+    s.conn.send(&ToServer::Upgrade { exe: common::newer_build(&s.state) });
+    s.conn.until(|m| matches!(m, ToClient::Chats { upgrade_waiting: 1, .. }));
+    std::thread::sleep(Duration::from_secs(1));
+    let mut other = common::Conn::open(&common::sock(&s.state));
+    let ToClient::Hello { exe, .. } = other.until(|m| matches!(m, ToClient::Hello { .. })) else { unreachable!() };
+    assert!(!exe.ends_with("newer-pulpo-desktop"), "upgraded during a turn");
+    drop(other);
+    s.conn.send(&ToServer::Cancel { workspace: ws });
+    s.conn.hung_up();
+    s.conn = common::Conn::open(&common::sock(&s.state));
+    s.upgraded();
+}
+
+#[test]
+fn a_failed_upgrade_keeps_the_agent() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    let pids = s.pids();
     common::tool(&s.state, "broken", "exit 1");
     s.conn.send(&ToServer::Upgrade { exe: s.state.join("broken") });
     s.conn.until(|m| matches!(m, ToClient::Error { .. }));
-    s.chat(ws, |c| quiet(c) && c.session == session);
-    s.conn.send(&ToServer::Upgrade { exe: common::newer_build(&s.state) });
-    s.conn.hung_up();
-    s.conn = common::Conn::open(&common::sock(&s.state));
-    s.chat(ws, |c| quiet(c) && c.session == session);
-    assert_eq!(s.agent_log().lines().filter(|l| *l == "session/load").count(), 2, "{}", s.agent_log());
+    s.show(ws);
+    s.prompt(ws, "again");
+    let (entries, _) = s.turn(ws);
+    assert!(entries.iter().any(|e| format!("{e:?}").contains("again")), "{entries:?}");
+    assert_eq!(s.pids(), pids);
 }
 
 #[test]

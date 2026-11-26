@@ -770,12 +770,6 @@ fn a_nested_server_leaves_the_workspaces_phases_to_the_main_one() {
     stop(server, conn, &state);
 }
 
-fn upgrade(mut conn: common::Conn, state: &Path) -> common::Conn {
-    conn.send(&ToServer::Upgrade { exe: common::newer_build(state) });
-    conn.hung_up();
-    common::Conn::open(&common::sock(state))
-}
-
 fn reconnect_to(conn: &mut common::Conn, server: &Child, id: u32) -> pulpo_server::screen::Screen {
     assert!(matches!(conn.until(|m| matches!(m, ToClient::Hello { .. })), ToClient::Hello { pid, .. } if pid == server.id()));
     conn.until(|m| matches!(m, ToClient::Terminals { list } if list.iter().any(|t| t.id == id)));
@@ -797,7 +791,7 @@ fn keeps_terminals_and_their_screen_across_an_upgrade() {
     let ws = folder(&mut conn, &state);
     let id = spawn(&mut conn, ws.id);
     run_in_shell(&mut conn, id, "echo before-upgrade", "before-upgrade");
-    let mut conn = upgrade(conn, &state);
+    common::upgrade(&mut conn, &state);
     let first = reconnect_to(&mut conn, &server, id);
     assert!(common::text(&first).lines().any(|l| l.trim_end() == "before-upgrade"), "{}", common::text(&first));
     run_in_shell(&mut conn, id, "echo after", "after");
@@ -817,7 +811,7 @@ fn a_full_screen_program_redraws_after_an_upgrade() {
     let id = spawn(&mut conn, ws.id);
     conn.input(id, b"show\r");
     conn.screen_until(id, Duration::from_secs(5), |s| s.modes.alt_screen && common::text(s).contains("full-screen"));
-    let mut conn = upgrade(conn, &state);
+    common::upgrade(&mut conn, &state);
     reconnect_to(&mut conn, &server, id);
     conn.screen_until(id, Duration::from_secs(5), |s| s.modes.alt_screen && common::text(s).contains("redrawn"));
     close(&mut conn, &[id]);
@@ -856,7 +850,7 @@ fn keeps_terminal_modes_set_long_before_an_upgrade() {
     conn.screen_until(id, Duration::from_secs(5), prompt);
     conn.input(id, b"printf '\\033[?2004h'; head -c 5000000 /dev/zero | tr '\\0' x; echo; echo flood''ed\r");
     conn.screen_until(id, Duration::from_secs(30), |s| s.modes.bracketed_paste && common::text(s).lines().any(|l| l.trim_end() == "flooded"));
-    let mut conn = upgrade(conn, &state);
+    common::upgrade(&mut conn, &state);
     let first = reconnect_to(&mut conn, &server, id);
     assert!(first.modes.bracketed_paste);
     close(&mut conn, &[id]);
@@ -893,7 +887,7 @@ fn the_login_shell_of_an_upgraded_server_holds_no_terminal() {
     run_in_shell(&mut conn, id, "echo before-upgrade", "before-upgrade");
     let fds = state.join("fds");
     common::tool(&state, "login-shell", &format!("ls /dev/fd > {}\nexec /bin/sh -c \"$4\"", fds.display()));
-    let mut conn = upgrade(conn, &state);
+    common::upgrade(&mut conn, &state);
     reconnect_to(&mut conn, &server, id);
     let clean = std::process::Command::new("/bin/sh").args(["-c", "ls /dev/fd"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().unwrap();
     assert_eq!(std::fs::read_to_string(&fds).unwrap(), String::from_utf8(clean.stdout).unwrap());

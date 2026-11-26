@@ -17,7 +17,7 @@ use anyhow::{Context, Result, bail};
 use serde::{Deserialize, Serialize};
 
 use crate::chat::ChatEvent;
-use crate::chats::{self, Chats};
+use crate::chats::{self, Chats, SavedChat};
 use crate::proto::{self, Frame, TermInfo, ToClient, ToServer};
 use crate::pty::Pty;
 use crate::stopping::Stopping;
@@ -27,7 +27,7 @@ use crate::worktree::{self, Worktree};
 use crate::{agents, paths, projects, pty, screen, scripts};
 
 /// Bumped when `Resume` changes so that an older server can't read it.
-const RESUME: u32 = 2;
+const RESUME: u32 = 3;
 
 const IDLE: Duration = Duration::from_secs(60);
 const TICK: Duration = Duration::from_millis(250);
@@ -179,6 +179,8 @@ struct Resume {
     next_terminal: u32,
     #[serde(default)]
     terminals: Vec<SavedTerminal>,
+    #[serde(default)]
+    chats: Vec<SavedChat>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -258,6 +260,9 @@ fn resume(file: &Path) -> Result<()> {
             Err(e) => eprintln!("terminal {} not kept: {e}", t.id),
         }
     }
+    for c in &saved.chats {
+        let _ = set_cloexec(c.stdin, true).and_then(|()| set_cloexec(c.stdout, true));
+    }
     scripts::capture_login_env();
     let (mut server, rx) = Server::new(lock, listener)?;
     server.scripts = saved.scripts;
@@ -271,8 +276,12 @@ fn resume(file: &Path) -> Result<()> {
         }
     }
     remove_buffer_files();
-    let (scripts, terminals) = (server.scripts.len(), server.terminals.len());
-    eprintln!("pulpo-desktop server upgraded, pid {}, {scripts} script(s) kept, {terminals} terminal(s) kept", std::process::id());
+    let list = workspaces::load().unwrap_or_default();
+    for chat in saved.chats {
+        server.chats.adopt(chat, &list);
+    }
+    let (scripts, terminals, chats) = (server.scripts.len(), server.terminals.len(), server.chats.running().count());
+    eprintln!("pulpo-desktop server upgraded, pid {}, {scripts} script(s) kept, {terminals} terminal(s) kept, {chats} chat(s) kept", std::process::id());
     server.broadcast();
     server.serve(&rx);
     Ok(())
@@ -350,10 +359,10 @@ impl Server {
                 && self.deleting.is_empty()
                 && self.terminals.iter().all(|t| t.stopping.is_none())
                 && self.upgrade.is_some()
-                // shortcut: an upgrade restarts the agents and ends their turns, hand their pipes over to keep them running.
-                && self.chats.hold()
+                && self.chats.busy() == 0
                 && let Some((client, exe)) = self.upgrade.take()
             {
+                self.push_chats();
                 let error = self.upgrade_to(&exe, rx);
                 self.chats.release();
                 self.broadcast();
@@ -451,7 +460,7 @@ impl Server {
                     self.send(client, &ToClient::Terminals { list: self.terminals.iter().map(Live::info).collect() });
                     let names = agents::load().map(|list| list.into_iter().map(|a| a.name).collect()).unwrap_or_default();
                     self.send(client, &ToClient::Agents { names });
-                    self.send(client, &ToClient::Chats { list: self.chats.info(), upgrade_waiting: 0 });
+                    self.send(client, &ToClient::Chats { list: self.chats.info(), upgrade_waiting: self.upgrade_waiting() });
                 }
             }
             ToServer::Spawn { workspace, rows, cols } => match self.spawn(workspace, rows, cols) {
@@ -682,9 +691,10 @@ impl Server {
             Err(e) => return e.into(),
         };
         let _ = File::from(old.1).write_all(b"x");
+        let mut chats = self.chats.hand_over();
         let mut later = Vec::new();
         loop {
-            let stopped = self.terminals.iter().all(|t| t.reader.as_ref().is_none_or(JoinHandle::is_finished));
+            let stopped = self.terminals.iter().all(|t| t.reader.as_ref().is_none_or(JoinHandle::is_finished)) && self.chats.finished();
             // A reader may be waiting for room in the channel: keep taking.
             let first = if stopped { None } else { rx.recv_timeout(Duration::from_millis(5)).ok() };
             for event in first.into_iter().chain(rx.try_iter().collect::<Vec<_>>()) {
@@ -707,9 +717,15 @@ impl Server {
             }
         }
         drop(old.0);
-        let Err(error) = self.hand_over(exe);
+        // An agent that exited before its handover has closed its pipes.
+        chats.retain(|c| !later.iter().any(|e| matches!(e, Event::Chat(w, ChatEvent::Exited { .. }) if *w == c.workspace)));
+        let Err(error) = self.hand_over(exe, &chats);
         for t in &mut self.terminals {
             t.reader = reader(t.terminal.id, &t.terminal.pty.master, self.wake.0.as_raw_fd(), self.events.clone()).ok();
+        }
+        let list = workspaces::load().unwrap_or_default();
+        for chat in chats {
+            self.chats.adopt(chat, &list);
         }
         for event in later {
             self.handle(event);
@@ -717,7 +733,7 @@ impl Server {
         error
     }
 
-    fn hand_over(&self, exe: &Path) -> Result<Infallible> {
+    fn hand_over(&self, exe: &Path, chats: &[SavedChat]) -> Result<Infallible> {
         let mut terminals = Vec::new();
         for t in self.terminals.iter().filter(|t| t.exited.is_none()).map(|t| &t.terminal) {
             let buffer_file = buffer_file(t.id);
@@ -727,7 +743,7 @@ impl Server {
             terminals.push(SavedTerminal { id: t.id, tag: t.tag.clone(), workspace: t.workspace, cwd: t.cwd.clone(), title: t.title.clone(), unread: t.unread, master, pid, rows, cols, buffer_file, modes: Some(t.modes()) });
         }
         let (lock, listener, scripts, next_terminal) = (self.lock.as_raw_fd(), self.listener, self.scripts.clone(), self.next_terminal);
-        let saved = Resume { version: RESUME, lock, listener, scripts, next_terminal, terminals };
+        let saved = Resume { version: RESUME, lock, listener, scripts, next_terminal, terminals, chats: chats.to_vec() };
         let file = dir().join("upgrade.json");
         write_private(&file, &serde_json::to_vec(&saved)?)?;
         // A build that can't read it would lose track of the running scripts and terminals: check first.
@@ -748,7 +764,8 @@ impl Server {
             bail!("{} can't take over these scripts and terminals ({status})", exe.display());
         }
         // Clients' sockets close with the exec, so they reconnect to the new build.
-        let handed: Vec<RawFd> = saved.terminals.iter().map(|t| t.master).chain([saved.lock, saved.listener]).collect();
+        let pipes = saved.chats.iter().flat_map(|c| [c.stdin, c.stdout]);
+        let handed: Vec<RawFd> = saved.terminals.iter().map(|t| t.master).chain(pipes).chain([saved.lock, saved.listener]).collect();
         eprintln!("upgrading to {}", exe.display());
         let result = handed.iter().try_for_each(|&fd| set_cloexec(fd, false)).map(|()| Command::new(exe).args(["serve", "--resume"]).arg(&file).exec());
         for &fd in &handed {
@@ -971,9 +988,14 @@ impl Server {
                 }
             }
         }
-        if let Some(list) = self.chats.changed() {
-            self.send_all(proto::encode(&ToClient::Chats { list, upgrade_waiting: 0 }));
+        let upgrade_waiting = self.upgrade_waiting();
+        if let Some(list) = self.chats.changed(upgrade_waiting) {
+            self.send_all(proto::encode(&ToClient::Chats { list, upgrade_waiting }));
         }
+    }
+
+    fn upgrade_waiting(&self) -> u32 {
+        self.upgrade.as_ref().map_or(0, |_| self.chats.busy())
     }
 
     fn broadcast(&mut self) {
@@ -1306,7 +1328,7 @@ mod tests {
             serve(&["--check-resume".into(), file.display().to_string()])
         };
         check(r#"{"version":1,"lock":3,"listener":4,"scripts":[[1,42]]}"#).unwrap();
-        assert!(format!("{:#}", check(r#"{"version":3,"lock":3,"listener":4,"scripts":[]}"#).unwrap_err()).contains("newer"));
+        assert!(format!("{:#}", check(r#"{"version":4,"lock":3,"listener":4,"scripts":[]}"#).unwrap_err()).contains("newer"));
         assert!(check("{").is_err());
     }
 }

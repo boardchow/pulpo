@@ -1,21 +1,23 @@
 use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io;
-use std::os::fd::{AsRawFd, RawFd};
+use std::os::fd::{AsRawFd, FromRawFd, IntoRawFd, OwnedFd, RawFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
+use std::thread::JoinHandle;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::{ConnectionTo, Responder};
 use agent_client_protocol::{ByteStreams, Client, Error, is_incoming_transport_closed};
-use smol::Unblock;
+use smol::Async;
 use smol::channel::{Receiver, Sender};
 use smol::future::{self, FutureExt};
 
 use crate::agents::Agent;
+use crate::chats::SavedChat;
 use crate::transcript::Entry;
 use crate::{acp, scripts, server};
 
@@ -26,6 +28,7 @@ pub enum Command {
     SetMode(String),
     SetOption { option: String, value: String },
     Stop,
+    HandOver,
 }
 
 pub enum Start {
@@ -48,6 +51,7 @@ pub struct Chat {
     pub stdin: RawFd,
     pub stdout: RawFd,
     commands: Sender<Command>,
+    thread: JoinHandle<()>,
 }
 
 type Emit = Arc<dyn Fn(ChatEvent) + Send + Sync>;
@@ -57,6 +61,12 @@ enum Step {
     Turn(Result<acp::PromptResponse, Error>),
     Command(Option<Command>),
     Closed,
+}
+
+enum End {
+    Stopped,
+    Closed,
+    HandedOver,
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(1);
@@ -70,12 +80,9 @@ impl Chat {
         start: Start,
         events: impl Fn(ChatEvent) + Send + 'static,
     ) -> io::Result<Chat> {
-        let restore = match start {
-            Start::New => None,
-            Start::Load(id) => Some((id, false)),
-            Start::Resume(id) => Some((id, true)),
-            Start::Adopt { .. } => return Err(io::Error::other("a running agent can't be adopted yet")),
-        };
+        if let Start::Adopt { .. } = start {
+            return Err(io::Error::other("a running agent is adopted with Chat::adopt"));
+        }
         let mut child = std::process::Command::new(&agent.command)
             .args(&agent.args)
             .current_dir(cwd)
@@ -87,17 +94,39 @@ impl Chat {
             .stderr(File::options().create(true).append(true).open(log)?)
             .process_group(0)
             .spawn()?;
-        let (stdin, stdout) = (child.stdin.take().unwrap(), child.stdout.take().unwrap());
+        let (stdin, stdout) = (child.stdin.take().unwrap().into(), child.stdout.take().unwrap().into());
+        Chat::connect(child.id() as i32, stdin, stdout, cwd, log, start, events)
+    }
+
+    pub fn adopt(saved: &SavedChat, log: &Path, events: impl Fn(ChatEvent) + Send + 'static) -> io::Result<Chat> {
+        let (stdin, stdout) = unsafe { (OwnedFd::from_raw_fd(saved.stdin), OwnedFd::from_raw_fd(saved.stdout)) };
+        Chat::connect(saved.pid, stdin, stdout, Path::new(""), log, Start::Adopt { session: saved.session.clone() }, events)
+    }
+
+    fn connect(
+        pid: i32,
+        stdin: OwnedFd,
+        stdout: OwnedFd,
+        cwd: &Path,
+        log: &Path,
+        start: Start,
+        events: impl Fn(ChatEvent) + Send + 'static,
+    ) -> io::Result<Chat> {
+        // Async over copies: once dropped, nothing reads from or closes the pipes a handover keeps.
+        let transport = ByteStreams::new(Async::new(File::from(stdin.try_clone()?))?, Async::new(File::from(stdout.try_clone()?))?);
         let (commands, rx) = smol::channel::unbounded();
-        let chat = Chat { pid: child.id() as i32, stdin: stdin.as_raw_fd(), stdout: stdout.as_raw_fd(), commands };
-        let (pid, cwd, log) = (chat.pid, cwd.to_path_buf(), log.to_path_buf());
+        let (cwd, log) = (cwd.to_path_buf(), log.to_path_buf());
         let events = Mutex::new(events);
         let emit: Emit = Arc::new(move |event| (events.lock().unwrap())(event));
-        std::thread::spawn(move || {
-            let transport = ByteStreams::new(Unblock::new(stdin), Unblock::new(stdout));
-            let outcome = smol::block_on(connect(transport, cwd, restore, &rx, emit.clone()));
-            let stopped = matches!(outcome, Ok(true)) || std::iter::from_fn(|| rx.try_recv().ok()).any(|c| matches!(c, Command::Stop));
-            drop(rx);
+        let (raw_stdin, raw_stdout) = (stdin.as_raw_fd(), stdout.as_raw_fd());
+        let thread = std::thread::spawn(move || {
+            let outcome = smol::block_on(handle(transport, cwd, start, &rx, emit.clone()));
+            if let Ok(End::HandedOver) = outcome {
+                let _ = (stdin.into_raw_fd(), stdout.into_raw_fd());
+                return;
+            }
+            let stopped = matches!(outcome, Ok(End::Stopped)) || std::iter::from_fn(|| rx.try_recv().ok()).any(|c| matches!(c, Command::Stop));
+            drop((rx, stdin, stdout));
             server::stop(pid);
             let tail = tail(&log);
             let error = match outcome {
@@ -108,7 +137,11 @@ impl Chat {
             };
             emit(ChatEvent::Exited { error });
         });
-        Ok(chat)
+        Ok(Chat { pid, stdin: raw_stdin, stdout: raw_stdout, commands, thread })
+    }
+
+    pub fn finished(&self) -> bool {
+        self.thread.is_finished()
     }
 
     pub fn send(&self, command: Command) {
@@ -119,13 +152,13 @@ impl Chat {
     }
 }
 
-async fn connect(
-    transport: ByteStreams<Unblock<std::process::ChildStdin>, Unblock<std::process::ChildStdout>>,
+async fn handle(
+    transport: ByteStreams<Async<File>, Async<File>>,
     cwd: PathBuf,
-    restore: Option<(String, bool)>,
+    start: Start,
     commands: &Receiver<Command>,
     emit: Emit,
-) -> Result<bool, Error> {
+) -> Result<End, Error> {
     let waiting = Waiting::default();
     let replaying = Arc::new(AtomicBool::new(false));
     Client
@@ -157,40 +190,25 @@ async fn connect(
             },
             agent_client_protocol::on_receive_request!(),
         )
-        .connect_with(transport, async |cx| run(cx, cwd, restore, commands, &emit, &waiting, &replaying).await)
+        .connect_with(transport, async |cx| run(cx, cwd, start, commands, &emit, &waiting, &replaying).await)
         .await
 }
 
-/// Whether it ended on `Stop`, not on the agent closing its output.
 async fn run(
     cx: ConnectionTo<agent_client_protocol::Agent>,
     cwd: PathBuf,
-    restore: Option<(String, bool)>,
+    start: Start,
     commands: &Receiver<Command>,
     emit: &Emit,
     waiting: &Waiting,
     replaying: &AtomicBool,
-) -> Result<bool, Error> {
-    let caps = cx.send_request(acp::InitializeRequest::new(ProtocolVersion::V1)).block_task().await?.agent_capabilities;
-    let (session, read_only, modes, options) = match restore {
-        None => {
-            let new = cx.send_request(acp::NewSessionRequest::new(&cwd)).block_task().await?;
-            (new.session_id.to_string(), false, new.modes, new.config_options)
-        }
-        Some((id, prefer_resume)) if caps.session_capabilities.resume.is_some() && (prefer_resume || !caps.load_session) => {
-            let resumed = cx.send_request(acp::ResumeSessionRequest::new(id.clone(), &cwd)).block_task().await?;
-            (id, false, resumed.modes, resumed.config_options)
-        }
-        Some((id, _)) if caps.load_session => {
-            replaying.store(true, Ordering::SeqCst);
-            let loaded = cx.send_request(acp::LoadSessionRequest::new(id.clone(), &cwd)).block_task().await;
-            replaying.store(false, Ordering::SeqCst);
-            let loaded = loaded?;
-            (id, false, loaded.modes, loaded.config_options)
-        }
-        Some((id, _)) => (id, true, None, None),
+) -> Result<End, Error> {
+    let session = match start {
+        Start::Adopt { session } => session,
+        Start::New => open(&cx, &cwd, None, emit, replaying).await?,
+        Start::Load(id) => open(&cx, &cwd, Some((id, false)), emit, replaying).await?,
+        Start::Resume(id) => open(&cx, &cwd, Some((id, true)), emit, replaying).await?,
     };
-    emit(ChatEvent::Ready { session: session.clone(), read_only, modes, options: options.unwrap_or_default() });
     // shortcut: a Prompt during a turn drops it without Ended, queue here if the server stops queuing.
     let mut turn: Option<future::Boxed<Result<acp::PromptResponse, Error>>> = None;
     loop {
@@ -216,8 +234,10 @@ async fn run(
                 };
                 emit(ChatEvent::Entry(Entry::Ended { stop_reason, error }));
             }
-            Step::Closed => return Ok(false),
-            Step::Command(None | Some(Command::Stop)) => return Ok(true),
+            Step::Closed => return Ok(End::Closed),
+            Step::Command(None | Some(Command::Stop)) => return Ok(End::Stopped),
+            // shortcut: what the agent sends between this reader stopping and the next server's starting is lost; the window is milliseconds and only idle chats are handed over.
+            Step::Command(Some(Command::HandOver)) => return Ok(End::HandedOver),
             Step::Command(Some(Command::Prompt(prompt))) => {
                 turn = Some(cx.send_request(acp::PromptRequest::new(session.clone(), prompt)).block_task().boxed());
             }
@@ -258,6 +278,36 @@ async fn run(
             }
         }
     }
+}
+
+async fn open(
+    cx: &ConnectionTo<agent_client_protocol::Agent>,
+    cwd: &Path,
+    restore: Option<(String, bool)>,
+    emit: &Emit,
+    replaying: &AtomicBool,
+) -> Result<String, Error> {
+    let caps = cx.send_request(acp::InitializeRequest::new(ProtocolVersion::V1)).block_task().await?.agent_capabilities;
+    let (session, read_only, modes, options) = match restore {
+        None => {
+            let new = cx.send_request(acp::NewSessionRequest::new(cwd)).block_task().await?;
+            (new.session_id.to_string(), false, new.modes, new.config_options)
+        }
+        Some((id, prefer_resume)) if caps.session_capabilities.resume.is_some() && (prefer_resume || !caps.load_session) => {
+            let resumed = cx.send_request(acp::ResumeSessionRequest::new(id.clone(), cwd)).block_task().await?;
+            (id, false, resumed.modes, resumed.config_options)
+        }
+        Some((id, _)) if caps.load_session => {
+            replaying.store(true, Ordering::SeqCst);
+            let loaded = cx.send_request(acp::LoadSessionRequest::new(id.clone(), cwd)).block_task().await;
+            replaying.store(false, Ordering::SeqCst);
+            let loaded = loaded?;
+            (id, false, loaded.modes, loaded.config_options)
+        }
+        Some((id, _)) => (id, true, None, None),
+    };
+    emit(ChatEvent::Ready { session: session.clone(), read_only, modes, options: options.unwrap_or_default() });
+    Ok(session)
 }
 
 fn drop_waiting(waiting: &Waiting, emit: &Emit) {

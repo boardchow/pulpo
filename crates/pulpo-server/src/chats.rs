@@ -1,5 +1,6 @@
 use std::collections::VecDeque;
 use std::fs;
+use std::os::fd::RawFd;
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -20,6 +21,21 @@ type Notify = Arc<dyn Fn(u64, ChatEvent) + Send + Sync>;
 struct Saved {
     agent: String,
     session: Option<String>,
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub struct SavedChat {
+    pub workspace: u64,
+    pub agent: String,
+    pub session: String,
+    pub pid: i32,
+    pub stdin: RawFd,
+    pub stdout: RawFd,
+    pub modes: Option<acp::SessionModeState>,
+    pub options: Vec<acp::SessionConfigOption>,
+    pub commands: Vec<acp::AvailableCommand>,
+    #[serde(default)]
+    pub unread: bool,
 }
 
 struct Slot {
@@ -48,7 +64,7 @@ pub struct Chats {
     slots: Vec<Slot>,
     notify: Notify,
     held: bool,
-    sent: Vec<ChatInfo>,
+    sent: (Vec<ChatInfo>, u32),
 }
 
 fn root() -> PathBuf {
@@ -94,6 +110,33 @@ fn file_uri(path: &Path) -> String {
 }
 
 impl Slot {
+    fn new(ws: Workspace, agent: String, session: Option<String>) -> Slot {
+        Slot {
+            ws,
+            agent,
+            found: None,
+            chat: None,
+            session,
+            fresh: false,
+            ready: false,
+            read_only: false,
+            turn: false,
+            waiting: Vec::new(),
+            queue: VecDeque::new(),
+            unread: false,
+            error: None,
+            stopping: false,
+            commands: Vec::new(),
+            modes: None,
+            options: Vec::new(),
+            unsent: Vec::new(),
+        }
+    }
+
+    fn idle(&self) -> bool {
+        !self.turn && self.waiting.is_empty() && self.queue.is_empty() && !self.stopping
+    }
+
     fn status(&self) -> ChatStatus {
         match () {
             _ if self.chat.is_none() && self.error.is_some() => ChatStatus::Failed,
@@ -164,7 +207,7 @@ impl Slot {
 
 impl Chats {
     pub fn new(notify: impl Fn(u64, ChatEvent) + Send + Sync + 'static) -> Chats {
-        Chats { slots: Vec::new(), notify: Arc::new(notify), held: false, sent: Vec::new() }
+        Chats { slots: Vec::new(), notify: Arc::new(notify), held: false, sent: Default::default() }
     }
 
     pub fn info(&self) -> Vec<ChatInfo> {
@@ -186,8 +229,8 @@ impl Chats {
             .collect()
     }
 
-    pub fn idle(&self) -> bool {
-        self.slots.iter().all(|s| !s.turn && s.waiting.is_empty() && s.queue.is_empty() && (s.chat.is_none() || s.ready))
+    pub fn busy(&self) -> u32 {
+        self.slots.iter().filter(|s| !s.idle()).count() as u32
     }
 
     pub fn running(&self) -> impl Iterator<Item = u64> + '_ {
@@ -201,11 +244,50 @@ impl Chats {
         }
     }
 
-    /// Stops every agent; true once none runs.
-    pub fn hold(&mut self) -> bool {
+    /// The chats ready on a session; the others stop, and the next server starts them again.
+    pub fn hand_over(&mut self) -> Vec<SavedChat> {
         self.held = true;
-        self.slots.iter_mut().filter(|s| !s.stopping).for_each(Slot::stop);
-        self.running().next().is_none()
+        let mut saved = Vec::new();
+        for slot in &mut self.slots {
+            let Some(chat) = &slot.chat else { continue };
+            if !slot.ready || slot.read_only {
+                slot.stop();
+                continue;
+            }
+            chat.send(Command::HandOver);
+            saved.push(SavedChat {
+                workspace: slot.ws.id,
+                agent: slot.agent.clone(),
+                session: slot.session.clone().unwrap_or_default(),
+                pid: chat.pid,
+                stdin: chat.stdin,
+                stdout: chat.stdout,
+                modes: slot.modes.clone(),
+                options: slot.options.clone(),
+                commands: slot.commands.clone(),
+                unread: slot.unread,
+            });
+        }
+        saved
+    }
+
+    pub fn finished(&self) -> bool {
+        self.slots.iter().filter_map(|s| s.chat.as_ref()).all(Chat::finished)
+    }
+
+    /// Its agent stops when its workspace isn't in `list`.
+    pub fn adopt(&mut self, saved: SavedChat, list: &[Workspace]) {
+        let (notify, id) = (self.notify.clone(), saved.workspace);
+        let chat = match Chat::adopt(&saved, &dir(id).join("agent.log"), move |event| notify(id, event)) {
+            Ok(chat) => chat,
+            Err(e) => return eprintln!("the agent of workspace {id} not kept: {e}"),
+        };
+        let Some(ws) = list.iter().find(|w| w.id == id) else { return };
+        let mut slot = Slot::new(ws.clone(), saved.agent, Some(saved.session));
+        slot.found = agents::find(&slot.agent).ok();
+        (slot.chat, slot.ready, slot.modes, slot.options, slot.commands, slot.unread) = (Some(chat), true, saved.modes, saved.options, saved.commands, saved.unread);
+        self.slots.retain(|s| s.ws.id != id);
+        self.slots.push(slot);
     }
 
     pub fn release(&mut self) {
@@ -224,26 +306,7 @@ impl Chats {
         for ws in new {
             let saved: Option<Saved> = fs::read(dir(ws.id).join("chat.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
             let (agent, session) = saved.map(|s| (s.agent, s.session)).unwrap_or_default();
-            let mut slot = Slot {
-                ws: ws.clone(),
-                agent,
-                found: None,
-                chat: None,
-                session,
-                fresh: false,
-                ready: false,
-                read_only: false,
-                turn: false,
-                waiting: Vec::new(),
-                queue: VecDeque::new(),
-                unread: false,
-                error: None,
-                stopping: false,
-                commands: Vec::new(),
-                modes: None,
-                options: Vec::new(),
-                unsent: Vec::new(),
-            };
+            let mut slot = Slot::new(ws.clone(), agent, session);
             slot.start(&self.notify);
             self.slots.push(slot);
         }
@@ -267,12 +330,12 @@ impl Chats {
             .collect()
     }
 
-    /// The chats, when they changed since the last call.
-    pub fn changed(&mut self) -> Option<Vec<ChatInfo>> {
-        let list = self.info();
-        (list != self.sent).then(|| {
-            self.sent = list.clone();
-            list
+    /// The chats, when they or `upgrade_waiting` changed since the last call.
+    pub fn changed(&mut self, upgrade_waiting: u32) -> Option<Vec<ChatInfo>> {
+        let now = (self.info(), upgrade_waiting);
+        (now != self.sent).then(|| {
+            self.sent = now.clone();
+            now.0
         })
     }
 

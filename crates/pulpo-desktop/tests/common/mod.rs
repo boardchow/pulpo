@@ -149,6 +149,12 @@ pub fn newer_build(state: &Path) -> PathBuf {
     copy
 }
 
+pub fn upgrade(conn: &mut Conn, state: &Path) {
+    conn.send(&ToServer::Upgrade { exe: newer_build(state) });
+    conn.hung_up();
+    *conn = Conn::open(&sock(state));
+}
+
 pub fn tool(dir: &Path, name: &str, body: &str) {
     std::fs::create_dir_all(dir).unwrap();
     std::fs::write(dir.join(name), format!("#!/bin/sh\n{body}\n")).unwrap();
