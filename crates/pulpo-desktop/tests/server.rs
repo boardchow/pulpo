@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use pulpo_server::proto::{self, ToClient, ToServer};
+use pulpo_server::proto::{self, SelectKind, ToClient, ToServer};
 use pulpo_server::workspaces::{Kind, Phase, Workspace};
 
 #[test]
@@ -558,6 +558,58 @@ fn an_app_that_stops_reading_is_dropped_before_the_server_grows() {
         }
     }
     conn.input(id, b"\x03");
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn scrolls_into_history_and_back_on_input() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    conn.screen_until(id, Duration::from_secs(5), prompt);
+    conn.input(id, b"seq 1 100\r");
+    conn.screen_until(id, Duration::from_secs(5), |s| common::text(s).lines().any(|l| l.trim_end() == "100") && prompt(s));
+    conn.send(&ToServer::Scroll { id, delta: 30 });
+    let screen = conn.screen_until(id, Duration::from_secs(5), |s| s.display_offset == 30);
+    let shown = common::text(&screen);
+    assert!(screen.full && screen.history > 30 && !shown.contains("100") && !prompt(&screen), "{shown}");
+    assert!(shown.lines().any(|l| l.trim().parse::<u32>().is_ok_and(|n| n < 100)), "{shown}");
+    conn.input(id, b"echo back\r");
+    let screen = conn.screen_until(id, Duration::from_secs(5), |s| s.display_offset == 0);
+    assert!(prompt(&screen) || common::text(&screen).contains("back"));
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn copies_the_selected_text() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    conn.screen_until(id, Duration::from_secs(5), prompt);
+    conn.send(&ToServer::Copy { id });
+    assert_eq!(conn.until(|m| matches!(m, ToClient::Copied { .. })), ToClient::Copied { id, text: String::new() });
+    conn.input(id, b"echo alpha beta\r");
+    let screen = conn.screen_until(id, Duration::from_secs(5), |s| common::text(s).lines().any(|l| l.trim_end() == "alpha beta") && prompt(s));
+    let row = common::text(&screen).lines().position(|l| l.trim_end() == "alpha beta").unwrap() as i32;
+    conn.send(&ToServer::Select { id, kind: SelectKind::Word, start: (row, 7), end: (row, 7) });
+    let screen = conn.screen_until(id, Duration::from_secs(5), |s| !s.selection.is_empty());
+    assert_eq!(screen.selection, [(row as u16, 6, 9)]);
+    conn.send(&ToServer::Copy { id });
+    assert_eq!(conn.until(|m| matches!(m, ToClient::Copied { .. })), ToClient::Copied { id, text: "beta".into() });
+    conn.send(&ToServer::Select { id, kind: SelectKind::Line, start: (row, 2), end: (row, 2) });
+    conn.screen_until(id, Duration::from_secs(5), |s| !s.selection.is_empty());
+    conn.send(&ToServer::Copy { id });
+    assert_eq!(conn.until(|m| matches!(m, ToClient::Copied { .. })), ToClient::Copied { id, text: "alpha beta\n".into() });
+    conn.send(&ToServer::ClearSelection { id });
+    conn.screen_until(id, Duration::from_secs(5), |s| s.selection.is_empty());
     close(&mut conn, &[id]);
     stop(server, conn, &state);
 }

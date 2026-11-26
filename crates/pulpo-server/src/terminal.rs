@@ -1,4 +1,8 @@
+use crate::proto::SelectKind;
 use crate::pty::Pty;
+use alacritty_terminal::grid::Scroll;
+use alacritty_terminal::index::{Column, Line, Point, Side};
+use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::event::{Event, EventListener, WindowSize};
 use alacritty_terminal::grid::Dimensions;
 use alacritty_terminal::term::test::TermSize;
@@ -128,6 +132,31 @@ impl Terminal {
         reply
     }
 
+    pub fn scroll(&mut self, delta: i32) {
+        self.term.scroll_display(Scroll::Delta(delta));
+    }
+
+    /// Whether it was scrolled up.
+    pub fn scroll_to_bottom(&mut self) -> bool {
+        let scrolled = self.term.grid().display_offset() != 0;
+        self.term.scroll_display(Scroll::Bottom);
+        scrolled
+    }
+
+    /// Points are (viewport row, col); a grid line is the viewport row less how far the view is scrolled up.
+    pub fn select(&mut self, kind: SelectKind, start: (i32, u16), end: (i32, u16)) {
+        let offset = self.term.grid().display_offset() as i32;
+        let point = |(row, col): (i32, u16)| Point::new(Line(row - offset), Column(col as usize));
+        let ty = match kind {
+            SelectKind::Simple => SelectionType::Simple,
+            SelectKind::Word => SelectionType::Semantic,
+            SelectKind::Line => SelectionType::Lines,
+        };
+        let mut selection = Selection::new(ty, point(start), Side::Left);
+        selection.update(point(end), Side::Right);
+        self.term.selection = Some(selection);
+    }
+
     pub fn resize(&mut self, rows: u16, cols: u16) {
         self.term.resize(size(rows, cols));
         self.pty.resize(rows, cols);
@@ -135,7 +164,6 @@ impl Terminal {
 
     #[cfg(test)]
     fn line_text(&self, row: i32) -> String {
-        use alacritty_terminal::index::{Column, Line};
         let line = &self.term.grid()[Line(row)];
         (0..self.term.columns()).map(|c| line[Column(c)].c).collect::<String>().trim_end().to_string()
     }

@@ -292,8 +292,10 @@ impl Server {
                 Err(e) => self.send(client, &ToClient::Error { message: format!("bad request: {e}") }),
             },
             Event::Request(_, Frame::Input(id, bytes)) => {
-                if let Some(t) = self.live(id) {
-                    let _ = t.input.try_send(bytes);
+                let Some(i) = self.terminals.iter().position(|t| t.terminal.id == id) else { return };
+                let _ = self.terminals[i].input.try_send(bytes);
+                if self.terminals[i].terminal.scroll_to_bottom() {
+                    self.frame(i, true);
                 }
             }
             Event::Request(_, Frame::Output(..)) => {}
@@ -367,6 +369,13 @@ impl Server {
                     t.terminal.unread = false;
                 }
             }
+            ToServer::Scroll { id, delta } => self.edit_screen(id, |t| t.scroll(delta)),
+            ToServer::Select { id, kind, start, end } => self.edit_screen(id, |t| t.select(kind, start, end)),
+            ToServer::ClearSelection { id } => self.edit_screen(id, |t| t.term_mut().selection = None),
+            ToServer::Copy { id } => {
+                let text = self.live(id).and_then(|t| t.terminal.term().selection_to_string()).unwrap_or_default();
+                self.send(client, &ToClient::Copied { id, text });
+            }
             ToServer::Upgrade { exe } => self.upgrade = Some((client, exe)),
             ToServer::Create { repo, name, branch, isolated: true } => {
                 self.creating += 1;
@@ -434,7 +443,11 @@ impl Server {
             | ToServer::Resize { .. }
             | ToServer::Close { .. }
             | ToServer::Watch { .. }
-            | ToServer::Seen { .. } => {}
+            | ToServer::Seen { .. }
+            | ToServer::Scroll { .. }
+            | ToServer::Select { .. }
+            | ToServer::ClearSelection { .. }
+            | ToServer::Copy { .. } => {}
         }
         Ok(())
     }
@@ -586,6 +599,14 @@ impl Server {
 
     fn watched(&self, id: u32) -> bool {
         self.clients.iter().any(|c| c.watching.contains(&id))
+    }
+
+    /// Scrolling and selecting change what every watcher sees, and neither shows up in the emulator's damage.
+    fn edit_screen(&mut self, id: u32, edit: impl FnOnce(&mut Terminal)) {
+        if let Some(i) = self.terminals.iter().position(|t| t.terminal.id == id) {
+            edit(&mut self.terminals[i].terminal);
+            self.frame(i, true);
+        }
     }
 
     fn watch_screens(&mut self, client: u64, ids: Vec<u32>) {

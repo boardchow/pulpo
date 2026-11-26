@@ -27,6 +27,20 @@ pub enum ToServer {
     Close { id: u32 },
     Watch { ids: Vec<u32> },
     Seen { id: u32 },
+    /// Positive scrolls up into history.
+    Scroll { id: u32, delta: i32 },
+    /// Points are (viewport row, col); a row above the viewport is negative.
+    Select { id: u32, kind: SelectKind, start: (i32, u16), end: (i32, u16) },
+    ClearSelection { id: u32 },
+    Copy { id: u32 },
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum SelectKind {
+    Simple,
+    Word,
+    Line,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
@@ -37,6 +51,7 @@ pub enum ToClient {
     Error { message: String },
     Terminals { list: Vec<TermInfo> },
     Spawned { workspace: u64, id: u32 },
+    Copied { id: u32, text: String },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
