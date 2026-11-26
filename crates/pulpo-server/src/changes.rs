@@ -1,0 +1,269 @@
+use serde::{Deserialize, Serialize};
+use std::collections::HashMap;
+use std::path::Path;
+use std::process::Command;
+
+pub const MAX_FILE_PATCH: usize = 1 << 20;
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct Comment {
+    pub id: u64,
+    /// Relative to the workspace folder, as the patch names it.
+    pub path: String,
+    /// On the old side: the lines were deleted.
+    pub deleted: bool,
+    /// One-based, inclusive.
+    pub first: usize,
+    pub last: usize,
+    pub text: String,
+    /// What the lines said, to follow them.
+    pub code: Vec<String>,
+    pub outdated: bool,
+}
+
+fn run(root: &Path, args: &[&str]) -> Option<(bool, String)> {
+    let out = Command::new("git").arg("--no-optional-locks").args(args).current_dir(root).env("PATH", crate::scripts::path()).output().ok()?;
+    Some((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned()))
+}
+
+fn git(root: &Path, args: &[&str]) -> Option<String> {
+    run(root, args).filter(|(ok, _)| *ok).map(|(_, out)| out.trim().to_string())
+}
+
+/// Where a branch left the main one; the main branch itself is HEAD.
+pub fn base(root: &Path) -> String {
+    let branch = git(root, &["rev-parse", "--abbrev-ref", "HEAD"]).unwrap_or_default();
+    let candidates = ["origin/main", "origin/master", "main", "master"];
+    let main = git(root, &["symbolic-ref", "--short", "refs/remotes/origin/HEAD"])
+        .or_else(|| candidates.iter().find(|b| git(root, &["rev-parse", "--verify", "--quiet", b]).is_some()).map(|b| b.to_string()));
+    main.filter(|m| m.trim_start_matches("origin/") != branch).and_then(|main| git(root, &["merge-base", "HEAD", &main])).unwrap_or_else(|| "HEAD".into())
+}
+
+pub fn patch(root: &Path) -> String {
+    let mut patch = run(root, &["diff", "--no-color", "--no-ext-diff", "--no-renames", "--unified=1000000", &base(root)]).map(|(_, out)| out).unwrap_or_default();
+    let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
+    for path in untracked.split('\0').filter(|p| !p.is_empty()) {
+        // `--no-index` exits 1 when the files differ, so the status is not checked.
+        patch += &run(root, &["diff", "--no-index", "--no-color", "--unified=1000000", "--", "/dev/null", path]).map(|(_, out)| out).unwrap_or_default();
+    }
+    cap(&patch)
+}
+
+fn cap(patch: &str) -> String {
+    let mut starts: Vec<usize> = patch.match_indices("diff --git ").map(|(i, _)| i).filter(|&i| i == 0 || patch.as_bytes()[i - 1] == b'\n').collect();
+    starts.push(patch.len());
+    starts
+        .windows(2)
+        .map(|w| {
+            let section = &patch[w[0]..w[1]];
+            match section.len() > MAX_FILE_PATCH {
+                true => section.find("\n@@").map_or(section, |i| &section[..=i]),
+                false => section,
+            }
+        })
+        .collect()
+}
+
+type Side = Vec<(usize, String)>;
+
+fn sides(patch: &str) -> HashMap<String, [Side; 2]> {
+    let mut files: HashMap<String, [Side; 2]> = HashMap::new();
+    let (mut path, mut at, mut in_hunk) = (String::new(), [1, 1], false);
+    for line in patch.lines() {
+        if let Some(rest) = line.strip_prefix("diff --git a/") {
+            // No renames, so both names are the same.
+            path = rest[..rest.len().saturating_sub(3) / 2].to_string();
+            files.entry(path.clone()).or_default();
+            in_hunk = false;
+        } else if let (Some(header), false) = (line.strip_prefix("@@ -"), path.is_empty()) {
+            let start = |s: &str| s.split([',', ' ']).next().and_then(|n| n.parse().ok()).unwrap_or(1);
+            at = [header.split('+').nth(1).map_or(1, start), start(header)];
+            in_hunk = true;
+        } else if in_hunk {
+            let [new, old] = files.get_mut(&path).expect("made with the header");
+            let text = line.get(1..).unwrap_or_default().to_string();
+            match line.chars().next() {
+                Some('+') => {
+                    new.push((at[0], text));
+                    at[0] += 1;
+                }
+                Some('-') => {
+                    old.push((at[1], text));
+                    at[1] += 1;
+                }
+                Some('\\') => {}
+                _ => {
+                    new.push((at[0], text.clone()));
+                    old.push((at[1], text));
+                    at = [at[0] + 1, at[1] + 1];
+                }
+            }
+        }
+    }
+    files
+}
+
+pub fn follow(comments: &mut [Comment], patch: &str) -> bool {
+    let files = sides(patch);
+    let mut moved = false;
+    for comment in comments.iter_mut().filter(|c| !c.code.is_empty()) {
+        let before = (comment.first, comment.last, comment.outdated);
+        let side = files.get(&comment.path).map(|both| &both[usize::from(comment.deleted)]);
+        let n = comment.code.len();
+        let matches = |p: &usize| side.is_some_and(|s| s.get(*p..*p + n).is_some_and(|w| w.iter().map(|(_, code)| code).eq(&comment.code)));
+        let found = side.and_then(|s| {
+            let here = s.iter().position(|(number, _)| *number == comment.first).filter(matches);
+            here.or_else(|| match (0..s.len()).filter(matches).take(2).collect::<Vec<_>>()[..] {
+                [only] => Some(only),
+                _ => None,
+            })
+        });
+        comment.outdated = found.is_none();
+        if let (Some(p), Some(side)) = (found, side) {
+            (comment.first, comment.last) = (side[p].0, side[p + n - 1].0);
+        }
+        moved |= before != (comment.first, comment.last, comment.outdated);
+    }
+    moved
+}
+
+pub fn message(comments: &[Comment]) -> String {
+    let mut sorted: Vec<&Comment> = comments.iter().collect();
+    sorted.sort_by(|a, b| (&a.path, a.first).cmp(&(&b.path, b.first)));
+    let one = |c: &Comment| {
+        let lines = if c.first == c.last { c.first.to_string() } else { format!("{}-{}", c.first, c.last) };
+        let (deleted, outdated) = (if c.deleted { " (deleted)" } else { "" }, if c.outdated { " (outdated)" } else { "" });
+        let quoted: String = c.code.iter().map(|l| format!("> {l}\n")).collect();
+        format!("{}:{lines}{deleted}{outdated}\n{quoted}{}", c.path, c.text.trim())
+    };
+    // Control characters could end a paste early and type into the agent.
+    sorted.into_iter().map(one).collect::<Vec<_>>().join("\n\n").chars().filter(|&c| matches!(c, '\n' | '\t') || !c.is_control()).collect()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn g(dir: &Path, args: &[&str]) {
+        let out = Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).current_dir(dir).output().unwrap();
+        assert!(out.status.success(), "{args:?}: {}", String::from_utf8_lossy(&out.stderr));
+    }
+
+    fn repo(name: &str) -> std::path::PathBuf {
+        let dir = crate::scratch(name);
+        g(&dir, &["init", "-q", "-b", "main"]);
+        dir
+    }
+
+    fn commit(dir: &Path, file: &str, text: &str) {
+        std::fs::write(dir.join(file), text).unwrap();
+        g(dir, &["add", "-A"]);
+        g(dir, &["commit", "-qm", file]);
+    }
+
+    fn comment(path: &str, first: usize, last: usize, code: &[&str]) -> Comment {
+        Comment { id: 1, path: path.into(), deleted: false, first, last, text: "note".into(), code: code.iter().map(|l| l.to_string()).collect(), outdated: false }
+    }
+
+    #[test]
+    fn the_default_branch_shows_only_uncommitted_changes() {
+        let dir = repo("changes-default");
+        commit(&dir, "kept.txt", "kept\n");
+        commit(&dir, "a.txt", "one\n");
+        g(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        std::fs::write(dir.join("a.txt"), "two\n").unwrap();
+        std::fs::write(dir.join("new.txt"), "new\n").unwrap();
+        let patch = patch(&dir);
+        assert_eq!(base(&dir), "HEAD");
+        assert!(patch.contains("diff --git a/a.txt b/a.txt") && patch.contains("diff --git a/new.txt b/new.txt"));
+        assert!(!patch.contains("kept.txt"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_branch_diffs_against_its_merge_base() {
+        let dir = repo("changes-branch");
+        commit(&dir, "a.txt", "a\n");
+        g(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        g(&dir, &["checkout", "-qb", "feat"]);
+        commit(&dir, "feat.txt", "f\n");
+        g(&dir, &["checkout", "-q", "main"]);
+        commit(&dir, "other.txt", "o\n");
+        g(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        g(&dir, &["checkout", "-q", "feat"]);
+        let patch = patch(&dir);
+        assert!(patch.contains("feat.txt") && !patch.contains("other.txt") && !patch.contains("a.txt"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_repo_without_origin_diffs_against_main() {
+        let dir = repo("changes-no-origin");
+        commit(&dir, "a.txt", "a\n");
+        g(&dir, &["checkout", "-qb", "feat"]);
+        commit(&dir, "feat.txt", "f\n");
+        let patch = patch(&dir);
+        assert!(patch.contains("feat.txt") && !patch.contains("a.txt"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_huge_file_keeps_only_its_header() {
+        let dir = repo("changes-huge");
+        commit(&dir, "small.txt", "a\n");
+        std::fs::write(dir.join("small.txt"), "b\n").unwrap();
+        std::fs::write(dir.join("big.txt"), "x\n".repeat(MAX_FILE_PATCH / 2 + 1)).unwrap();
+        let patch = patch(&dir);
+        let section = |name: &str| patch.split("diff --git ").find(|s| s.starts_with(&format!("a/{name}"))).unwrap().to_string();
+        let big = section("big.txt");
+        assert!(big.contains("+++ b/big.txt") && !big.contains("@@"));
+        assert!(section("small.txt").contains("@@") && section("small.txt").contains("+b"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn binary_and_invalid_utf8_files_still_parse() {
+        let dir = repo("changes-binary");
+        commit(&dir, "a.txt", "a\n");
+        std::fs::write(dir.join("nul.bin"), b"a\0b").unwrap();
+        std::fs::write(dir.join("ff.txt"), b"a\xff\nb\n").unwrap();
+        let patch = patch(&dir);
+        assert!(patch.contains("nul.bin") && patch.contains("ff.txt"));
+        follow(&mut [comment("ff.txt", 1, 1, &["a"])], &patch);
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    const MOVED: &str = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,4 +1,7 @@\n+x\n+y\n+z\n one\n two\n three\n four\n";
+
+    #[test]
+    fn a_comment_follows_its_moved_lines() {
+        let mut comments = [comment("a.rs", 2, 3, &["two", "three"])];
+        assert!(follow(&mut comments, MOVED));
+        assert_eq!((comments[0].first, comments[0].last, comments[0].outdated), (5, 6, false));
+        assert!(!follow(&mut comments, MOVED));
+    }
+
+    #[test]
+    fn a_comment_whose_lines_changed_is_outdated() {
+        let patch = "diff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,3 +1,3 @@\n dup\n-old\n+new\n dup\n";
+        let mut comments = [comment("a.rs", 2, 2, &["old"]), comment("a.rs", 9, 9, &["dup"]), comment("gone.rs", 1, 1, &["dup"])];
+        assert!(follow(&mut comments, patch));
+        assert!(comments.iter().all(|c| c.outdated));
+        assert_eq!((comments[0].first, comments[1].first), (2, 9));
+    }
+
+    #[test]
+    fn the_message_quotes_each_comment_in_file_order() {
+        let mut b = comment("b.rs", 5, 5, &["let b = 1;"]);
+        b.text = " fix it \n".into();
+        let mut deleted = comment("a.rs", 12, 14, &["old one", "old two"]);
+        deleted.deleted = true;
+        let mut outdated = comment("a.rs", 3, 3, &["x"]);
+        outdated.outdated = true;
+        outdated.text = "bad\x1b[31m".into();
+        assert_eq!(
+            message(&[b, deleted, outdated]),
+            "a.rs:3 (outdated)\n> x\nbad[31m\n\na.rs:12-14 (deleted)\n> old one\n> old two\nnote\n\nb.rs:5\n> let b = 1;\nfix it"
+        );
+    }
+}
