@@ -242,7 +242,7 @@ New `ToClient` variants: `Agents { names: Vec<String> }` (sent after `Hello`), `
   - Starting: "Starting <agent>..." centered.
 - Sidebar dot per spec colors from `ChatStatus` (`Starting` grey, `Failed` danger), placed where the row shows state today; the setup spinner and alert keep priority while the phase isn't Ready.
 - Top row: "Update pending: waiting for N agents to finish" in muted text when `upgrade_waiting > 0`.
-- New workspace dialog: an "Agent" select under the folder, listing `agents`, default the first, shown only when there is more than one agent; its value goes in `Create.agent`.
+- New workspace page (it replaced the dialog, crates/pulpo-desktop/src/new_workspace.rs `Form`): an "Agent" select in the card above the footer, listing `agents`, default the first, shown only when there is more than one agent; its value goes in `Create.agent`.
 - The app sends `ChatSeen` when the current workspace's chat is `ToRead` and the window is focused.
 
 - [ ] **Step 1: Write the failing tests** (gpui-kit test harness, `client::recorder`, like `shell.rs` tests):

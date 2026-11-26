@@ -1,11 +1,10 @@
 use std::path::PathBuf;
 
-use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{Action, AnyElement, AnyView, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, ScrollHandle, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px, rgb, svg};
+use gpui_kit::{Action, AnyElement, AnyView, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, ScrollHandle, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px};
 use pulpo_server::proto::{TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
@@ -42,6 +41,7 @@ pub struct Shell {
     watching: Option<Vec<u32>>,
     first_shell: Option<u64>,
     tab_scroll: ScrollHandle,
+    form: Option<Entity<new_workspace::Form>>,
     scrolled_to: Option<u32>,
 }
 
@@ -75,6 +75,7 @@ impl Shell {
             watching: None,
             first_shell: None,
             tab_scroll: ScrollHandle::new(),
+            form: None,
             scrolled_to: None,
         };
         this.refresh_has_log(cx);
@@ -282,6 +283,13 @@ fn placeholder(text: impl Into<SharedString>, cx: &Context<Shell>) -> impl IntoE
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let composing = self.model.read(cx).new_workspace || self.model.read(cx).workspaces.is_empty();
+        if !composing {
+            self.form = None;
+        } else if self.form.is_none() {
+            let model = self.model.clone();
+            self.form = Some(cx.new(|cx| new_workspace::Form::new(model, new_workspace::home(), window, cx)));
+        }
         let shown = self.shown_terminals(cx);
         let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window));
         if hidden_focus || window.focused(cx).is_none() {
@@ -384,20 +392,14 @@ impl Render for Shell {
             crate::theme::icon_button("show-panel", Icon::new(IconName::PanelRightOpen).text_color(muted)).tooltip_with_action("Show panel", &TogglePanel, None).on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Shown, cx)))
         });
         let main_row = TitleBar::new().pl_3().pr_2().bg(cx.theme().background).child(title).child(h_flex().gap_2().children(status).children(setup_log_tab).children(show_panel));
-        let body = if m.workspaces.is_empty() {
-            v_flex()
+        let body = if let Some(form) = self.form.clone() {
+            let page_row = TitleBar::new().pl_3().bg(cx.theme().background).child(div().text_size(crate::theme::text()).child("New workspace"));
+            let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(cx.theme().sidebar))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, cx)));
+            let width = self.layout.divider.first().copied().filter(|_| self.layout.divider.len() == 3).map_or(px(220.), px);
+            h_flex()
                 .size_full()
-                .child(top("main-header", TitleBar::new().bg(cx.theme().background)))
-                .child(
-                    v_flex()
-                        .flex_1()
-                .items_center()
-                .justify_center()
-                .gap_4()
-                .child(svg().path("pulpo.svg").w(px(96.)).h(px(60.)).text_color(rgb(0x8FA4FF)))
-                .child(div().text_color(muted).child("No workspaces"))
-                .child(Button::new("new-workspace").primary().label("New workspace").on_click(cx.listener(|this, _, window, cx| new_workspace::open(this.model.clone(), window, cx)))),
-                )
+                .child(div().w(width).h_full().flex_shrink_0().border_r_1().border_color(cx.theme().border).child(sidebar))
+                .child(v_flex().flex_1().h_full().child(top("main-header", page_row)).child(div().flex_1().min_h_0().child(form)))
                 .into_any_element()
         } else {
             let theme = cx.theme();
@@ -539,7 +541,7 @@ impl Render for Shell {
         v_flex()
             .key_context("Shell")
             .track_focus(&self.focus)
-            .on_action(cx.listener(|this, _: &NewWorkspace, window, cx| new_workspace::open(this.model.clone(), window, cx)))
+            .on_action(cx.listener(|this, _: &NewWorkspace, _, cx| new_workspace::open(&this.model, cx)))
             .on_action(cx.listener(|this, _: &NextWorkspace, _, cx| this.change(cx, |m| m.step(1))))
             .on_action(cx.listener(|this, _: &PreviousWorkspace, _, cx| this.change(cx, |m| m.step(-1))))
             .on_action(cx.listener(|this, action: &SelectWorkspace, _, cx| this.change(cx, |m| m.select_nth(action.0))))
@@ -573,7 +575,7 @@ mod tests {
     use gpui_kit::{Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
 
     #[gpui_kit::test]
-    fn shows_the_empty_state_without_workspaces(cx: &mut TestAppContext) {
+    fn without_workspaces_shows_the_new_workspace_page(cx: &mut TestAppContext) {
         pulpo_server::paths::use_test_root(&layout::scratch("shell"));
         cx.update(|cx| {
             gpui_kit::init(cx);
@@ -587,7 +589,7 @@ mod tests {
         });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            assert_eq!(window.find("new-workspace").label(), Some("New workspace"));
+            assert!(window.try_find("new-workspace-page").is_some() && window.try_find("sidebar-new-workspace").is_some());
         })
         .unwrap();
     }

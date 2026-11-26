@@ -186,13 +186,18 @@ and its checkout. It is listed in the sidebar under its repository.
 - **In the repo folder**: the repository's own checkout, no isolation, for quick questions. Several such
   workspaces may share the same folder.
 
-**Creating** ("+ New workspace", ⌘N) is one dialog:
+**Creating** ("+ New workspace", ⌘N) is a page, like Claude's new session screen (the owner's choice, 2026-11-26):
+the sidebar stays, and the rest of the window shows the pulpo above one card. The sidebar's "New workspace" row is
+selected while it shows; Esc, picking a workspace or creating one leaves it. With no workspace at all it is what
+the window shows. Dialogs are kept for alerts, like the delete confirmation.
 
-- Repository: the projects first (repositories already used), then repositories found under the home folder.
+- Repository: a list in the card, the name with its folder muted beside it and a check on the chosen one: the
+  projects first (repositories already used), then repositories found under the home folder.
 - Isolated: a switch, off by default (the workspace is then the repo folder). On, it shows:
   - Name.
   - Branch: optional; defaults to `<user>/<name>`.
 - Agent: defaults to the last one used.
+- Create, in the card's footer with the Isolated switch; Enter creates too.
 
 The workspace appears at once and sets up in the background, showing a spinner and then an alert icon if it
 failed. While the current workspace is creating, setting up, removing or failed, the main area (where the chat
@@ -355,7 +360,7 @@ The mockup the owner approved is `docs/superpowers/mockups/layout.html`.
     panel's state is remembered.
 - **Terminal tab indicator**: a spinner on a terminal's tab while it prints on its own, a magenta dot when it
   finished or rang the bell, until its tab is opened. *(My call.)*
-- **Empty state** (no workspace yet): the pulpo, "No workspaces", and the New workspace button.
+- **Empty state** (no workspace yet): the New workspace page.
 
 ### Changes tab
 

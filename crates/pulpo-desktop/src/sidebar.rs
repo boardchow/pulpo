@@ -27,7 +27,7 @@ enum Status {
 
 fn select(model: &Entity<Model>, id: u64, cx: &mut App) {
     model.update(cx, |m, cx| {
-        m.current = Some(id);
+        (m.current, m.new_workspace) = (Some(id), false);
         cx.notify();
     })
 }
@@ -165,10 +165,11 @@ impl SidebarItem for Group {
 pub fn render(model: &Entity<Model>, collapsed: &[PathBuf], cx: &Context<Shell>) -> Sidebar<Group> {
     let m = model.read(cx);
     let new = model.clone();
-    let new_row = row("sidebar-new-workspace", false, cx)
+    let new_row = row("sidebar-new-workspace", m.new_workspace, cx)
         .test_support()
         .aria_label("New workspace")
-        .on_click(move |_, window, cx| new_workspace::open(new.clone(), window, cx))
+        .aria_selected(m.new_workspace)
+        .on_click(move |_, _, cx| new_workspace::open(&new, cx))
         .group("new-workspace")
         .child(Icon::new(IconName::Plus).size(theme::icon_size()).text_color(cx.theme().muted_foreground))
         .child(div().flex_1().child("New workspace"))
@@ -189,7 +190,7 @@ pub fn render(model: &Entity<Model>, collapsed: &[PathBuf], cx: &Context<Shell>)
             toggle: Rc::new(cx.listener(move |shell: &mut Shell, _: &ClickEvent, _, cx| shell.toggle_group(toggled.clone(), cx))),
             repo,
             workspaces: list.into_iter().cloned().collect(),
-            current: m.current,
+            current: m.current.filter(|_| !m.new_workspace),
             model: model.clone(),
             first: ix == 0,
         }

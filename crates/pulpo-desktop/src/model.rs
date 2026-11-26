@@ -33,6 +33,7 @@ pub struct Model {
     pub focus_next: Option<u32>,
     /// The terminal tab each workspace shows; its first terminal when unset or gone.
     pub shown_terminal: HashMap<u64, u32>,
+    pub new_workspace: bool,
     pub views: HashMap<u32, Entity<TermView>>,
 }
 

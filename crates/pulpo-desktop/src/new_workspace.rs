@@ -1,60 +1,56 @@
 use std::path::{Path, PathBuf};
 
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
-use gpui_kit::component::input::{Input, InputState};
-use gpui_kit::component::select::{Select, SelectItem, SelectState, SearchableVec};
+use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::component::switch::Switch;
-use gpui_kit::component::{ActiveTheme as _, IndexPath, WindowExt as _, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, AppContext as _, Context, Entity, InteractiveElement as _, StatefulInteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, Styled as _, TestSupportExt as _, Window, div, px};
+use gpui_kit::{
+    App, AppContext as _, Context, Entity, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    TestSupportExt as _, Window, div, px, rgb, svg,
+};
 use pulpo_server::proto::ToServer;
 use pulpo_server::{projects, repos};
 
 use crate::model::{Model, NOT_CONNECTED};
+use crate::theme;
 
 #[derive(Clone)]
 struct Repo {
     path: PathBuf,
-    title: SharedString,
+    name: SharedString,
+    folder: SharedString,
 }
 
 impl Repo {
     fn new(path: PathBuf, home: &Path) -> Self {
-        let title = match path.strip_prefix(home) {
+        let name = path.file_name().map_or_else(|| path.display().to_string(), |n| n.to_string_lossy().into_owned());
+        let parent = path.parent().unwrap_or(&path);
+        let folder = match parent.strip_prefix(home) {
             Ok(rest) if rest.as_os_str().is_empty() => "~".to_string(),
             Ok(rest) => format!("~/{}", rest.display()),
-            Err(_) => path.display().to_string(),
+            Err(_) => parent.display().to_string(),
         };
-        Self { path, title: title.into() }
+        Self { path, name: name.into(), folder: folder.into() }
     }
 }
 
-impl SelectItem for Repo {
-    type Value = PathBuf;
-
-    fn title(&self) -> SharedString {
-        self.title.clone()
-    }
-
-    fn value(&self) -> &PathBuf {
-        &self.path
-    }
-}
-
-struct Form {
+/// The New workspace page, shown in place of the chat and the panel.
+pub struct Form {
     model: Entity<Model>,
-    repo: Entity<SelectState<SearchableVec<Repo>>>,
     name: Entity<InputState>,
     branch: Entity<InputState>,
     repos: Vec<Repo>,
+    selected: Option<usize>,
     home: PathBuf,
     isolated: bool,
     error: Option<(&'static str, &'static str)>,
+    focus: FocusHandle,
+    _enter: [Subscription; 2],
 }
 
 impl Form {
-    fn new(model: Entity<Model>, home: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, home: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let current = model.read(cx).current().map(|w| w.repo.clone());
         let mut paths: Vec<PathBuf> = current.into_iter().chain(projects::registered()).collect();
         let mut seen = Vec::new();
@@ -63,31 +59,38 @@ impl Form {
             true
         });
         let repos: Vec<Repo> = paths.into_iter().map(|p| Repo::new(p, &home)).collect();
-        let first = (!repos.is_empty()).then(|| IndexPath::new(0));
-        let repo = cx.new(|cx| SelectState::new(SearchableVec::new(repos.clone()), first, window, cx).searchable(true));
+        let selected = (!repos.is_empty()).then_some(0);
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("fix-login"));
         let branch = cx.new(|cx| InputState::new(window, cx).placeholder("optional, defaults to <user>/<name>"));
+        let on_enter = |form: &mut Self, _: &Entity<InputState>, event: &InputEvent, _: &mut Window, cx: &mut Context<Self>| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                form.submit(cx);
+            }
+        };
+        let _enter = [cx.subscribe_in(&name, window, on_enter), cx.subscribe_in(&branch, window, on_enter)];
         let discover_home = home.clone();
         cx.spawn_in(window, async move |this, cx| {
             let found = cx.background_spawn(async move { repos::discover(&discover_home) }).await;
-            this.update_in(cx, |form, window, cx| form.add_discovered(found, window, cx)).ok();
+            this.update(cx, |form, cx| form.add_discovered(found, cx)).ok();
         })
         .detach();
-        Self { model, repo, name, branch, repos, home, isolated: false, error: None }
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        Self { model, name, branch, repos, selected, home, isolated: false, error: None, focus, _enter }
     }
 
-    fn add_discovered(&mut self, found: Vec<PathBuf>, window: &mut Window, cx: &mut Context<Self>) {
+    fn add_discovered(&mut self, found: Vec<PathBuf>, cx: &mut Context<Self>) {
         for path in found {
             if !self.repos.iter().any(|r| r.path == path) {
                 self.repos.push(Repo::new(path, &self.home));
             }
         }
-        let items = SearchableVec::new(self.repos.clone());
-        self.repo.update(cx, |state, cx| state.set_items(items, window, cx));
+        self.selected = self.selected.or((!self.repos.is_empty()).then_some(0));
+        cx.notify();
     }
 
-    fn submit(&mut self, cx: &mut Context<Self>) -> bool {
-        let repo = self.repo.read(cx).selected_value().cloned();
+    fn submit(&mut self, cx: &mut Context<Self>) {
+        let repo = self.selected.and_then(|ix| self.repos.get(ix)).map(|r| r.path.clone());
         let name = self.name.read(cx).value().trim().to_string();
         let branch = self.branch.read(cx).value().trim().to_string();
         let result = match repo {
@@ -109,64 +112,145 @@ impl Form {
         };
         match result {
             Ok(pending) => {
-                self.model.update(cx, |m, _| m.pending = Some(pending));
                 self.error = None;
+                self.model.update(cx, |m, cx| {
+                    (m.pending, m.new_workspace) = (Some(pending), false);
+                    cx.notify();
+                });
             }
             Err(error) => self.error = Some(error),
         }
         cx.notify();
-        self.error.is_none()
+    }
+
+    fn key_down(&mut self, event: &KeyDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        match event.keystroke.key.as_str() {
+            "enter" => self.submit(cx),
+            "escape" => close(&self.model, cx),
+            _ => {}
+        }
     }
 
     fn error(&self, id: &'static str, cx: &Context<Self>) -> Option<impl IntoElement + use<>> {
         let (_, message) = self.error.filter(|(error, _)| *error == id)?;
-        Some(div().id(id).role(Role::Status).test_support().aria_label(message).text_sm().text_color(cx.theme().danger).child(message))
+        Some(div().id(id).role(Role::Status).test_support().aria_label(message).px_3().pb_2().text_size(theme::text()).text_color(cx.theme().danger).child(message))
     }
 }
 
 fn field(label: &'static str, cx: &App) -> gpui_kit::Div {
-    v_flex().gap_1().child(div().text_sm().text_color(cx.theme().muted_foreground).child(label))
+    v_flex().gap_1().child(div().text_size(theme::text()).text_color(cx.theme().muted_foreground).child(label))
 }
 
 impl Render for Form {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let theme = cx.theme();
+        let (muted, hover, border) = (theme.muted_foreground, theme.accent, theme.border);
         let isolated = self.isolated;
+        let rows = self.repos.iter().enumerate().map(|(ix, repo)| {
+            let selected = self.selected == Some(ix);
+            h_flex()
+                .id(SharedString::from(format!("repo-{ix}")))
+                .test_support()
+                .role(Role::ListBoxOption)
+                .aria_label(repo.name.clone())
+                .aria_selected(selected)
+                .flex_shrink_0()
+                .h(px(36.))
+                .px_3()
+                .gap_2()
+                .rounded(px(6.))
+                .hover(move |el| el.bg(hover))
+                .on_click(cx.listener(move |form, _, _, cx| {
+                    form.selected = Some(ix);
+                    cx.notify();
+                }))
+                .child(Icon::new(IconName::Folder).size(theme::icon_size()).text_color(muted))
+                .child(div().flex_shrink_0().child(repo.name.clone()))
+                .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(muted).child(repo.folder.clone()))
+                .when(selected, |el| el.child(Icon::new(IconName::Check).size(theme::icon_size())))
+        });
+        let empty = self.repos.is_empty();
         v_flex()
+            .id("new-workspace-page")
+            .test_support()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(Self::key_down))
+            .size_full()
+            .items_center()
+            .justify_center()
             .gap_4()
-            .child(field("Repository", cx).child(Select::new(&self.repo).id("repo").placeholder("Pick a repository")).children(self.error("repo-error", cx)))
-            .child(Switch::new("isolated").label("Isolated").checked(isolated).on_change(cx.listener(|form, checked: &bool, _, cx| {
-                form.isolated = *checked;
-                cx.notify();
-            })))
-            .when(isolated, |el| {
-                el.child(field("Name", cx).child(Input::new(&self.name).id("name")).children(self.error("name-error", cx)))
-                    .child(field("Branch", cx).child(Input::new(&self.branch).id("branch")))
-            })
+            .text_size(theme::text())
+            .child(svg().path("pulpo.svg").w(px(96.)).h(px(60.)).text_color(rgb(0x8FA4FF)))
+            .child(
+                v_flex()
+                    .w(px(480.))
+                    .rounded(px(12.))
+                    .border_1()
+                    .border_color(border)
+                    .bg(theme.popover)
+                    .child(
+                        v_flex()
+                            .id("repos")
+                            .max_h(px(280.))
+                            .overflow_y_scroll()
+                            .p_1()
+                            .children(rows)
+                            .when(empty, |el| el.child(div().px_3().py_2().text_color(muted).child("Looking for repositories\u{2026}"))),
+                    )
+                    .children(self.error("repo-error", cx))
+                    .when(isolated, |el| {
+                        el.child(
+                            v_flex()
+                                .px_3()
+                                .py_3()
+                                .gap_3()
+                                .border_t_1()
+                                .border_color(border)
+                                .child(field("Name", cx).child(Input::new(&self.name).id("name")))
+                                .children(self.error("name-error", cx))
+                                .child(field("Branch", cx).child(Input::new(&self.branch).id("branch"))),
+                        )
+                    })
+                    .child(
+                        h_flex()
+                            .px_3()
+                            .py_2()
+                            .justify_between()
+                            .border_t_1()
+                            .border_color(border)
+                            .child(Switch::new("isolated").label("Isolated").checked(isolated).on_change(cx.listener(|form, checked: &bool, window, cx| {
+                                form.isolated = *checked;
+                                if form.isolated {
+                                    form.name.update(cx, |name, cx| name.focus(window, cx));
+                                }
+                                cx.notify();
+                            })))
+                            .child(Button::new("create").primary().label("Create").on_click(cx.listener(|form, _, _, cx| form.submit(cx)))),
+                    ),
+            )
             .children(self.error("form-error", cx))
     }
 }
 
-pub fn open(model: Entity<Model>, window: &mut Window, cx: &mut App) {
-    let home = PathBuf::from(std::env::var_os("HOME").unwrap_or_default());
-    open_from(model, home, window, cx);
+pub fn open(model: &Entity<Model>, cx: &mut App) {
+    model.update(cx, |m, cx| {
+        m.new_workspace = true;
+        cx.notify();
+    });
 }
 
-fn open_from(model: Entity<Model>, home: PathBuf, window: &mut Window, cx: &mut App) {
-    let form = cx.new(|cx| Form::new(model, home, window, cx));
-    window.open_dialog(cx, move |dialog, _, _| {
-        let ok = form.clone();
-        dialog
-            .title(crate::theme::dialog_title("New workspace"))
-            .centered()
-            .w(px(480.))
-            .child(form.clone())
-            .on_ok(move |_, _, cx| ok.update(cx, |form, cx| form.submit(cx)))
-            .footer(
-                DialogFooter::new()
-                    .child(DialogClose::new().child(Button::new("cancel").label("Cancel")))
-                    .child(DialogAction::new().child(Button::new("create").primary().label("Create"))),
-            )
+/// Back to the workspace on screen; with none there is nothing else to show.
+pub fn close(model: &Entity<Model>, cx: &mut App) {
+    model.update(cx, |m, cx| {
+        if !m.workspaces.is_empty() {
+            m.new_workspace = false;
+            cx.notify();
+        }
     });
+}
+
+pub fn home() -> PathBuf {
+    PathBuf::from(std::env::var_os("HOME").unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -178,7 +262,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering};
     use std::sync::{Arc, Mutex};
 
-    fn open_dialog(cx: &mut TestAppContext, repos: &[&str], connected: bool) -> (gpui_kit::AnyWindowHandle, Arc<Mutex<Vec<ToServer>>>, Entity<Model>) {
+    fn open_page(cx: &mut TestAppContext, repos: &[&str], connected: bool) -> (gpui_kit::AnyWindowHandle, Arc<Mutex<Vec<ToServer>>>, Entity<Model>) {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = std::env::temp_dir().join(format!("pulpo-desktop-new-workspace-{}-{}", std::process::id(), NEXT.fetch_add(1, Ordering::Relaxed)));
         let _ = std::fs::remove_dir_all(&root);
@@ -197,17 +281,14 @@ mod tests {
         let bounds = Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         let (handle, _) = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model.clone(), cx))).unwrap());
-        cx.update_window(handle, |_, window, cx| {
-            open_from(model.clone(), root, window, cx);
-            window.render_frame(cx);
-        })
-        .unwrap();
+        cx.update(|cx| open(&model, cx));
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
         (handle, sent, model)
     }
 
     #[gpui_kit::test]
-    fn creates_an_isolated_workspace_from_the_dialog(cx: &mut TestAppContext) {
-        let (handle, sent, model) = open_dialog(cx, &["/code/shop"], true);
+    fn creates_an_isolated_workspace_from_the_page(cx: &mut TestAppContext) {
+        let (handle, sent, model) = open_page(cx, &["/code/shop"], true);
         cx.update_window(handle, |_, window, cx| {
             window.click("isolated", cx);
             window.render_frame(cx);
@@ -217,12 +298,40 @@ mod tests {
         })
         .unwrap();
         assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: "fix-login".into(), branch: None, isolated: true, agent: None }));
-        assert_eq!(model.read_with(cx, |m, _| m.pending.clone()), Some(("/code/shop".into(), "fix-login".into())));
+        assert_eq!(model.read_with(cx, |m, _| (m.pending.clone(), m.new_workspace)), (Some(("/code/shop".into(), "fix-login".into())), false));
+    }
+
+    #[gpui_kit::test]
+    fn picks_the_repository_from_the_list(cx: &mut TestAppContext) {
+        let (handle, sent, _) = open_page(cx, &["/code/shop", "/code/blog"], true);
+        cx.update_window(handle, |_, window, cx| {
+            assert_eq!((window.find("repo-0").selected(), window.find("repo-1").selected()), (Some(true), Some(false)));
+            window.click("repo-1", cx);
+            window.render_frame(cx);
+            assert_eq!(window.find("repo-1").selected(), Some(true));
+            window.click("create", cx);
+        })
+        .unwrap();
+        assert!(matches!(sent.lock().unwrap().last(), Some(ToServer::Create { repo, isolated: false, .. }) if repo == Path::new("/code/blog")));
+    }
+
+    #[gpui_kit::test]
+    fn the_page_takes_the_main_area_and_escape_leaves_it(cx: &mut TestAppContext) {
+        let (handle, _, model) = open_page(cx, &["/code/shop"], true);
+        model.update(cx, |m, _| m.workspaces = vec![crate::model::tests::ws(1, "/code/shop")]);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("new-workspace-page").is_some() && window.try_find("panel-header").is_none());
+            window.press("escape", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("new-workspace-page").is_none());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
     fn refuses_an_isolated_workspace_without_a_name(cx: &mut TestAppContext) {
-        let (handle, sent, _) = open_dialog(cx, &["/code/shop"], true);
+        let (handle, sent, _) = open_page(cx, &["/code/shop"], true);
         cx.update_window(handle, |_, window, cx| {
             window.click("isolated", cx);
             window.render_frame(cx);
@@ -230,12 +339,12 @@ mod tests {
             assert_eq!(window.find("name-error").label(), Some("Name the workspace."));
         })
         .unwrap();
-        assert!(sent.lock().unwrap().is_empty());
+        assert!(!sent.lock().unwrap().iter().any(|m| matches!(m, ToServer::Create { .. })));
     }
 
     #[gpui_kit::test]
     fn creates_a_folder_workspace_by_default(cx: &mut TestAppContext) {
-        let (handle, sent, model) = open_dialog(cx, &["/code/shop"], true);
+        let (handle, sent, model) = open_page(cx, &["/code/shop"], true);
         cx.update_window(handle, |_, window, cx| {
             assert!(window.try_find("name").is_none() && window.try_find("branch").is_none());
             assert_eq!(window.find("isolated").checked(), Some(false));
@@ -248,23 +357,23 @@ mod tests {
 
     #[gpui_kit::test]
     fn refuses_to_create_without_a_repository(cx: &mut TestAppContext) {
-        let (handle, sent, _) = open_dialog(cx, &[], true);
+        let (handle, sent, _) = open_page(cx, &[], true);
         cx.update_window(handle, |_, window, cx| {
             window.click("create", cx);
             assert_eq!(window.find("repo-error").label(), Some("Pick a repository."));
         })
         .unwrap();
-        assert!(sent.lock().unwrap().is_empty());
+        assert!(!sent.lock().unwrap().iter().any(|m| matches!(m, ToServer::Create { .. })));
     }
 
     #[gpui_kit::test]
     fn refuses_to_create_when_not_connected(cx: &mut TestAppContext) {
-        let (handle, sent, _) = open_dialog(cx, &["/code/shop"], false);
+        let (handle, sent, _) = open_page(cx, &["/code/shop"], false);
         cx.update_window(handle, |_, window, cx| {
             window.click("create", cx);
             assert_eq!(window.find("form-error").label(), Some(NOT_CONNECTED));
         })
         .unwrap();
-        assert!(sent.lock().unwrap().is_empty());
+        assert!(!sent.lock().unwrap().iter().any(|m| matches!(m, ToServer::Create { .. })));
     }
 }

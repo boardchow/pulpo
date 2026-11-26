@@ -69,7 +69,7 @@ impl Model {
 
     pub fn select_nth(&mut self, n: usize) {
         if let Some(id) = self.order().get(n) {
-            self.current = Some(*id);
+            (self.current, self.new_workspace) = (Some(*id), false);
         }
     }
 
@@ -79,7 +79,7 @@ impl Model {
             return;
         }
         let at = order.iter().position(|id| Some(*id) == self.current).map_or(0, |i| i as isize + by);
-        self.current = Some(order[at.rem_euclid(order.len() as isize) as usize]);
+        (self.current, self.new_workspace) = (Some(order[at.rem_euclid(order.len() as isize) as usize]), false);
     }
 }
 
