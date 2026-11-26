@@ -7,13 +7,13 @@ use gpui_kit::component::sidebar::{Sidebar, SidebarItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, BoxShadow, ClickEvent, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, point, px, svg};
+use gpui_kit::{App, ClickEvent, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, svg};
 use pulpo_server::proto::ChatStatus;
 use pulpo_server::workspaces::{Kind, Phase, Workspace};
 
 use crate::model::Model;
 use crate::shell::Shell;
-use crate::spin::Spin;
+use crate::spin::{Blink, Spin};
 use crate::{actions, new_workspace, theme};
 
 pub fn repo_name(repo: &Path) -> SharedString {
@@ -106,14 +106,13 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, window: &m
                 Status::Chat(status) => {
                     let (text, color) = match status {
                         ChatStatus::Starting => ("Starting", theme::quiet()),
-                        ChatStatus::Working => ("Working", theme::working()),
-                        ChatStatus::Waiting => ("Waiting for you", theme::unread()),
+                        ChatStatus::Working => ("Working", cx.theme().primary),
+                        ChatStatus::Waiting => ("Waiting for you", theme::waiting()),
                         ChatStatus::ToRead => ("To read", theme::unread()),
                         ChatStatus::Quiet => ("Quiet", theme::quiet()),
                         ChatStatus::Failed => ("The agent failed", cx.theme().danger),
                     };
-                    let glow = BoxShadow { color: color.opacity(0.6), offset: point(px(0.), px(0.)), blur_radius: px(6.), spread_radius: px(1.), inset: false };
-                    let dot = div().size(px(8.)).rounded_full().bg(color).when(status == ChatStatus::Working, |el| el.shadow(vec![glow]));
+                    let dot = if status == ChatStatus::Working { Blink::new(format!("blink-{id}"), color).into_any_element() } else { div().size(px(8.)).rounded_full().bg(color).into_any_element() };
                     badge(format!("status-{id}"), text, div().size(theme::icon_size()).flex().items_center().justify_center().child(dot), None).into_any_element()
                 }
             })

@@ -461,7 +461,7 @@ impl Render for ChatView {
         });
         let queue = chat.as_ref().filter(|c| !c.queue.is_empty()).map(|c| column(v_flex().gap_3().mb_3().children(c.queue.iter().map(|q| queued(&self.model, c.workspace, q, cx)))));
         let working = chat.as_ref().filter(|c| busy(c)).map(|c| {
-            let seconds = self.busy_since.get(&c.workspace).map_or(0, |since| since.elapsed().as_secs());
+            let seconds = self.busy_since.get(&c.workspace).map_or(0, |since| since.elapsed().as_secs()) + 1;
             let text = format!("{seconds}s · {}", if c.status == ChatStatus::Waiting { "Waiting for you" } else { "Working" });
             column(h_flex().id("working").test_support().aria_label(text.clone()).gap_2().mb_2().text_color(muted).child(Dots::new("working-dots", theme.primary)).child(text))
         });
@@ -619,7 +619,7 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!((window.find("queued-4").label(), window.find("queued-5").label()), (Some("Queued · 2 files, 1 image"), Some("Queued")));
-            assert_eq!(window.find("working").label(), Some("0s · Working"));
+            assert_eq!(window.find("working").label(), Some("1s · Working"));
             window.click("edit-queued-4", cx);
             window.click("remove-queued-5", cx);
         })

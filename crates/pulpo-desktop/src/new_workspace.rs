@@ -41,6 +41,7 @@ pub struct Form {
     model: Entity<Model>,
     name: Entity<InputState>,
     branch: Entity<InputState>,
+    search: Entity<InputState>,
     repos: Vec<Repo>,
     selected: Option<usize>,
     home: PathBuf,
@@ -48,7 +49,7 @@ pub struct Form {
     agent: Option<(Vec<String>, Entity<SelectState<Vec<String>>>)>,
     error: Option<(&'static str, &'static str)>,
     focus: FocusHandle,
-    _enter: [Subscription; 2],
+    _search: Subscription,
 }
 
 impl Form {
@@ -64,12 +65,13 @@ impl Form {
         let selected = (!repos.is_empty()).then_some(0);
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("fix-login"));
         let branch = cx.new(|cx| InputState::new(window, cx).placeholder("optional, defaults to <user>/<name>"));
-        let on_enter = |form: &mut Self, _: &Entity<InputState>, event: &InputEvent, _: &mut Window, cx: &mut Context<Self>| {
-            if matches!(event, InputEvent::PressEnter { .. }) {
-                form.submit(cx);
+        let search = cx.new(|cx| InputState::new(window, cx).placeholder("Search repositories"));
+        let on_search = |form: &mut Self, _: &Entity<InputState>, event: &InputEvent, _: &mut Window, cx: &mut Context<Self>| {
+            if matches!(event, InputEvent::Change) {
+                form.keep_selection_visible(cx);
             }
         };
-        let _enter = [cx.subscribe_in(&name, window, on_enter), cx.subscribe_in(&branch, window, on_enter)];
+        let _search = cx.subscribe_in(&search, window, on_search);
         let discover_home = home.clone();
         cx.spawn_in(window, async move |this, cx| {
             let found = cx.background_spawn(async move { repos::discover(&discover_home) }).await;
@@ -77,8 +79,21 @@ impl Form {
         })
         .detach();
         let focus = cx.focus_handle();
-        window.focus(&focus, cx);
-        Self { model, name, branch, repos, selected, home, isolated: false, agent: None, error: None, focus, _enter }
+        search.update(cx, |search, cx| search.focus(window, cx));
+        Self { model, name, branch, search, repos, selected, home, isolated: false, agent: None, error: None, focus, _search }
+    }
+
+    fn visible(&self, cx: &App) -> Vec<usize> {
+        let query = self.search.read(cx).value().trim().to_lowercase();
+        (0..self.repos.len()).filter(|&ix| query.is_empty() || self.repos[ix].path.to_string_lossy().to_lowercase().contains(&query)).collect()
+    }
+
+    fn keep_selection_visible(&mut self, cx: &mut Context<Self>) {
+        let visible = self.visible(cx);
+        if !self.selected.is_some_and(|ix| visible.contains(&ix)) {
+            self.selected = visible.first().copied();
+        }
+        cx.notify();
     }
 
     fn add_discovered(&mut self, found: Vec<PathBuf>, cx: &mut Context<Self>) {
@@ -87,8 +102,7 @@ impl Form {
                 self.repos.push(Repo::new(path, &self.home));
             }
         }
-        self.selected = self.selected.or((!self.repos.is_empty()).then_some(0));
-        cx.notify();
+        self.keep_selection_visible(cx);
     }
 
     fn submit(&mut self, cx: &mut Context<Self>) {
@@ -154,8 +168,9 @@ impl Render for Form {
         let theme = cx.theme();
         let (muted, hover, border) = (theme.muted_foreground, theme.accent, theme.border);
         let isolated = self.isolated;
-        let rows = self.repos.iter().enumerate().map(|(ix, repo)| {
-            let selected = self.selected == Some(ix);
+        let visible = self.visible(cx);
+        let rows = visible.iter().map(|&ix| {
+            let (repo, selected) = (&self.repos[ix], self.selected == Some(ix));
             h_flex()
                 .id(SharedString::from(format!("repo-{ix}")))
                 .test_support()
@@ -163,7 +178,7 @@ impl Render for Form {
                 .aria_label(repo.name.clone())
                 .aria_selected(selected)
                 .flex_shrink_0()
-                .h(px(36.))
+                .h(ROW)
                 .px_3()
                 .gap_2()
                 .rounded(px(6.))
@@ -177,7 +192,7 @@ impl Render for Form {
                 .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().text_color(muted).child(repo.folder.clone()))
                 .when(selected, |el| el.child(Icon::new(IconName::Check).size(theme::icon_size())))
         });
-        let empty = self.repos.is_empty();
+        let empty = (visible.is_empty()).then(|| if self.repos.is_empty() { "Looking for repositories\u{2026}" } else { "No repository matches" });
         v_flex()
             .id("new-workspace-page")
             .test_support()
@@ -196,14 +211,15 @@ impl Render for Form {
                     .border_1()
                     .border_color(border)
                     .bg(theme.popover)
+                    .child(h_flex().px_3().py_2().border_b_1().border_color(border).child(Input::new(&self.search).id("repo-search").appearance(false).prefix(Icon::new(IconName::Search).size(theme::icon_size()).text_color(muted))))
                     .child(
                         v_flex()
                             .id("repos")
-                            .max_h(px(280.))
+                            .max_h(ROW * 5. + px(8.))
                             .overflow_y_scroll()
                             .p_1()
                             .children(rows)
-                            .when(empty, |el| el.child(div().px_3().py_2().text_color(muted).child("Looking for repositories\u{2026}"))),
+                            .children(empty.map(|text| div().px_3().py_2().text_color(muted).child(text))),
                     )
                     .children(self.error("repo-error", cx))
                     .when(isolated, |el| {
@@ -251,6 +267,8 @@ impl Render for Form {
             .children(self.error("form-error", cx))
     }
 }
+
+const ROW: gpui_kit::Pixels = px(36.);
 
 pub fn open(model: &Entity<Model>, cx: &mut App) {
     model.update(cx, |m, cx| {
@@ -319,6 +337,36 @@ mod tests {
         .unwrap();
         assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: "fix-login".into(), branch: None, isolated: true, agent: None }));
         assert_eq!(model.read_with(cx, |m, _| (m.pending.clone(), m.new_workspace)), (Some(("/code/shop".into(), "fix-login".into())), false));
+    }
+
+    #[gpui_kit::test]
+    fn search_narrows_the_list_and_enter_creates_the_match(cx: &mut TestAppContext) {
+        let (handle, sent, _) = open_page(cx, &["/code/shop", "/code/blog"], true);
+        cx.update_window(handle, |_, window, cx| window.input("blo", cx)).unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("repo-0").is_none() && window.find("repo-1").selected() == Some(true));
+            window.press("enter", cx);
+        })
+        .unwrap();
+        let creates: Vec<_> = sent.lock().unwrap().iter().filter(|m| matches!(m, ToServer::Create { .. })).cloned().collect();
+        assert!(matches!(creates.as_slice(), [ToServer::Create { repo, .. }] if repo == Path::new("/code/blog")), "{creates:?}");
+    }
+
+    #[gpui_kit::test]
+    fn enter_in_the_name_field_creates_once(cx: &mut TestAppContext) {
+        let (handle, sent, _) = open_page(cx, &["/code/shop"], true);
+        cx.update_window(handle, |_, window, cx| {
+            window.click("isolated", cx);
+            window.render_frame(cx);
+            window.click("name", cx);
+            window.input("fix-login", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(sent.lock().unwrap().iter().filter(|m| matches!(m, ToServer::Create { .. })).count(), 1);
     }
 
     #[gpui_kit::test]

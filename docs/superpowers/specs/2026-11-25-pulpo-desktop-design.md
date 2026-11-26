@@ -192,7 +192,8 @@ selected while it shows; Esc, picking a workspace or creating one leaves it. Wit
 the window shows. Dialogs are kept for alerts, like the delete confirmation.
 
 - Repository: a list in the card, the name with its folder muted beside it and a check on the chosen one: the
-  projects first (repositories already used), then repositories found under the home folder.
+  projects first (repositories already used), then repositories found under the home folder. A search field above narrows it by name or folder; it shows about
+  five rows and scrolls.
 - Isolated: a switch, off by default (the workspace is then the repo folder). On, it shows:
   - Name.
   - Branch: optional; defaults to `<user>/<name>`.
@@ -344,7 +345,7 @@ build) starts a chat only when its app first shows it, and its chats don't keep 
 The mockup the owner approved is `docs/superpowers/mockups/layout.html`.
 
 - **Sidebar** (left): "+ New workspace" on top, then the workspaces grouped by repository.
-  - Each row: a state dot (working: blue, glowing; waiting or to read: magenta; quiet: grey), the name, a PR
+  - Each row: a state dot in plain colors (working: the accent, blinking; waiting for a decision: vivid magenta; failed: red; to read: soft pink; quiet: grey), the name, a PR
     badge (`#88`, approved, changes requested, merged, closed, CI failing).
   - Right-click, or the "⋯" button a row shows on hover and while selected: rename, open in Finder, delete.
   - Each row starts with its kind: a worktree icon for an isolated workspace, a folder for one in the repo folder.

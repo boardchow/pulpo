@@ -77,6 +77,40 @@ impl RenderOnce for Dots {
     }
 }
 
+const BLINK: Duration = Duration::from_millis(1100);
+
+/// A dot that fades in and out whatever the reduce-motion setting says.
+#[derive(IntoElement)]
+pub struct Blink {
+    id: ElementId,
+    color: Hsla,
+}
+
+impl Blink {
+    pub fn new(id: impl Into<ElementId>, color: Hsla) -> Self {
+        Self { id: id.into(), color }
+    }
+}
+
+struct Blinking {
+    color: Hsla,
+}
+
+impl Render for Blinking {
+    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        window.request_animation_frame();
+        let beat = (std::f32::consts::TAU * START.elapsed().as_secs_f32() / BLINK.as_secs_f32()).cos() * 0.5 + 0.5;
+        div().size(px(8.)).rounded_full().bg(self.color).opacity(0.25 + 0.75 * beat)
+    }
+}
+
+impl RenderOnce for Blink {
+    fn render(self, window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
+        let color = self.color;
+        window.use_keyed_state(self.id, cx, move |_, _| Blinking { color })
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use gpui_kit::{Render, TestAppContext, px, size};
