@@ -6,7 +6,7 @@ use alacritty_terminal::index::{Column, Line, Point, Side};
 use alacritty_terminal::selection::{Selection, SelectionType};
 use alacritty_terminal::term::test::TermSize;
 use alacritty_terminal::term::{Config, Term, TermMode};
-use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Processor, Rgb};
+use alacritty_terminal::vte::ansi::{CursorShape, CursorStyle, Handler as _, Processor, Rgb};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
@@ -76,6 +76,8 @@ pub struct Terminal {
     events: Listener,
     // shortcut: scrollback older than this is lost across a server upgrade, move to a screen snapshot if it matters.
     buffer: Vec<u8>,
+    /// Lines our own shrinks pushed into history: growing back may bring only these down.
+    pushed: usize,
 }
 
 impl Terminal {
@@ -100,6 +102,7 @@ impl Terminal {
             processor: Processor::new(),
             events,
             buffer: Vec::new(),
+            pushed: 0,
         }
     }
 
@@ -246,7 +249,23 @@ impl Terminal {
     }
 
     pub fn resize(&mut self, rows: u16, cols: u16) {
+        let (old, new) = (self.term.screen_lines(), clamp(rows, cols).0 as usize);
+        let (cursor, history) = (self.term.grid().cursor.point.line.0.max(0) as usize, self.term.grid().history_size());
         self.term.resize(size(rows, cols));
+        if !self.term.mode().contains(TermMode::ALT_SCREEN) {
+            if new < old {
+                self.pushed += (cursor + 1).saturating_sub(new);
+            } else if new > old {
+                // The emulator fills grown rows from history, even history no shrink of ours pushed there.
+                let allowed = self.pushed.min(new - old);
+                let extra = history.min(new - old) - allowed;
+                self.pushed -= allowed;
+                if extra > 0 {
+                    self.term.scroll_up(extra);
+                    self.term.move_up(extra);
+                }
+            }
+        }
         let (rows, cols) = self.size();
         self.pty.resize(rows, cols);
         self.typed(Instant::now());
@@ -451,6 +470,25 @@ mod tests {
         let mut t = idle_terminal(5, 20);
         t.replay(b"$ clear\r\n\x1b[3J\x1b[H\x1b[2J$ ", None);
         assert_eq!((0..5).map(|row| t.line_text(row)).collect::<Vec<_>>(), ["$", "", "", "", ""]);
+    }
+
+    #[test]
+    fn growing_back_never_pulls_older_scrollback_onto_the_screen() {
+        let mut t = idle_terminal(6, 20);
+        t.feed(&(0..20).map(|i| format!("old {i}\r\n")).collect::<String>().into_bytes());
+        t.feed(b"\x1b[3J\x1b[H\x1b[2J$ ");
+        t.resize(3, 20);
+        t.resize(6, 20);
+        assert_eq!((0..6).map(|row| t.line_text(row)).collect::<Vec<_>>(), ["$", "", "", "", "", ""]);
+    }
+
+    #[test]
+    fn growing_back_brings_back_what_shrinking_pushed_up() {
+        let mut t = idle_terminal(4, 20);
+        t.feed(b"one\r\ntwo\r\nthree\r\nfour");
+        t.resize(2, 20);
+        t.resize(4, 20);
+        assert_eq!((0..4).map(|row| t.line_text(row)).collect::<Vec<_>>(), ["one", "two", "three", "four"]);
     }
 
     #[test]
