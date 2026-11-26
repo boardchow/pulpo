@@ -1,16 +1,12 @@
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Size, h_flex, h_resizable, resizable_panel, v_flex, v_resizable};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, h_resizable, resizable_panel, v_resizable};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, Entity, Focusable as _, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, StyleRefinement, Styled as _, TestSupportExt as _, Window, div, px};
+use gpui_kit::{AnyElement, App, Entity, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, SharedString, StyleRefinement, Styled as _, TestSupportExt as _, div, px};
 use pulpo_server::proto::ToServer;
 use serde::{Deserialize, Serialize};
 
 use crate::model::Model;
-use crate::sidebar::repo_name;
-use crate::spin::Spin;
 use crate::theme;
-
-const PANE_HEADER: gpui_kit::Pixels = px(28.);
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub enum Node {
@@ -55,51 +51,51 @@ pub fn leaves(node: &Node) -> Vec<&str> {
     }
 }
 
-// shortcut: split sizes are not kept, so a restart evens them out again; save the ResizableState sizes when someone asks.
-pub fn render(node: &Node, model: &Entity<Model>, window: &Window, cx: &App) -> AnyElement {
+/// The top-left terminal stays open: only its own shell exiting ends it.
+pub fn main(node: &Node) -> &str {
     match node {
-        Node::Leaf(tag) => pane(tag, model, window, cx),
+        Node::Leaf(tag) => tag,
+        Node::Split { a, .. } => main(a),
+    }
+}
+
+// shortcut: split sizes are not kept, so a restart evens them out again; save the ResizableState sizes when someone asks.
+pub fn render(node: &Node, main: &str, model: &Entity<Model>, cx: &App) -> AnyElement {
+    match node {
+        Node::Leaf(tag) => pane(tag, tag == main, model, cx),
         Node::Split { down, a, b } => {
             let id = SharedString::from(format!("split-{}", leaves(a).last().copied().unwrap_or_default()));
             let group = if *down { v_resizable(id) } else { h_resizable(id) };
-            group.child(resizable_panel().child(render(a, model, window, cx))).child(resizable_panel().child(render(b, model, window, cx))).into_any_element()
+            group.child(resizable_panel().child(render(a, main, model, cx))).child(resizable_panel().child(render(b, main, model, cx))).into_any_element()
         }
     }
 }
 
-fn pane(tag: &str, model: &Entity<Model>, window: &Window, cx: &App) -> AnyElement {
+fn pane(tag: &str, main: bool, model: &Entity<Model>, cx: &App) -> AnyElement {
     let m = model.read(cx);
-    let Some((info, view)) = m.terminals.iter().find(|t| t.tag == tag).and_then(|t| Some((t, m.views.get(&t.id)?))) else { return div().into_any_element() };
-    let (id, focus) = (info.id, view.focus_handle(cx));
-    let title: SharedString = if info.title.is_empty() { repo_name(&info.cwd) } else { info.title.clone().into() };
-    let theme = cx.theme();
-    let muted = theme.muted_foreground;
+    let Some((id, view)) = m.terminals.iter().find(|t| t.tag == tag).and_then(|t| Some((t.id, m.views.get(&t.id)?))) else { return div().into_any_element() };
+    let group: SharedString = format!("pane-{id}").into();
     let closer = model.clone();
-    let header = h_flex()
-        .h(PANE_HEADER)
-        .flex_shrink_0()
-        .pl(theme::terminal_inset())
-        .pr_2()
-        .gap_1p5()
-        .text_size(theme::text())
-        .text_color(if focus.is_focused(window) { theme.foreground } else { muted })
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            window.focus(&focus, cx);
-            window.prevent_default();
-        })
-        .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title))
-        .when(info.working, |el| el.child(Spin::new(format!("pane-spin-{id}"), Size::Size(theme::icon_size()), muted)))
+    let close = div()
+        .absolute()
+        .top_1()
+        .right_1()
+        .rounded(px(6.))
+        .bg(cx.theme().accent)
+        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+        .invisible()
+        .group_hover(group.clone(), |style| style.visible())
         .child(
             Button::new(format!("close-{id}"))
                 .ghost()
                 .xsmall()
-                .icon(Icon::new(IconName::Close).size(theme::icon_size()).text_color(muted))
+                .icon(Icon::new(IconName::Close).size(theme::icon_size()).text_color(cx.theme().muted_foreground))
                 .tooltip("Close terminal")
                 .on_click(move |_, _, cx| closer.read(cx).send(&ToServer::Close { id })),
         );
     // Cached, so a spinner elsewhere redraws the window without repainting every terminal.
     let body = view.clone().cached(StyleRefinement::default().size_full());
-    v_flex().id(format!("pane-{id}")).test_support().size_full().child(header).child(div().flex_1().min_h_0().child(body)).into_any_element()
+    div().id(group.clone()).test_support().group(group).relative().size_full().child(body).when(!main, |el| el.child(close)).into_any_element()
 }
 
 #[cfg(test)]
@@ -107,7 +103,7 @@ mod tests {
     use std::sync::{Arc, Mutex};
 
     use gpui_kit::test::{TestEventExt as _, TestWindowExt as _};
-    use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, Entity, MouseButton, Point, TestAppContext, WindowBounds, WindowOptions, point, px, size};
+    use gpui_kit::{AnyWindowHandle, AppContext as _, Bounds, Entity, Focusable as _, MouseButton, Point, TestAppContext, WindowBounds, WindowOptions, point, px, size};
     use pulpo_server::client::Event;
     use pulpo_server::proto::{TermInfo, ToClient, ToServer};
     use pulpo_server::screen::{Modes, MouseMode, Screen};
@@ -143,6 +139,7 @@ mod tests {
         let tree = *split(true, leaf("1"), split(false, leaf("2"), leaf("3")));
         assert_eq!(remove(tree.clone(), "2"), Some(*split(true, leaf("1"), leaf("3"))));
         assert_eq!(remove(tree.clone(), "1"), Some(*split(false, leaf("2"), leaf("3"))));
+        assert_eq!((main(&tree), remove(tree.clone(), "1").as_ref().map(main)), ("1", Some("2")), "the next terminal becomes the main one");
         assert_eq!(remove(tree.clone(), "9"), Some(tree));
         assert_eq!(remove(Node::Leaf("1".into()), "1"), None);
     }
@@ -239,16 +236,22 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn cmd_w_closes_the_focused_terminal(cx: &mut TestAppContext) {
-        let o = open(cx, vec![info(1, false, false), info(2, false, false)]);
+    fn cmd_w_closes_the_focused_terminal_but_never_the_main_one(cx: &mut TestAppContext) {
+        let o = open(cx, vec![info(1, false, false), info(2, false, false), info(3, false, false)]);
         o.click(cx, "tab-terminal");
+        o.click(cx, "term-1");
+        o.take();
+        o.window(cx, |window, cx| window.press("cmd-w", cx));
+        assert_eq!(o.take(), [], "the main terminal stays");
         o.click(cx, "term-2");
-        assert!(o.focused(cx, 2));
         o.take();
         o.window(cx, |window, cx| window.press("cmd-w", cx));
         assert_eq!(o.take(), [ToServer::Close { id: 2 }]);
-        o.click(cx, "close-1");
-        assert_eq!(o.take(), [ToServer::Close { id: 1 }]);
+        o.window(cx, |window, cx| {
+            window.hover("pane-3", cx);
+            window.click("close-3", cx);
+        });
+        assert_eq!(o.take(), [ToServer::Close { id: 3 }]);
         o.terminals(cx, vec![info(1, false, false)]);
         o.window(cx, |window, cx| window.press("cmd-t", cx));
         assert!(o.take().iter().any(|m| matches!(m, ToServer::Spawn { workspace: 1, .. })), "the app keeps its shortcuts once the focused terminal is gone");
@@ -335,11 +338,29 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_plus_stays_put_when_the_tab_mark_comes_and_goes(cx: &mut TestAppContext) {
+    fn only_the_other_panes_offer_a_close_button(cx: &mut TestAppContext) {
+        let o = open(cx, vec![info(1, false, false), info(2, false, false)]);
+        o.click(cx, "tab-terminal");
+        let (main, other) = o.window(cx, |window, cx| {
+            window.hover("pane-2", cx);
+            window.render_frame(cx);
+            (window.try_find("close-1").is_some(), window.try_find("close-2").is_some())
+        });
+        assert_eq!((main, other), (false, true));
+    }
+
+    #[gpui_kit::test]
+    fn the_plus_follows_the_tabs_and_stays_put_when_the_mark_comes_and_goes(cx: &mut TestAppContext) {
         let o = open(cx, vec![info(1, false, false)]);
-        let plus = |cx: &mut TestAppContext| o.window(cx, |window, _| window.find("new-terminal").bounds().left());
-        let before = plus(cx);
+        let gaps = |cx: &mut TestAppContext| {
+            o.window(cx, |window, _| {
+                let (changes, files, terminal, plus) = (window.find("tab-changes").bounds(), window.find("tab-files").bounds(), window.find("tab-terminal").bounds(), window.find("new-terminal").bounds());
+                (files.left() - changes.right(), plus.left() - terminal.right(), plus.left())
+            })
+        };
+        let (between_tabs, before_plus, plus) = gaps(cx);
+        assert_eq!(before_plus, between_tabs);
         o.terminals(cx, vec![info(1, true, false)]);
-        assert_eq!(plus(cx), before);
+        assert_eq!(gaps(cx).2, plus);
     }
 }

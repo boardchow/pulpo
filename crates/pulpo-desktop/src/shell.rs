@@ -5,7 +5,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Size, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Task, TestSupportExt as _, Window, div, px, rgb, svg};
+use gpui_kit::{App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px, rgb, svg};
 use pulpo_server::proto::ToServer;
 use pulpo_server::workspaces::Phase;
 
@@ -201,8 +201,10 @@ impl Shell {
 
     fn close_focused_terminal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let m = self.model.read(cx);
-        if let Some((&id, _)) = m.views.iter().find(|(_, view)| view.focus_handle(cx).is_focused(window)) {
-            m.send(&ToServer::Close { id });
+        let main = m.current.and_then(|ws| self.layout.terminals.get(&ws)).map(terminals::main);
+        let focused = m.terminals.iter().find(|t| m.views.get(&t.id).is_some_and(|view| view.focus_handle(cx).is_focused(window)));
+        if let Some(t) = focused.filter(|t| Some(t.tag.as_str()) != main) {
+            m.send(&ToServer::Close { id: t.id });
         }
     }
 
@@ -222,6 +224,23 @@ impl Focusable for Shell {
 
 fn top(id: &'static str, bar: TitleBar) -> impl IntoElement {
     div().id(id).test_support().flex_shrink_0().child(bar.h(crate::theme::pane_header()))
+}
+
+fn tab(id: ElementId, label: &'static str, active: bool, cx: &App) -> impl StatefulInteractiveElement + ParentElement + IntoElement + use<> {
+    let theme = cx.theme();
+    h_flex()
+        .id(id)
+        .test_support()
+        .role(Role::Tab)
+        .aria_label(label)
+        .aria_selected(active)
+        .h(px(26.))
+        .px_2()
+        .gap_1p5()
+        .rounded(px(6.))
+        .text_size(crate::theme::text())
+        .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+        .map(|el| if active { el.bg(theme.accent).text_color(theme.foreground) } else { el.text_color(theme.muted_foreground).hover(|el| el.text_color(theme.foreground)) })
 }
 
 fn placeholder(text: impl Into<SharedString>, cx: &Context<Shell>) -> impl IntoElement {
@@ -249,20 +268,35 @@ impl Render for Shell {
         if let Some((_, view)) = &self.log {
             view.update(cx, |view, _| view.live = live);
         }
-        let setup_log_button = current
-            .as_ref()
-            .filter(|ws| ws.phase == Phase::Ready && !self.log_open && self.has_log)
-            .map(|_| Button::new("setup-log").ghost().small().text_color(muted).icon(Icon::new(IconName::FileText).size(crate::theme::icon_size())).label("Setup log").on_click(cx.listener(|this, _, _, cx| {
-                this.log_open = true;
-                cx.notify();
-            })));
-        let close_log = shows_log.filter(|ws| ws.phase == Phase::Ready).map(|_| {
-            Button::new("close-log").ghost().small().icon(Icon::new(IconName::Close).size(crate::theme::icon_size()).text_color(muted)).on_click(cx.listener(|this, _, _, cx| {
-                this.log_open = false;
-                cx.notify();
-            }))
+        let open = self.log_open;
+        let setup_log_tab = current.as_ref().filter(|ws| ws.phase == Phase::Ready && (open || self.has_log)).map(|_| {
+            let close = div()
+                .id("close-log")
+                .test_support()
+                .aria_label("Close the setup log")
+                .flex()
+                .rounded(px(4.))
+                .invisible()
+                .group_hover("setup-log", |style| style.visible())
+                .hover(|style| style.bg(cx.theme().title_bar))
+                .child(Icon::new(IconName::Close).size(crate::theme::icon_size()).text_color(muted))
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.log_open = false;
+                    cx.notify();
+                }));
+            tab("setup-log".into(), "Setup log", open, cx)
+                .group("setup-log")
+                .when(!open, |el| {
+                    el.on_click(cx.listener(|this, _, _, cx| {
+                        this.log_open = true;
+                        cx.notify();
+                    }))
+                })
+                .child(Icon::new(IconName::FileText).size(crate::theme::icon_size()))
+                .child("Setup log")
+                .when(open, |el| el.child(close))
         });
-        let status = shows_log.map(|ws| setup_log::status(ws, cx));
+        let status = shows_log.filter(|ws| ws.phase != Phase::Ready).map(|ws| setup_log::status(ws, cx));
         let chat = match &self.log {
             Some((_, view)) => view.clone().into_any_element(),
             None if shows_log.is_some() => div().into_any_element(),
@@ -308,7 +342,7 @@ impl Render for Shell {
         let show_panel = hidden.then(|| {
             Button::new("show-panel").ghost().small().icon(Icon::new(IconName::PanelRightOpen).size(crate::theme::icon_size()).text_color(muted)).tooltip("Show panel").on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Shown, cx)))
         });
-        let main_row = TitleBar::new().pl_3().pr_2().bg(cx.theme().background).child(title).child(h_flex().gap_2().children(status).children(close_log).children(setup_log_button).children(show_panel));
+        let main_row = TitleBar::new().pl_3().pr_2().bg(cx.theme().background).child(title).child(h_flex().gap_2().children(status).children(setup_log_tab).children(show_panel));
         let body = if m.workspaces.is_empty() {
             v_flex()
                 .size_full()
@@ -328,36 +362,23 @@ impl Render for Shell {
             let theme = cx.theme();
             let current_terminals = || m.terminals.iter().filter(|t| Some(t.workspace) == m.current);
             let activity = if current_terminals().any(|t| t.working) {
-                Some(("Working", Spin::new("terminal-spin", Size::Size(crate::theme::icon_size()), muted).into_any_element()))
+                Some(("Working", div().rounded_full().bg(theme.title_bar).child(Spin::new("terminal-spin", Size::Size(px(10.)), muted)).into_any_element()))
             } else if current_terminals().any(|t| t.unread) {
-                Some(("Unread", div().size(px(6.)).rounded_full().bg(crate::theme::unread()).into_any_element()))
+                Some(("Unread", div().size(px(10.)).rounded_full().border_2().border_color(theme.title_bar).bg(crate::theme::unread()).into_any_element()))
             } else {
                 None
             };
-            let activity = activity.filter(|_| self.tab != TERMINAL);
-            // The mark keeps its slot when empty, so the "+" after it never moves.
-            let mark = h_flex().id("terminal-activity").test_support().size(crate::theme::icon_size()).justify_center().when_some(activity, |el, (label, mark)| el.aria_label(label).child(mark));
+            // Over the icon's corner, so nothing moves when it comes and goes.
+            let mut mark = activity.filter(|_| self.tab != TERMINAL).map(|(label, mark)| div().id("terminal-activity").test_support().aria_label(label).absolute().top(px(-4.)).right(px(-5.)).child(mark));
             let tabs = TABS.iter().enumerate().map(|(ix, (label, icon, _))| {
-                let active = ix == self.tab;
-                h_flex()
-                    .id(format!("tab-{}", label.to_lowercase()))
-                    .test_support()
-                    .role(Role::Tab)
-                    .aria_label(*label)
-                    .aria_selected(active)
-                    .h(px(26.))
-                    .px_2()
-                    .gap_1p5()
-                    .rounded(px(6.))
-                    .text_size(crate::theme::text())
-                    .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-                    .map(|el| if active { el.bg(theme.accent).text_color(theme.foreground) } else { el.text_color(theme.muted_foreground).hover(|el| el.text_color(theme.foreground)) })
+                let mark = if ix == TERMINAL { mark.take() } else { None };
+                tab(format!("tab-{}", label.to_lowercase()).into(), label, ix == self.tab, cx)
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = ix;
                         this.sync(cx);
                         cx.notify();
                     }))
-                    .child(Icon::new(*icon).size(crate::theme::icon_size()))
+                    .child(div().relative().child(Icon::new(*icon).size(crate::theme::icon_size())).children(mark))
                     .child(*label)
             });
             let expanded = self.layout.panel == Panel::Expanded;
@@ -369,8 +390,7 @@ impl Render for Shell {
                     h_flex()
                         .gap_0p5()
                         .children(tabs)
-                        .child(mark)
-                        .child(Button::new("new-terminal").ghost().small().ml_1().icon(Icon::new(IconName::Plus).size(crate::theme::icon_size()).text_color(muted)).tooltip("New terminal").on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
+                        .child(Button::new("new-terminal").ghost().small().icon(Icon::new(IconName::Plus).size(crate::theme::icon_size()).text_color(muted)).tooltip("New terminal").on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
                 )
                 .child(
                     h_flex()
@@ -387,7 +407,7 @@ impl Render for Shell {
                 );
             let tree = m.current.filter(|_| self.tab == TERMINAL).and_then(|ws| self.layout.terminals.get(&ws));
             let content = match tree {
-                Some(tree) => terminals::render(tree, &self.model, window, cx),
+                Some(tree) => terminals::render(tree, terminals::main(tree), &self.model, cx),
                 None => placeholder(TABS[self.tab].2, cx).into_any_element(),
             };
             let panel = v_flex().size_full().bg(theme.title_bar).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(content));
@@ -484,10 +504,11 @@ mod tests {
         opened
     }
 
-    fn shown(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) -> (Option<String>, bool, bool) {
+    /// The phase header, and whether the Setup log tab is selected when it shows.
+    fn shown(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) -> (Option<String>, Option<bool>) {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            (window.try_find("log-header").and_then(|h| h.label().map(String::from)), window.try_find("setup-log").is_some(), window.try_find("close-log").is_some())
+            (window.try_find("log-header").and_then(|h| h.label().map(String::from)), window.try_find("setup-log").and_then(|t| t.selected()))
         })
         .unwrap()
     }
@@ -522,7 +543,7 @@ mod tests {
         ];
         for (phase, header) in phases {
             let (handle, _) = open(cx, phase, None);
-            assert_eq!(shown(cx, handle), (Some(header.into()), false, false));
+            assert_eq!(shown(cx, handle), (Some(header.into()), None));
         }
     }
 
@@ -547,7 +568,7 @@ mod tests {
             })
         });
         cx.run_until_parked();
-        assert_eq!(shown(cx, handle), (None, true, false));
+        assert_eq!(shown(cx, handle), (None, Some(false)));
         assert!(lines(cx, &shell).is_empty());
         cx.run_until_parked();
         assert!(view.upgrade().is_none());
@@ -597,13 +618,17 @@ mod tests {
     #[gpui_kit::test]
     fn the_setup_log_button_reopens_the_log_and_closes_again(cx: &mut TestAppContext) {
         let (handle, shell) = open(cx, |_| Phase::Ready, Some("npm install\n"));
-        assert_eq!(shown(cx, handle), (None, true, false));
+        assert_eq!(shown(cx, handle), (None, Some(false)));
         cx.update_window(handle, |_, window, cx| window.click("setup-log", cx)).unwrap();
-        assert_eq!(shown(cx, handle), (Some("Setup log".into()), false, true));
+        assert_eq!(shown(cx, handle), (None, Some(true)));
         cx.run_until_parked();
         assert_eq!(lines(cx, &shell), ["npm install"]);
-        cx.update_window(handle, |_, window, cx| window.click("close-log", cx)).unwrap();
-        assert_eq!(shown(cx, handle), (None, true, false));
+        cx.update_window(handle, |_, window, cx| {
+            window.hover("setup-log", cx);
+            window.click("close-log", cx);
+        })
+        .unwrap();
+        assert_eq!(shown(cx, handle), (None, Some(false)));
     }
 
     #[gpui_kit::test]
@@ -707,6 +732,6 @@ mod tests {
     #[gpui_kit::test]
     fn the_setup_log_button_needs_a_setup_log(cx: &mut TestAppContext) {
         let (handle, _) = open(cx, |_| Phase::Ready, None);
-        assert_eq!(shown(cx, handle), (None, false, false));
+        assert_eq!(shown(cx, handle), (None, None));
     }
 }
