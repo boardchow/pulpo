@@ -773,3 +773,35 @@ fn a_failing_upgrade_keeps_its_terminals_reading() {
     close(&mut conn, &[id]);
     stop(server, conn, &state);
 }
+
+#[test]
+fn the_login_shell_of_an_upgraded_server_holds_no_terminal() {
+    let state = common::state();
+    let server = common::serve(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state);
+    let id = spawn(&mut conn, ws.id);
+    run_in_shell(&mut conn, id, "echo before-upgrade", "before-upgrade");
+    let fds = state.join("fds");
+    common::tool(&state, "login-shell", &format!("ls /dev/fd > {}\nexec /bin/sh -c \"$4\"", fds.display()));
+    let mut conn = upgrade(conn, &state);
+    reconnect_to(&mut conn, &server, id);
+    let clean = std::process::Command::new("/bin/sh").args(["-c", "ls /dev/fd"]).stdin(std::process::Stdio::null()).stderr(std::process::Stdio::null()).output().unwrap();
+    assert_eq!(std::fs::read_to_string(&fds).unwrap(), String::from_utf8(clean.stdout).unwrap());
+    close(&mut conn, &[id]);
+    stop(server, conn, &state);
+}
+
+#[test]
+fn a_fresh_start_removes_buffer_files_left_by_an_upgrade() {
+    let state = common::state();
+    let stale = state.join("state/pulpo-desktop/server/terminal-9.buffer");
+    std::fs::create_dir_all(stale.parent().unwrap()).unwrap();
+    std::fs::write(&stale, "old screen").unwrap();
+    let server = common::serve(&state);
+    let mut conn = common::Conn::open(&common::sock(&state));
+    conn.until(|m| matches!(m, ToClient::Hello { .. }));
+    assert!(!stale.exists());
+    stop(server, conn, &state);
+}

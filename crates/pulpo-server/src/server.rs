@@ -184,6 +184,7 @@ fn start() -> Result<()> {
     if let Err(e) = settle_at_start() {
         eprintln!("{e:#}");
     }
+    remove_buffer_files();
     let _ = fs::remove_file(&path);
     let listener = UnixListener::bind(&path).with_context(|| format!("listening on {}", path.display()))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
@@ -205,20 +206,27 @@ fn resume(file: &Path) -> Result<()> {
     let (lock, listener) = unsafe { (File::from_raw_fd(saved.lock), UnixListener::from_raw_fd(saved.listener)) };
     set_cloexec(lock.as_raw_fd(), true)?;
     set_cloexec(listener.as_raw_fd(), true)?;
+    // Before the login shell starts: only this server's own threads may hold a terminal's end.
+    let mut kept = Vec::new();
+    for t in saved.terminals {
+        match set_cloexec(t.master, true) {
+            Ok(()) => kept.push((unsafe { Pty::from_raw(t.master, t.pid) }, t)),
+            Err(e) => eprintln!("terminal {} not kept: {e}", t.id),
+        }
+    }
     scripts::capture_login_env();
     let (mut server, rx) = Server::new(lock, listener)?;
     server.scripts = saved.scripts;
     server.next_terminal = saved.next_terminal.max(1);
-    for t in saved.terminals {
-        // Only this server's own threads may hold a terminal's end.
-        set_cloexec(t.master, true)?;
-        let pty = unsafe { Pty::from_raw(t.master, t.pid) };
+    for (pty, t) in kept {
         let mut terminal = Terminal::new(t.id, t.tag, t.workspace, t.cwd, pty, t.rows, t.cols);
         terminal.replay(&fs::read(&t.buffer_file).unwrap_or_default());
-        let _ = fs::remove_file(&t.buffer_file);
         (terminal.title, terminal.unread) = (t.title, t.unread);
-        server.add(terminal)?;
+        if let Err(e) = server.add(terminal) {
+            eprintln!("terminal {} not kept: {e}", t.id);
+        }
     }
+    remove_buffer_files();
     let (scripts, terminals) = (server.scripts.len(), server.terminals.len());
     eprintln!("pulpo-desktop server upgraded, pid {}, {scripts} script(s) kept, {terminals} terminal(s) kept", std::process::id());
     server.serve(&rx);
@@ -295,7 +303,7 @@ impl Server {
             {
                 let error = self.upgrade_to(&exe, rx);
                 let _ = fs::remove_file(dir().join("upgrade.json"));
-                self.terminals.iter().for_each(|t| drop(fs::remove_file(buffer_file(t.terminal.id))));
+                remove_buffer_files();
                 eprintln!("upgrade to {} failed: {error:#}", exe.display());
                 self.send(client, &ToClient::Error { message: format!("the Pulpo app server could not upgrade: {error:#}") });
             }
@@ -954,6 +962,15 @@ fn set_cloexec(fd: RawFd, on: bool) -> io::Result<()> {
 
 fn buffer_file(id: u32) -> PathBuf {
     dir().join(format!("terminal-{id}.buffer"))
+}
+
+fn remove_buffer_files() {
+    for entry in fs::read_dir(dir()).into_iter().flatten().flatten() {
+        let name = entry.file_name().to_string_lossy().into_owned();
+        if name.starts_with("terminal-") && name.ends_with(".buffer") {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 fn write_private(file: &Path, bytes: &[u8]) -> io::Result<()> {
