@@ -20,6 +20,7 @@ pub struct Layout {
     pub divider: Vec<f32>,
     pub collapsed: Vec<PathBuf>,
     pub panel: Panel,
+    pub tree: bool,
 }
 
 /// A development app run from one of our terminals keeps its own, like its server.

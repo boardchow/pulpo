@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::time::Duration;
 
@@ -5,6 +6,8 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffParseOptions, DiffSide, DiffState};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, InputEvent, Textarea, TextareaState};
+use gpui_kit::component::list::ListItem;
+use gpui_kit::component::tree::{TreeItem, TreeState, tree};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
@@ -25,6 +28,8 @@ pub struct ChangesView {
     patch: String,
     state: Entity<DiffState>,
     files: usize,
+    pub tree: bool,
+    items: Entity<TreeState>,
     error: Option<SharedString>,
     hovered: Option<DiffLinePosition>,
     root: Option<PathBuf>,
@@ -45,7 +50,8 @@ impl ChangesView {
     pub fn new(model: Entity<Model>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |this, _, cx| this.watch(cx)).detach();
         let state = cx.new(|cx| DiffState::new([], cx));
-        let mut this = Self { model, patch: String::new(), state, files: 0, error: None, hovered: None, root: None, draft: None, followed: vec![], _poll: None };
+        let items = cx.new(|cx| TreeState::new(cx));
+        let mut this = Self { model, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, root: None, draft: None, followed: vec![], _poll: None };
         this.watch(cx);
         this
     }
@@ -61,6 +67,11 @@ impl ChangesView {
     pub fn comments<'a>(&self, cx: &'a App) -> &'a [Comment] {
         let m = self.model.read(cx);
         m.current.and_then(|id| m.comments.get(&id)).map_or(&[], Vec::as_slice)
+    }
+
+    pub fn set_tree(&mut self, tree: bool, cx: &mut Context<Self>) {
+        self.tree = tree;
+        cx.notify();
     }
 
     pub fn scroll_to(&mut self, path: &str, cx: &mut Context<Self>) {
@@ -127,6 +138,8 @@ impl ChangesView {
         match DiffFile::parse_with(&patch, DiffParseOptions::new().truncated_hunks(true)) {
             Ok(files) => {
                 (self.files, self.error) = (files.len(), None);
+                let items = tree_items("", files.iter().map(|f| f.path().as_ref()).collect());
+                self.items.update(cx, |tree, cx| tree.set_items(items, cx));
                 let hovered = self.hovered.clone();
                 self.state.update(cx, |state, cx| {
                     state.set_files(files, cx);
@@ -217,6 +230,26 @@ impl ChangesView {
     }
 }
 
+fn tree_items(prefix: &str, paths: Vec<&str>) -> Vec<TreeItem> {
+    let (mut folders, mut files) = (BTreeMap::<&str, Vec<&str>>::new(), vec![]);
+    for path in paths {
+        match path.split_once('/') {
+            Some((folder, rest)) => folders.entry(folder).or_default().push(rest),
+            None => files.push(path),
+        }
+    }
+    let folders = folders.into_iter().map(|(folder, mut rest)| {
+        let mut name = folder.to_string();
+        while let Some((next, _)) = rest[0].split_once('/').filter(|(next, _)| rest.iter().all(|r| r.split_once('/').is_some_and(|(n, _)| n == *next))) {
+            name = format!("{name}/{next}");
+            rest = rest.iter().filter_map(|r| r.split_once('/')).map(|(_, r)| r).collect();
+        }
+        let id = format!("{prefix}{name}");
+        TreeItem::new(id.clone(), name).expanded(true).children(tree_items(&format!("{id}/"), rest))
+    });
+    folders.chain(files.into_iter().map(|file| TreeItem::new(format!("{prefix}{file}"), file))).collect()
+}
+
 fn side(comment: &Comment) -> DiffSide {
     if comment.deleted { DiffSide::Original } else { DiffSide::Modified }
 }
@@ -228,7 +261,7 @@ fn annotation_id(comment: &Comment) -> ElementId {
 fn comment_row(comment: &Comment, view: WeakEntity<ChangesView>, cx: &App) -> AnyElement {
     let (id, muted) = (comment.id, cx.theme().muted_foreground);
     let group = SharedString::from(format!("comment-{id}"));
-    let button = |name: &str, icon: Icon, tooltip: &'static str| theme::icon_button(SharedString::from(format!("{name}-comment-{id}")), icon.text_color(muted)).size_4().tooltip(tooltip);
+    let button = |name: &str, icon: Icon, tooltip: &'static str| theme::icon_button(SharedString::from(format!("{name}-comment-{id}")), icon.text_color(muted)).tooltip(tooltip);
     let editing = comment.clone();
     let (edit_view, delete_view) = (view.clone(), view);
     v_flex()
@@ -291,6 +324,30 @@ impl Render for ChangesView {
 }
 
 impl ChangesView {
+    fn file_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
+        let stats: HashMap<String, (usize, usize)> = self.state.read(cx).files().iter().map(|f| (f.path().to_string(), (f.additions(), f.deletions()))).collect();
+        let (view, muted) = (cx.entity().downgrade(), cx.theme().muted_foreground);
+        tree(&self.items, move |ix, entry, _, _, cx| {
+            let (id, folder) = (entry.item().id.clone(), entry.is_folder());
+            let icon = Icon::new(if folder { LucideIcon::Folder } else { LucideIcon::File }).size(theme::icon_size()).text_color(muted);
+            let view = view.clone();
+            ListItem::new(ix).pl(px(8. + 12. * entry.depth() as f32)).pr_2().text_size(theme::text()).on_click({
+                let id = id.clone();
+                move |_, _, cx| {
+                    view.update(cx, |this, cx| this.scroll_to(&id, cx)).ok();
+                }
+            }).child(
+                h_flex()
+                    .w_full()
+                    .gap_2()
+                    .items_center()
+                    .child(icon)
+                    .child(div().flex_1().min_w_0().truncate().child(entry.item().label.clone()))
+                    .children(stats.get(id.as_ref()).map(|(added, removed)| h_flex().gap_1().child(div().text_color(cx.theme().success).child(format!("+{added}"))).child(div().text_color(cx.theme().danger).child(format!("\u{2212}{removed}")))))
+            )
+        })
+    }
+
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let note = |text: SharedString| v_flex().size_full().items_center().justify_center().text_size(theme::text()).text_color(cx.theme().muted_foreground).child(text).into_any_element();
         if self.root.is_none() {
@@ -363,7 +420,11 @@ impl ChangesView {
                 }
             });
         // The kit sizes diff text at the mono size per 16px of rem, and the theme's rem is larger.
-        window.with_rem_size(Some(px(16.)), |window| gpui_kit::RenderOnce::render(diff, window, cx).into_any_element())
+        let diff = window.with_rem_size(Some(px(16.)), |window| gpui_kit::RenderOnce::render(diff, window, cx).into_any_element());
+        if !self.tree {
+            return diff;
+        }
+        h_flex().size_full().child(div().w(px(220.)).h_full().flex_shrink_0().border_r_1().border_color(cx.theme().border).child(self.file_tree(cx))).child(div().flex_1().min_w_0().h_full().child(diff)).into_any_element()
     }
 }
 
@@ -416,6 +477,19 @@ pub(crate) mod tests {
 
     fn paths(cx: &mut TestAppContext, view: &Entity<ChangesView>) -> Vec<String> {
         view.read_with(cx, |view, cx| view.state.read(cx).files().iter().map(|f| f.path().to_string()).collect())
+    }
+
+    #[test]
+    fn tree_rows_fold_single_child_folders() {
+        fn rows(items: &[TreeItem], depth: usize, out: &mut Vec<String>) {
+            for item in items {
+                out.push(format!("{}{}{}", "  ".repeat(depth), item.label, if item.is_folder() { "/" } else { "" }));
+                rows(&item.children, depth + 1, out);
+            }
+        }
+        let mut lines = vec![];
+        rows(&tree_items("", vec!["src/a/b.rs", "src/a/c.rs", "README.md"]), 0, &mut lines);
+        assert_eq!(lines, ["src/a/", "  b.rs", "  c.rs", "README.md"]);
     }
 
     #[gpui_kit::test]

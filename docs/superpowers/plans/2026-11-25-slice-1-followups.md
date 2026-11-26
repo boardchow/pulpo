@@ -52,3 +52,14 @@ Deferred minor items from the slice 3 reviews (chats).
 - Real agent check: `cargo test -p pulpo-desktop --test real_claude -- --ignored --nocapture` runs Claude in a throwaway repo with an isolated state (uses your Claude login).
 - Final fix-wave re-review (deferred): "N earlier messages not shown" counts transcript entries (each streamed chunk is one), so it overstates; the draft prune runs only when the composer renders; a chat both read-only and Failed shows two "new session" buttons sharing an id; a nested server can idle-exit while its agents run without stopping them; one live entry (a huge tool output, or one prompt with several 5 MB images) can still pass the 32 MB client backlog; `Chats::shown` is never pruned on a nested server; an existing 0755 `chats/` folder keeps its mode.
 - Chat queue follow-up review (deferred): restoring an edited prompt into the shown draft clears its undo history; an undecodable image in an edited prompt is dropped silently; queued text goes out in every chat-list broadcast (cap to a preview if large pastes show); an attachment-only queued prompt has only a caption to hover; queue ids restart at 1 after a server restart; an edited prompt's leading /command comes back as plain text; a long queue has no scroll limit; a server crash loses queued prompts (in memory).
+
+Deferred minor items from the slice 4 reviews (changes).
+
+- Changes: `patch()` turns a git failure into an empty patch, so every comment reads outdated until the next good poll; outdated comments are invisible when no changes are left.
+- Changes: the `--no-index` call lacks `--no-ext-diff`; the `ls-files` output is trimmed, so a trailing space in the last name is lost; a huge untracked file is read whole before the cap.
+- Changes: names git still quotes (`"`, `\`, control characters) and non-UTF-8 paths have no sides, so their comments read outdated.
+- Changes: comments arriving while the workspace registry is unreadable are dropped silently; no test for comments of an unknown workspace.
+- Changes: a stale list sent by the follow between a save and its echo can drop the saved comment; a double click on Send before the echo appends the message twice.
+- Changes: a stray click on code replaces a typed draft, and code lines show no pointer though they are clickable; a draft dropped on a workspace switch leaves the diff's selected lines set.
+- Changes: a workspace switch shows "No changes" briefly; the connectivity guard keys on the link only.
+- Changes tests missing for: the follow skip, the echo not triggering another send, the offline Send guard, a subfolder untracked file; the collapsed-file assertion in the unchanged-patch test proves nothing; the binary and UTF-8 test discards the follow result.

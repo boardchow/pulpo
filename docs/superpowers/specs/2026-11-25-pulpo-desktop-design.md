@@ -391,8 +391,23 @@ Claude Desktop's model.
   outdated.
 - **"Send N comments"** puts one message in the composer: each comment with its file, line numbers and the
   quoted lines. The owner presses Enter. This matches Pulpo, where comments are pasted for the owner to send.
-- Refreshes live as the agent edits (file watching, throttled).
+- Refreshes live as the agent edits. The build polls git every 2 s instead of watching files, and parses the
+  patch again only when it changed. *(Built that way.)*
 - The counter on the tab is the number of changed files.
+
+What the build decided:
+
+- Comments live in the server, per workspace, and survive app restarts and upgrades (not a server restart).
+  The app keeps no copy: it sends the whole list on each change and shows what the server sends back.
+  A draft being written stays with its workspace.
+- The Send bar shows whenever the workspace has comments, even when no changes are left, so an outdated
+  comment can still be sent. Sending clears the list.
+- The diff is gpui-kit's `Diff`. Added and removed lines use its success and danger tint, about one step off
+  Pulpo's own added and removed colors.
+- A refresh keeps the line under the pointer in view instead of the exact scroll offset, since `DiffState`
+  does not expose its offset.
+- The file tree folds a folder that holds only one folder into one row, as Pulpo's TUI does. Its state is
+  saved in the layout like the panel's.
 
 ### Files tab
 

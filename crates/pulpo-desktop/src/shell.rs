@@ -27,6 +27,7 @@ const BRANCH_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, ""), ("Files", LucideIcon::Folder, "Arrives in slice 5"), ("Terminal", LucideIcon::SquareTerminal, "No terminals")];
 const TERMINAL: usize = 2;
 const PANEL_BUTTONS: gpui_kit::Pixels = px(56.);
+const PANEL_BUTTONS_WITH_TREE: gpui_kit::Pixels = px(82.);
 
 pub struct Shell {
     model: Entity<Model>,
@@ -169,6 +170,14 @@ impl Shell {
         layout::save(&self.layout);
         self.sync(cx);
         cx.notify();
+    }
+
+    fn toggle_tree(&mut self, cx: &mut Context<Self>) {
+        self.layout.tree = !self.layout.tree;
+        layout::save(&self.layout);
+        if let Some(changes) = &self.changes {
+            changes.update(cx, |changes, cx| changes.set_tree(self.layout.tree, cx));
+        }
     }
 
     /// The chat hides when the panel expands, and its focus would leave the window's keys with nowhere to go.
@@ -324,6 +333,7 @@ impl Render for Shell {
             Some(changes) => changes.clone(),
             None => {
                 let changes = cx.new(|cx| ChangesView::new(model, window, cx));
+                changes.update(cx, |changes, cx| changes.set_tree(self.layout.tree, cx));
                 cx.subscribe_in(&changes, window, |this, _, ChangesEvent::Send(workspace, text), window, cx| this.chat.update(cx, |chat, cx| chat.append_to_composer(*workspace, text, window, cx))).detach();
                 self.changes.insert(changes).clone()
             }
@@ -539,7 +549,7 @@ impl Render for Shell {
                         h_flex()
                             .absolute()
                             .inset_0()
-                            .right(PANEL_BUTTONS)
+                            .right(if self.tab == 0 { PANEL_BUTTONS_WITH_TREE } else { PANEL_BUTTONS })
                             .gap_0p5()
                             .child(h_flex().id("panel-tabs").test_support().min_w_0().overflow_x_scroll().track_scroll(&self.tab_scroll).gap_0p5().children(fixed).children(terminal_tabs))
                             .child(crate::theme::icon_button("new-terminal", Icon::new(IconName::Plus).text_color(muted)).flex_shrink_0().tooltip_with_action("New terminal", &NewTerminal, None).on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
@@ -551,6 +561,13 @@ impl Render for Shell {
                             .bottom_0()
                             .right_0()
                             .gap_0p5()
+                            .when(self.tab == 0, |row| {
+                                row.child(
+                                    crate::theme::icon_button("toggle-tree", Icon::new(LucideIcon::ListTree).text_color(if self.layout.tree { theme.foreground } else { muted }))
+                                        .tooltip("Show changed files")
+                                        .on_click(cx.listener(|this, _, _, cx| this.toggle_tree(cx))),
+                                )
+                            })
                             .child(
                                 crate::theme::icon_button("expand-panel", Icon::new(if expanded { LucideIcon::Minimize } else { LucideIcon::Maximize }).text_color(muted))
                                     .tooltip_with_action(if expanded { "Restore" } else { "Expand" }, &ExpandPanel, None)
@@ -858,6 +875,18 @@ mod tests {
         click(cx, handle, "expand-panel");
         assert_eq!(seen(cx, handle), (true, true, false));
         assert_eq!(layout::load().panel, Panel::Shown);
+    }
+
+    #[gpui_kit::test]
+    fn the_changed_files_tree_toggles_and_stays_so(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        let click = |cx: &mut TestAppContext, id: &'static str| cx.update_window(handle, |_, window, cx| window.click(id, cx)).unwrap();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        click(cx, "toggle-tree");
+        assert!(layout::load().tree);
+        assert!(shell.read_with(cx, |shell, cx| shell.changes.as_ref().unwrap().read(cx).tree));
+        click(cx, "toggle-tree");
+        assert!(!layout::load().tree);
     }
 
     #[gpui_kit::test]
