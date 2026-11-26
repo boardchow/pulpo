@@ -3,10 +3,11 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffFile, DiffHoverHighlight, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffParseOptions, DiffSide, DiffState};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, AppContext as _, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
 use pulpo_server::changes::{self, Comment};
 use pulpo_server::proto::ToServer;
 
@@ -14,6 +15,10 @@ use crate::model::{Model, NOT_CONNECTED};
 use crate::theme;
 
 const CHANGES_POLL: Duration = Duration::from_secs(2);
+
+pub enum ChangesEvent {
+    Send(u64, String),
+}
 
 pub struct ChangesView {
     model: Entity<Model>,
@@ -196,6 +201,16 @@ impl ChangesView {
         self.send(list, cx);
     }
 
+    fn send_all(&mut self, cx: &mut Context<Self>) {
+        let (Some(workspace), true) = (self.model.read(cx).current, self.model.read(cx).link.is_some()) else { return };
+        let list = self.comments(cx);
+        if list.is_empty() {
+            return;
+        }
+        cx.emit(ChangesEvent::Send(workspace, changes::message(list)));
+        self.send(vec![], cx);
+    }
+
     fn delete(&mut self, id: u64, cx: &mut Context<Self>) {
         let list = self.comments(cx).iter().filter(|c| c.id != id).cloned().collect();
         self.send(list, cx);
@@ -245,6 +260,8 @@ fn comment_row(comment: &Comment, view: WeakEntity<ChangesView>, cx: &App) -> An
         .into_any_element()
 }
 
+impl EventEmitter<ChangesEvent> for ChangesView {}
+
 impl Focusable for ChangesView {
     fn focus_handle(&self, cx: &App) -> FocusHandle {
         self.state.focus_handle(cx)
@@ -253,6 +270,28 @@ impl Focusable for ChangesView {
 
 impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let count = self.comments(cx).len();
+        let offline = self.model.read(cx).link.is_none();
+        let bar = (self.root.is_some() && count > 0).then(|| {
+            let label = if count == 1 { "1 comment".to_string() } else { format!("{count} comments") };
+            h_flex()
+                .px_3()
+                .py_2()
+                .gap_2()
+                .justify_between()
+                .items_center()
+                .text_size(theme::text())
+                .text_color(cx.theme().muted_foreground)
+                .child(if offline { div().text_color(cx.theme().danger).child(NOT_CONNECTED) } else { div().child(label) })
+                .child(Button::new("send-comments").primary().cursor_pointer().label(format!("Send {count} comment{}", if count == 1 { "" } else { "s" })).on_click(cx.listener(|this, _, _, cx| this.send_all(cx))))
+        });
+        let body = self.body(window, cx);
+        v_flex().size_full().child(div().flex_1().min_h_0().child(body)).children(bar)
+    }
+}
+
+impl ChangesView {
+    fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let note = |text: SharedString| v_flex().size_full().items_center().justify_center().text_size(theme::text()).text_color(cx.theme().muted_foreground).child(text).into_any_element();
         if self.root.is_none() {
             return div().into_any_element();

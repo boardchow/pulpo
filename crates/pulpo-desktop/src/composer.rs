@@ -109,14 +109,14 @@ impl Composer {
             }),
             cx.subscribe_in(&model, window, |this, _, message: &ToClient, window, cx| {
                 if let ToClient::Unqueued { workspace, text, files, images } = message {
-                    this.unqueued(*workspace, text, files, images, window, cx);
+                    this.append(*workspace, text, files, images, window, cx);
                 }
             }),
         ];
         Self { model, input, shown: None, draft: Draft::default(), drafts: HashMap::new(), pickers: vec![], _subscriptions }
     }
 
-    fn unqueued(&mut self, workspace: u64, text: &str, files: &[PathBuf], images: &[transcript::Image], window: &mut Window, cx: &mut Context<Self>) {
+    pub fn append(&mut self, workspace: u64, text: &str, files: &[PathBuf], images: &[transcript::Image], window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.shown == Some(workspace);
         let draft = if shown { &mut self.draft } else { self.drafts.entry(workspace).or_default() };
         for file in files {
@@ -137,6 +137,11 @@ impl Composer {
             draft.text = Some(appended(draft.text.take().unwrap_or_else(|| "".into()), text));
         }
         cx.notify();
+    }
+
+    #[cfg(test)]
+    pub(crate) fn text(&self, cx: &App) -> String {
+        self.input.read(cx).value().to_string()
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -784,7 +789,15 @@ mod tests {
     }
 
     fn text(cx: &mut TestAppContext, composer: &Entity<Composer>) -> String {
-        composer.read_with(cx, |c, cx| c.input.read(cx).value().to_string())
+        composer.read_with(cx, |c, cx| c.text(cx))
+    }
+
+    #[gpui_kit::test]
+    fn appending_to_a_draft_keeps_what_was_typed(cx: &mut TestAppContext) {
+        let (handle, composer, _) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
+        type_in(cx, handle, "Also:");
+        cx.update_window(handle, |_, window, cx| composer.update(cx, |c, cx| c.append(1, "a.txt:2\nRename", &[], &[], window, cx))).unwrap();
+        assert_eq!(text(cx, &composer), "Also:\na.txt:2\nRename");
     }
 
     fn switch(cx: &mut TestAppContext, handle: AnyWindowHandle, composer: &Entity<Composer>, ws: u64) {

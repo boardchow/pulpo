@@ -8,7 +8,7 @@ use gpui_kit::{Action, AnyElement, AnyView, App, AppContext as _, Context, Eleme
 use pulpo_server::proto::{TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
-use crate::changes_view::ChangesView;
+use crate::changes_view::{ChangesEvent, ChangesView};
 use crate::chat_view::{ChatView, RunCommand};
 use crate::keys::{CloseTerminal, ExpandPanel, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ToggleSetupLog};
 use crate::layout::{self, Layout, Panel};
@@ -320,7 +320,14 @@ impl Render for Shell {
             self.form = Some(cx.new(|cx| new_workspace::Form::new(model, new_workspace::home(), window, cx)));
         }
         let model = self.model.clone();
-        let changes = self.changes.get_or_insert_with(|| cx.new(|cx| ChangesView::new(model, window, cx))).clone();
+        let changes = match &self.changes {
+            Some(changes) => changes.clone(),
+            None => {
+                let changes = cx.new(|cx| ChangesView::new(model, window, cx));
+                cx.subscribe_in(&changes, window, |this, _, ChangesEvent::Send(workspace, text), window, cx| this.chat.update(cx, |chat, cx| chat.append_to_composer(*workspace, text, window, cx))).detach();
+                self.changes.insert(changes).clone()
+            }
+        };
         let changed = changes.read(cx).files();
         let shown = self.shown_terminals(cx);
         let changes_hidden = self.tab != 0 || self.layout.panel == Panel::Hidden || !changes.read(cx).shows_diff();
@@ -952,5 +959,47 @@ mod tests {
     fn the_setup_log_button_needs_a_setup_log(cx: &mut TestAppContext) {
         let (handle, _) = open(cx, |_| Phase::Ready, None);
         assert_eq!(shown(cx, handle), (None, None));
+    }
+
+    #[gpui_kit::test]
+    fn send_puts_the_comments_in_the_composer_and_clears_them(cx: &mut TestAppContext) {
+        pulpo_server::paths::use_test_root(&layout::scratch("shell-send"));
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+        });
+        let repo = crate::changes_view::tests::repo(true);
+        let comment = |id, first, text: &str| pulpo_server::changes::Comment { id, path: "a.txt".into(), deleted: false, first, last: first, text: text.into(), code: vec!["x".into()], outdated: false };
+        let list = vec![comment(1, 2, "Rename this"), comment(2, 3, "And this")];
+        let (link, sent) = pulpo_server::client::recorder();
+        let chat = pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status: pulpo_server::proto::ChatStatus::Quiet, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None };
+        let model = cx.update(|cx| {
+            cx.new(|_| Model { workspaces: vec![crate::model::tests::ws(1, repo.to_str().unwrap())], current: Some(1), link: Some(link), connected: true, chats: vec![chat], comments: [(1, list.clone())].into(), ..Default::default() })
+        });
+        let (handle, shell) = cx.update(|cx| {
+            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) })), ..Default::default() };
+            let model = model.clone();
+            gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| Shell::new(model, cx))).unwrap()
+        });
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        assert!(cx.update_window(handle, |_, window, _| window.try_find("send-comments").is_some()).unwrap());
+        cx.update_window(handle, |_, window, cx| {
+            window.click("send-comments", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        let composer = shell.read_with(cx, |shell, cx| shell.chat.read(cx).composer.clone().unwrap());
+        assert_eq!(composer.read_with(cx, |c, cx| c.text(cx)), pulpo_server::changes::message(&list));
+        let sent = sent.lock().unwrap().clone();
+        assert!(sent.contains(&pulpo_server::proto::ToServer::Comments { workspace: 1, list: vec![] }));
+        assert!(!sent.iter().any(|m| matches!(m, pulpo_server::proto::ToServer::Prompt { .. })));
+        cx.update_window(handle, |_, window, cx| {
+            model.update(cx, |m, cx| m.apply(pulpo_server::client::Event::Message(pulpo_server::proto::ToClient::Comments { workspace: 1, list: vec![] }), window, cx));
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert!(cx.update_window(handle, |_, window, _| window.try_find("send-comments").is_none()).unwrap());
     }
 }
