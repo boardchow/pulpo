@@ -578,7 +578,8 @@ impl ChangesView {
             .decorations(decorations)
             .render_annotation(move |annotation, _, cx| {
                 let Some(comment) = comments.iter().find(|c| annotation_id(c) == *annotation.id()) else { return div().into_any_element() };
-                let row = div().mx_2().my_1().px_3().py_2().rounded(px(8.)).bg(cx.theme().background).font_family(font.clone()).text_size(theme::text());
+                // The kit pads its annotation card by 12px; this fills it so the comment is one surface.
+                let row = div().m(px(-12.)).px_4().py_3().bg(cx.theme().background).font_family(font.clone()).text_size(theme::text());
                 match draft.as_ref().filter(|(id, _)| *id == comment.id) {
                     Some((_, input)) => {
                         let (view, save) = (view.clone(), view.clone());
