@@ -126,6 +126,7 @@ impl ChangesView {
         self.commit = sha;
         window.focus(&self.state.focus_handle(cx), cx);
         self.poll(cx);
+        cx.notify();
     }
 
     fn poll(&mut self, cx: &mut Context<Self>) {
@@ -817,6 +818,27 @@ pub(crate) mod tests {
         cx.executor().advance_clock(CHANGES_POLL);
         cx.run_until_parked();
         assert_eq!(paths(cx, &view), ["b.txt", "c.txt"], "a vanished commit goes back to All changes");
+    }
+
+    #[gpui_kit::test]
+    fn picking_a_commit_redraws_even_when_its_diff_is_the_branch_one(cx: &mut TestAppContext) {
+        let repo = repo(false);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&repo, &["checkout", "-qb", "feat"]);
+        std::fs::write(repo.join("c.txt"), "c\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "add c"]);
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        let sha = view.read_with(cx, |view, _| view.commits[0].sha.clone());
+        let redraws = Rc::new(Cell::new(0));
+        let counted = redraws.clone();
+        cx.update(|cx| cx.observe(&view, move |_, _| counted.set(counted.get() + 1)).detach());
+        for pick in [Some(sha), None] {
+            redraws.set(0);
+            act(cx, handle, |window, cx| view.update(cx, |view, cx| view.select(pick.clone(), window, cx)));
+            assert_eq!(view.read_with(cx, |view, _| view.commit.clone()), pick);
+            assert!(redraws.get() > 0, "{pick:?} redraws");
+        }
     }
 
     #[gpui_kit::test]
