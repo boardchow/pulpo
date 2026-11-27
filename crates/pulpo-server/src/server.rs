@@ -20,13 +20,15 @@ use serde::{Deserialize, Serialize};
 use crate::chat::ChatEvent;
 use crate::changes::Comment;
 use crate::chats::{self, Chats, SavedChat};
-use crate::proto::{self, Frame, TermInfo, ToClient, ToServer};
+use crate::proto::{self, Frame, PullInfo, PullState, TermInfo, ToClient, ToServer};
 use crate::pty::Pty;
+use crate::pulls::{self, Pull};
 use crate::stopping::Stopping;
 use crate::terminal::{self, Terminal};
+use crate::transcript::Entry;
 use crate::workspaces::{self, Phase, Workspace};
 use crate::worktree::{self, Worktree};
-use crate::{agents, paths, projects, pty, screen, scripts};
+use crate::{agents, git, paths, projects, pty, screen, scripts};
 
 /// Bumped when `Resume` changes so that an older server can't read it.
 const RESUME: u32 = 3;
@@ -66,6 +68,8 @@ enum Event {
     Output(u32, Vec<u8>),
     Eof(u32),
     Chat(u64, ChatEvent),
+    /// `None` when gh wasn't asked: the branch's pull request is done.
+    Pull(u64, Option<String>, Option<Result<Option<Pull>, String>>),
 }
 
 /// Ends the creation even when its thread panics: `creating` must come back to zero.
@@ -161,6 +165,12 @@ struct Server {
     kept: Vec<Reopen>,
     chats: Chats,
     comments: HashMap<u64, Vec<Comment>>,
+    /// Workspace, root, done branch and the ids already sent, for the thread that asks gh.
+    jobs: mpsc::Sender<(u64, PathBuf, Option<String>, Vec<String>)>,
+    poll: Duration,
+    polls: HashMap<u64, pulls::Schedule>,
+    pulls: Vec<PullInfo>,
+    store: pulls::Store,
 }
 
 #[derive(Serialize, Deserialize, PartialEq)]
@@ -318,7 +328,19 @@ impl Server {
             }
         });
         let chat_tx = tx.clone();
+        let (jobs, todo) = mpsc::channel::<(u64, PathBuf, Option<String>, Vec<String>)>();
+        let pull_tx = tx.clone();
+        std::thread::spawn(move || {
+            for (workspace, root, done, known) in todo {
+                let branch = git::branch(&root);
+                let answer = (done.is_none() || branch != done).then(|| pulls::fetch(&root, branch.as_deref(), |id| known.iter().any(|k| k == id)));
+                if pull_tx.send(Event::Pull(workspace, branch, answer)).is_err() {
+                    return;
+                }
+            }
+        });
         let idle = std::env::var("PULPO_DESKTOP_SERVER_IDLE_SECS").ok().and_then(|s| s.parse().ok()).map_or(IDLE, Duration::from_secs);
+        let poll = std::env::var("PULPO_DESKTOP_PR_POLL_SECS").ok().and_then(|s| s.parse().ok()).map_or(pulls::POLL, Duration::from_secs);
         let server = Server {
             clients: Vec::new(),
             next_client: 1,
@@ -343,6 +365,11 @@ impl Server {
                 let _ = chat_tx.send(Event::Chat(workspace, event));
             }),
             comments: HashMap::new(),
+            jobs,
+            poll,
+            polls: HashMap::new(),
+            pulls: Vec::new(),
+            store: pulls::Store::load(),
         };
         Ok((server, rx))
     }
@@ -390,6 +417,7 @@ impl Server {
                 self.reap();
                 self.watch();
                 self.reap_terminals();
+                self.ask_gh();
                 let now = Instant::now();
                 self.terminals.iter_mut().for_each(|t| t.terminal.settle(now));
                 housekept = Instant::now();
@@ -459,7 +487,15 @@ impl Server {
                 self.stopping.retain(|&(s, _)| s != id);
                 self.request(client, ToServer::Delete { id });
             }
-            Event::Chat(workspace, event) => self.chats.event(workspace, event),
+            Event::Chat(workspace, event) => {
+                if matches!(event, ChatEvent::Entry(Entry::Ended { .. }))
+                    && let Some(schedule) = self.polls.get_mut(&workspace)
+                {
+                    schedule.poll_now();
+                }
+                self.chats.event(workspace, event);
+            }
+            Event::Pull(workspace, branch, answer) => self.pulled(workspace, branch, answer),
         }
     }
 
@@ -479,6 +515,7 @@ impl Server {
                         self.send(client, &ToClient::Comments { workspace, list });
                     }
                     self.send(client, &ToClient::Chats { list: self.chats.info(), upgrade_waiting: self.upgrade_waiting() });
+                    self.send(client, &ToClient::Pulls { list: self.pulls.clone() });
                 }
             }
             ToServer::Spawn { workspace, rows, cols } => match self.spawn(workspace, rows, cols) {
@@ -555,6 +592,17 @@ impl Server {
                 Ok(None) => {}
                 Err(e) => self.send(client, &ToClient::Error { message: format!("{e:#}") }),
             },
+            ToServer::WatchPull { workspace, on } => {
+                if workspaces::all().iter().any(|w| w.id == workspace) {
+                    self.store.off.retain(|&w| w != workspace);
+                    if !on {
+                        self.store.off.push(workspace);
+                    }
+                    self.store.save();
+                    self.pulls.iter_mut().filter(|p| p.workspace == workspace).for_each(|p| p.watching = on);
+                    self.push_pulls();
+                }
+            }
             ToServer::Create { repo, name, branch, isolated: true, agent } => {
                 self.creating += 1;
                 let tx = self.events.clone();
@@ -1028,6 +1076,58 @@ impl Server {
         }
     }
 
+    fn ask_gh(&mut self) {
+        let now = Instant::now();
+        for ws in workspaces::all().into_iter().filter(|w| w.phase == Phase::Ready) {
+            let schedule = self.polls.entry(ws.id).or_default();
+            if schedule.due(now) {
+                schedule.ask();
+                let _ = self.jobs.send((ws.id, ws.root, schedule.done.clone(), self.store.known(ws.id)));
+            }
+        }
+    }
+
+    /// Feedback a chat can't take yet stays new for the next poll.
+    fn pulled(&mut self, workspace: u64, branch: Option<String>, answer: Option<Result<Option<Pull>, String>>) {
+        let Some(schedule) = self.polls.get_mut(&workspace) else { return };
+        let Some(answer) = answer else { return schedule.polled(Instant::now(), self.poll, false, true) };
+        if let Err(e) = &answer {
+            eprintln!("the pull request of workspace {workspace}: {e}");
+        }
+        let failed = answer.is_err();
+        let pull = answer.ok().flatten();
+        schedule.done = pull.as_ref().filter(|p| matches!(p.info.state, PullState::Merged | PullState::Closed)).and(branch);
+        let watching = !self.store.off.contains(&workspace);
+        let info = pull.as_ref().map(|p| PullInfo { workspace, watching, ..p.info.clone() });
+        let old = self.pulls.iter().position(|p| p.workspace == workspace);
+        let same = old.map(|i| &self.pulls[i]) == info.as_ref();
+        schedule.polled(Instant::now(), self.poll, failed, same);
+        if !same {
+            if let Some(i) = old {
+                self.pulls.remove(i);
+            }
+            self.pulls.extend(info);
+            self.push_pulls();
+        }
+        let Some(pull) = pull else { return };
+        let Some(new) = self.store.fresh(workspace, &pull.items) else { return self.store.save() };
+        if new.is_empty() {
+            return;
+        }
+        if watching {
+            let text = pulls::message(pull.info.number, &pull.info.url, &new);
+            if !self.chats.accepts(workspace) || self.chats.request(ToServer::Prompt { workspace, text, images: vec![], files: vec![] }).is_err() {
+                return;
+            }
+        }
+        self.store.mark(workspace, &new);
+        self.store.save();
+    }
+
+    fn push_pulls(&mut self) {
+        self.send_all(proto::encode(&ToClient::Pulls { list: self.pulls.clone() }));
+    }
+
     fn upgrade_waiting(&self) -> u32 {
         self.upgrade.as_ref().map_or(0, |_| self.chats.busy())
     }
@@ -1036,7 +1136,17 @@ impl Server {
         let read = workspaces::load();
         if let Ok(list) = &read {
             self.chats.sync(list);
-            self.comments.retain(|id, _| list.iter().any(|w| w.id == *id));
+            let listed = |id: u64| list.iter().any(|w| w.id == id);
+            self.comments.retain(|id, _| listed(*id));
+            self.polls.retain(|id, _| listed(*id));
+            if self.store.retain(listed) {
+                self.store.save();
+            }
+            let before = self.pulls.len();
+            self.pulls.retain(|p| listed(p.workspace));
+            if self.pulls.len() < before {
+                self.push_pulls();
+            }
         }
         self.send_all(proto::encode(&ToClient::Workspaces { list: read.unwrap_or_default() }));
     }

@@ -297,6 +297,10 @@ impl Chats {
         self.slots.iter().filter(|s| s.chat.is_some()).map(|s| s.ws.id)
     }
 
+    pub fn accepts(&self, workspace: u64) -> bool {
+        self.slots.iter().any(|s| s.ws.id == workspace && s.chat.is_some() && s.ready && !s.read_only && !s.stopping)
+    }
+
     pub fn stop(&mut self, workspace: u64) {
         self.dirty = true;
         for slot in self.slots.iter_mut().filter(|s| s.ws.id == workspace) {

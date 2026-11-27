@@ -1,9 +1,17 @@
-use std::path::Path;
+use std::collections::HashMap;
+use std::fs;
+use std::io;
+use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
 use crate::proto::{Checks, PullInfo, PullState, Review};
+use crate::{paths, server};
+
+pub const POLL: Duration = Duration::from_secs(30);
 
 // shortcut: one page of each list (100 checks, 100 threads of 50 comments, the last 50 reviews and 100 comments), page through them when a pull request outgrows that.
 const QUERY: &str = "query($owner: String!, $repo: String!, $branch: String!) {
@@ -41,11 +49,11 @@ pub struct Item {
     pub text: String,
 }
 
-/// The pull request of the branch checked out in `root`, from `gh`.
-pub fn fetch(root: &Path) -> Result<Option<Pull>, String> {
-    let Some(branch) = crate::git::branch(root) else { return Ok(None) };
+/// The pull request of `branch`, checked out in `root`, from `gh`; `known` items were sent already.
+pub fn fetch(root: &Path, branch: Option<&str>, known: impl Fn(&str) -> bool) -> Result<Option<Pull>, String> {
+    let Some(branch) = branch else { return Ok(None) };
     let answer = gh(root, &["api", "graphql", "-f", &format!("query={QUERY}"), "-F", "owner={owner}", "-F", "repo={repo}", "-f", &format!("branch={branch}")])?;
-    parse(&answer, |job| {
+    parse(&answer, known, |job| {
         let log = gh(root, &["run", "view", "--job", &job.to_string(), "--log-failed"]).ok()?;
         let log = String::from_utf8_lossy(&log);
         let lines: Vec<&str> = log.lines().collect();
@@ -59,8 +67,8 @@ fn gh(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
     if out.status.success() { Ok(out.stdout) } else { Err(String::from_utf8_lossy(&out.stderr).trim().to_string()) }
 }
 
-/// `log` gives the failed log of a GitHub Actions job, by id.
-pub fn parse(json: &[u8], log: impl Fn(u64) -> Option<String>) -> Result<Option<Pull>, String> {
+/// `log` gives the failed log of a GitHub Actions job, by id, asked only for checks not `known`.
+pub fn parse(json: &[u8], known: impl Fn(&str) -> bool, log: impl Fn(u64) -> Option<String>) -> Result<Option<Pull>, String> {
     let answer: Value = serde_json::from_slice(json).map_err(|e| format!("gh's answer: {e}"))?;
     if let Some(errors) = answer.get("errors") {
         return Err(format!("gh: {errors}"));
@@ -127,13 +135,15 @@ pub fn parse(json: &[u8], log: impl Fn(u64) -> Option<String>) -> Result<Option<
         if !failed {
             continue;
         }
+        let id = format!("check:{oid}:{name}");
         let mut text = format!("Check {name} failed on {} ({url})", oid.get(..7).unwrap_or(oid));
         if url.contains("/actions/runs/")
+            && !known(&id)
             && let Some(log) = check["databaseId"].as_u64().and_then(&log)
         {
             text += &format!(":{}", quote(&log));
         }
-        items.push(Item { id: format!("check:{oid}:{name}"), text });
+        items.push(Item { id, text });
     }
 
     let info = PullInfo { workspace: 0, number: pr["number"].as_u64().ok_or("gh's answer has no pull request number")?, url: string(&pr["url"]).into(), state, review, checks, unresolved, comments, watching: false };
@@ -165,12 +175,102 @@ pub fn message(number: u64, url: &str, items: &[Item]) -> String {
     format!("New feedback on pull request #{number} ({url}):\n\n{}\n\nPropose what to do about it, and don't push without asking me first.", list.join("\n"))
 }
 
+#[derive(Default)]
+pub struct Schedule {
+    next: Option<Instant>,
+    soon: bool,
+    asked: bool,
+    quiet: u32,
+    errors: u32,
+    /// The branch whose pull request is merged or closed: gh isn't asked again until the branch changes.
+    pub done: Option<String>,
+}
+
+impl Schedule {
+    pub fn due(&self, now: Instant) -> bool {
+        !self.asked && (self.soon || self.next.is_none_or(|next| now >= next))
+    }
+
+    pub fn ask(&mut self) {
+        (self.asked, self.soon) = (true, false);
+    }
+
+    /// At once, or once the poll under way answers.
+    pub fn poll_now(&mut self) {
+        self.soon = true;
+    }
+
+    /// `same`: the same answer as the last poll.
+    pub fn polled(&mut self, now: Instant, poll: Duration, failed: bool, same: bool) {
+        self.asked = false;
+        (self.errors, self.quiet) = match (failed, same) {
+            (true, _) => (self.errors + 1, 0),
+            (false, true) => (0, self.quiet + 1),
+            (false, false) => (0, 0),
+        };
+        let wait = match self.errors {
+            0 if self.quiet >= 10 => poll * 4,
+            0 => poll,
+            n => (poll * 2u32.pow(n.min(4))).min(poll * 10),
+        };
+        self.next = Some(now + wait);
+    }
+}
+
+/// What each workspace's agent was sent, and the workspaces whose feedback isn't sent.
+#[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
+pub struct Store {
+    delivered: HashMap<u64, Vec<String>>,
+    pub off: Vec<u64>,
+}
+
+fn store_file() -> PathBuf {
+    paths::state_dir().join(if server::nested() { "pulls-nested.json" } else { "pulls.json" })
+}
+
+impl Store {
+    pub fn load() -> Store {
+        fs::read(store_file()).ok().and_then(|bytes| serde_json::from_slice(&bytes).ok()).unwrap_or_default()
+    }
+
+    pub fn save(&self) {
+        if let Err(e) = serde_json::to_vec(self).map_err(io::Error::from).and_then(|json| server::write_private(&store_file(), &json)) {
+            eprintln!("saving the pull request feedback sent: {e}");
+        }
+    }
+
+    /// The items not sent yet; the first time, `None`: everything already there counts as sent.
+    pub fn fresh(&mut self, workspace: u64, items: &[Item]) -> Option<Vec<Item>> {
+        let Some(sent) = self.delivered.get(&workspace) else {
+            self.mark(workspace, items);
+            return None;
+        };
+        Some(items.iter().filter(|i| !sent.contains(&i.id)).cloned().collect())
+    }
+
+    pub fn mark(&mut self, workspace: u64, items: &[Item]) {
+        self.delivered.entry(workspace).or_default().extend(items.iter().map(|i| i.id.clone()));
+    }
+
+    pub fn known(&self, workspace: u64) -> Vec<String> {
+        self.delivered.get(&workspace).cloned().unwrap_or_default()
+    }
+
+    /// Whether it dropped anything.
+    pub fn retain(&mut self, keep: impl Fn(u64) -> bool) -> bool {
+        let before = (self.delivered.len(), self.off.len());
+        self.delivered.retain(|id, _| keep(*id));
+        self.off.retain(|id| keep(*id));
+        before != (self.delivered.len(), self.off.len())
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn pull(json: &str) -> Pull {
-        parse(json.as_bytes(), |_| None).unwrap().unwrap()
+        parse(json.as_bytes(), |_| false, |_| None).unwrap().unwrap()
     }
 
     #[test]
@@ -244,21 +344,73 @@ mod tests {
                 {"__typename":"StatusContext","context":"ci/ok","state":"SUCCESS","targetUrl":null}]}}}}]},
             "reviewThreads":{"nodes":[]},"reviews":{"nodes":[]},"comments":{"nodes":[]}}]}}}}"#;
         let log = |job| (job == 22 || job == 33).then(|| "line 1\nerror: boom".to_string());
-        let p = parse(json.as_bytes(), log).unwrap().unwrap();
+        let p = parse(json.as_bytes(), |_| false, log).unwrap().unwrap();
         assert_eq!(p.info.checks, Some(Checks::Failing));
         let ids: Vec<&str> = p.items.iter().map(|i| i.id.as_str()).collect();
         assert_eq!(ids, ["check:31514b61d0d70cd4150b473d0f61488a72b0116d:build (ubuntu-latest)", "check:31514b61d0d70cd4150b473d0f61488a72b0116d:deploy", "check:31514b61d0d70cd4150b473d0f61488a72b0116d:ci/legacy"]);
         assert_eq!(p.items[0].text, "Check build (ubuntu-latest) failed on 31514b6 (https://github.com/o/r/actions/runs/2/job/22):\n  > line 1\n  > error: boom");
         assert_eq!(p.items[1].text, "Check deploy failed on 31514b6 (https://ci.example.com/9)", "only GitHub Actions logs are fetched");
+        let sent = parse(json.as_bytes(), |id| id.ends_with(":build (ubuntu-latest)"), |_| panic!("the log of a check already sent")).unwrap().unwrap();
+        assert_eq!(sent.items[0].text, "Check build (ubuntu-latest) failed on 31514b6 (https://github.com/o/r/actions/runs/2/job/22)");
         let next = json.replace("31514b61d0d70cd4150b473d0f61488a72b0116d", "aaaaaaa");
-        assert_eq!(parse(next.as_bytes(), |_| None).unwrap().unwrap().items[0].id, "check:aaaaaaa:build (ubuntu-latest)");
+        assert_eq!(parse(next.as_bytes(), |_| false, |_| None).unwrap().unwrap().items[0].id, "check:aaaaaaa:build (ubuntu-latest)");
     }
 
     #[test]
     fn no_pull_request_is_none_and_bad_json_is_an_error() {
-        assert_eq!(parse(br#"{"data":{"viewer":{"login":"me"},"repository":{"pullRequests":{"nodes":[]}}}}"#, |_| None), Ok(None));
-        assert!(parse(b"not json", |_| None).is_err());
-        assert!(parse(br#"{"data":{"repository":null},"errors":[{"message":"Could not resolve to a Repository"}]}"#, |_| None).is_err());
-        assert!(parse(br#"{"data":{}}"#, |_| None).is_err());
+        assert_eq!(parse(br#"{"data":{"viewer":{"login":"me"},"repository":{"pullRequests":{"nodes":[]}}}}"#, |_| false, |_| None), Ok(None));
+        assert!(parse(b"not json", |_| false, |_| None).is_err());
+        assert!(parse(br#"{"data":{"repository":null},"errors":[{"message":"Could not resolve to a Repository"}]}"#, |_| false, |_| None).is_err());
+        assert!(parse(br#"{"data":{}}"#, |_| false, |_| None).is_err());
+    }
+
+    #[test]
+    fn polls_on_a_backoff_and_at_once_after_a_turn() {
+        let (poll, t) = (Duration::from_secs(30), Instant::now());
+        let mut s = Schedule::default();
+        assert!(s.due(t));
+        s.ask();
+        assert!(!s.due(t));
+        s.polled(t, poll, false, false);
+        assert!(!s.due(t + poll - Duration::from_secs(1)) && s.due(t + poll));
+        let wait = |s: &mut Schedule, failed, same| {
+            s.ask();
+            s.polled(t, poll, failed, same);
+            (1..=600).find(|&secs| s.due(t + Duration::from_secs(secs))).unwrap()
+        };
+        let quiet: Vec<u64> = (0..11).map(|_| wait(&mut s, false, true)).collect();
+        assert_eq!(quiet, [30, 30, 30, 30, 30, 30, 30, 30, 30, 120, 120]);
+        assert_eq!(wait(&mut s, false, false), 30);
+        let errors: Vec<u64> = (0..5).map(|_| wait(&mut s, true, true)).collect();
+        assert_eq!(errors, [60, 120, 240, 300, 300]);
+        assert_eq!(wait(&mut s, false, true), 30);
+        s.poll_now();
+        assert!(s.due(t));
+        s.ask();
+        s.poll_now();
+        assert!(!s.due(t), "one poll at a time");
+        s.polled(t, poll, false, true);
+        assert!(s.due(t), "the end of a turn during a poll asks again once it answers");
+    }
+
+    #[test]
+    fn items_are_new_once() {
+        crate::paths::use_test_root(&crate::scratch("pulls-store"));
+        fs::create_dir_all(paths::state_dir()).unwrap();
+        let item = |id: &str| Item { id: id.into(), text: format!("text of {id}") };
+        let mut store = Store::load();
+        assert_eq!(store.fresh(1, &[item("old")]), None, "what is there the first time is never sent");
+        assert_eq!(store.fresh(1, &[item("old"), item("new")]), Some(vec![item("new")]));
+        assert_eq!(store.fresh(1, &[item("old"), item("new")]), Some(vec![item("new")]), "held until it is marked sent");
+        store.mark(1, &[item("new")]);
+        assert_eq!(store.fresh(1, &[item("old"), item("new")]), Some(vec![]));
+        assert_eq!(store.known(1), ["old", "new"]);
+        store.off.push(2);
+        store.save();
+        let mut back = Store::load();
+        assert_eq!(back, store);
+        assert!(!back.retain(|id| id < 3));
+        assert!(back.retain(|id| id != 1));
+        assert_eq!((back.fresh(1, &[item("old")]), back.off), (None, vec![2]));
     }
 }

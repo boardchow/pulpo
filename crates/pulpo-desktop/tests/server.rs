@@ -4,7 +4,8 @@ use std::path::Path;
 use std::process::Child;
 use std::time::{Duration, Instant};
 
-use pulpo_server::proto::{self, SelectKind, ToClient, ToServer};
+use pulpo_server::proto::{self, ChatInfo, ChatStatus, PullInfo, SelectKind, ToClient, ToServer};
+use pulpo_server::transcript::Entry;
 use pulpo_server::workspaces::{Kind, Phase, Workspace};
 
 #[test]
@@ -1049,5 +1050,166 @@ fn comments_survive_an_upgrade() {
     conn.until(|m| matches!(m, ToClient::Comments { .. }));
     common::upgrade(&mut conn, &state);
     assert_eq!(comments_on_hello(&state), vec![ToClient::Comments { workspace: ws.id, list: vec![comment()] }]);
+    stop(server, conn, &state);
+}
+
+/// Member comments on pull request #7, as the fake gh prints them.
+fn pull_request(state: &Path, comments: &[&str]) {
+    let nodes: Vec<String> = comments
+        .iter()
+        .map(|id| format!(r#"{{"id":"{id}","url":"u/{id}","body":"Please fix {id}.","author":{{"__typename":"User","login":"ann"}},"authorAssociation":"MEMBER"}}"#))
+        .collect();
+    let json = format!(
+        r#"{{"data":{{"viewer":{{"login":"me"}},"repository":{{"pullRequests":{{"nodes":[{{"number":7,"url":"https://github.com/o/r/pull/7","state":"OPEN","isDraft":false,"reviewDecision":null,
+        "commits":{{"nodes":[]}},"reviewThreads":{{"nodes":[]}},"reviews":{{"nodes":[]}},"comments":{{"nodes":[{}]}}}}]}}}}}}}}"#,
+        nodes.join(",")
+    );
+    std::fs::write(state.join("pull.json.new"), json).unwrap();
+    std::fs::rename(state.join("pull.json.new"), state.join("pull.json")).unwrap();
+}
+
+/// Its gh prints `pull.json`, or fails while `gh-fails` exists, and counts its calls in `gh-calls`.
+fn watch_server(state: &Path) -> Child {
+    let s = state.display();
+    common::tool(&state.join("bin"), "gh", &format!("echo >> {s}/gh-calls\n[ -e {s}/gh-fails ] && {{ echo 'not logged in' >&2; exit 1; }}\ncat {s}/pull.json"));
+    let path = format!("{s}/bin:{}", std::env::var("PATH").unwrap_or_default());
+    common::serve_command(state, &path).env("PULPO_DESKTOP_PR_POLL_SECS", "1").spawn().unwrap()
+}
+
+fn gh_calls(state: &Path, at_least: usize) -> usize {
+    let started = Instant::now();
+    loop {
+        let calls = std::fs::read_to_string(state.join("gh-calls")).unwrap_or_default().lines().count();
+        if calls >= at_least {
+            return calls;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "gh asked {calls} times");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// As a new app sees them: changes are only sent once.
+fn seen(state: &Path, ws: u64, pred: impl Fn(&ChatInfo, Option<&PullInfo>) -> bool) {
+    let started = Instant::now();
+    loop {
+        let mut conn = common::Conn::open(&common::sock(state));
+        let ToClient::Chats { list: chats, .. } = conn.until(|m| matches!(m, ToClient::Chats { .. })) else { unreachable!() };
+        let ToClient::Pulls { list: pulls } = conn.until(|m| matches!(m, ToClient::Pulls { .. })) else { unreachable!() };
+        let pull = pulls.iter().find(|p| p.workspace == ws);
+        if chats.iter().any(|c| c.workspace == ws && pred(c, pull)) {
+            return;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{chats:?} {pull:?}");
+        std::thread::sleep(Duration::from_millis(100));
+    }
+}
+
+fn ready(chat: &ChatInfo) -> bool {
+    matches!(chat.status, ChatStatus::Quiet | ChatStatus::ToRead)
+}
+
+/// The app shows this chat from now on.
+fn transcript(conn: &mut common::Conn, ws: u64) -> Vec<Entry> {
+    conn.send(&ToServer::Chat { workspace: Some(ws) });
+    let ToClient::Transcript { entries, .. } = conn.until(|m| matches!(m, ToClient::Transcript { workspace, .. } if *workspace == ws)) else { unreachable!() };
+    entries
+}
+
+fn delivered(conn: &mut common::Conn, ws: u64) -> String {
+    let ToClient::ChatEntry { entry: Entry::Prompt { text, .. }, .. } = conn.until(|m| matches!(m, ToClient::ChatEntry { workspace, entry: Entry::Prompt { .. } } if *workspace == ws)) else { unreachable!() };
+    text
+}
+
+fn kill(mut server: Child, state: &Path) {
+    server.kill().unwrap();
+    server.wait().unwrap();
+    let _ = std::fs::remove_dir_all(state);
+}
+
+#[test]
+fn delivers_new_feedback_once_across_restarts() {
+    let state = common::state();
+    common::agents_toml(&state, &[]);
+    pull_request(&state, &["old"]);
+    let mut server = watch_server(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state).id;
+    seen(&state, ws, |c, p| ready(c) && p.is_some());
+    assert_eq!(transcript(&mut conn, ws), []);
+    pull_request(&state, &["old", "new"]);
+    let text = delivered(&mut conn, ws);
+    assert!(text.starts_with("New feedback on pull request #7") && text.contains("Please fix new.") && !text.contains("Please fix old."), "{text}");
+    server.kill().unwrap();
+    server.wait().unwrap();
+    conn.hung_up();
+    let server = watch_server(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    seen(&state, ws, |c, p| ready(c) && p.is_some());
+    gh_calls(&state, gh_calls(&state, 0) + 2);
+    let prompts = transcript(&mut conn, ws).into_iter().filter(|e| matches!(e, Entry::Prompt { .. })).count();
+    assert_eq!(prompts, 1);
+    kill(server, &state);
+}
+
+#[test]
+fn holds_feedback_until_the_chat_can_take_it() {
+    let state = common::state();
+    std::fs::create_dir_all(state.join("config/pulpo-desktop")).unwrap();
+    std::fs::write(state.join("config/pulpo-desktop/agents.toml"), "[[agent]]\nname = \"Fake\"\ncommand = \"/nonexistent/agent\"\n").unwrap();
+    pull_request(&state, &["old"]);
+    let server = watch_server(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state).id;
+    seen(&state, ws, |c, p| c.status == ChatStatus::Failed && p.is_some());
+    pull_request(&state, &["old", "new"]);
+    seen(&state, ws, |_, p| p.is_some_and(|p| p.comments == 2));
+    assert_eq!(transcript(&mut conn, ws), [], "nothing sent to a failed agent, not even as not sent");
+    common::agents_toml(&state, &[]);
+    conn.send(&ToServer::RetryChat { workspace: ws });
+    let text = delivered(&mut conn, ws);
+    assert!(text.contains("Please fix new.") && !text.contains("Please fix old."), "{text}");
+    kill(server, &state);
+}
+
+#[test]
+fn the_toggle_stops_deliveries_but_keeps_the_info() {
+    let state = common::state();
+    common::agents_toml(&state, &[]);
+    pull_request(&state, &["old"]);
+    let server = watch_server(&state);
+    let _kill = common::KillOnPanic(server.id());
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state).id;
+    seen(&state, ws, |c, p| ready(c) && p.is_some_and(|p| p.watching));
+    conn.send(&ToServer::WatchPull { workspace: ws, on: false });
+    assert_eq!(transcript(&mut conn, ws), []);
+    pull_request(&state, &["old", "new"]);
+    seen(&state, ws, |_, p| p.is_some_and(|p| p.comments == 2 && !p.watching));
+    conn.send(&ToServer::WatchPull { workspace: ws, on: true });
+    seen(&state, ws, |_, p| p.is_some_and(|p| p.watching));
+    pull_request(&state, &["old", "new", "newer"]);
+    let text = delivered(&mut conn, ws);
+    assert!(text.contains("Please fix newer.") && !text.contains("Please fix new."), "what came while off stays unsent: {text}");
+    kill(server, &state);
+}
+
+#[test]
+fn a_failing_gh_shows_no_pull_request_and_backs_off() {
+    let state = common::state();
+    pull_request(&state, &["old"]);
+    let server = watch_server(&state);
+    let mut conn = common::Conn::open(&common::sock(&state));
+    let ws = folder(&mut conn, &state).id;
+    seen(&state, ws, |_, p| p.is_some());
+    std::fs::write(state.join("gh-fails"), "").unwrap();
+    seen(&state, ws, |_, p| p.is_none());
+    let (failed, started) = (gh_calls(&state, 0), Instant::now());
+    gh_calls(&state, failed + 2);
+    assert!(started.elapsed() >= Duration::from_secs(5), "asked again after {:?}", started.elapsed());
+    conn.send(&ToServer::Rename { id: ws, label: "Still here".into() });
+    wait_for(&mut conn, |w| w.label == "Still here");
     stop(server, conn, &state);
 }
