@@ -49,6 +49,18 @@ pub fn working() -> Hsla {
     rgb(0x8FA4FF).into()
 }
 
+pub fn pull_open() -> Hsla {
+    rgb(0x4493F8).into()
+}
+
+pub fn pull_merged() -> Hsla {
+    rgb(0xA371F7).into()
+}
+
+pub fn checks_failing() -> Hsla {
+    rgb(0xF2994A).into()
+}
+
 pub fn quiet() -> Hsla {
     rgb(0x595A5C).into()
 }

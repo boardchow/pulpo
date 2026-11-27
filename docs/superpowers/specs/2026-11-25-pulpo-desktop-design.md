@@ -528,9 +528,10 @@ What the build decided:
 - The toggle, "Send pull request feedback to the agent" in the sidebar menu, stops deliveries only; the badge,
   title bar and notifications keep updating. Feedback that arrives while it is off is never sent later.
 - Delivered ids and the toggle live in `pulls.json` in the state folder.
-- The sidebar badge is one 16px icon before the status dot: the glyph says open, draft, merged or closed; the
-  color says what needs the owner (danger when checks fail, pink when changes are requested, success when
-  approved and passing, accent when merged, muted otherwise); the tooltip says it in words. The title bar shows
+- The sidebar badge is one 14px icon before the status dot (the owner asked for it smaller than the 16px icons):
+  the glyph says open, draft, merged or closed; the color says what needs the owner (red when changes
+  are requested, orange when checks fail, green when approved and passing, GitHub's purple when merged, blue
+  when open otherwise, muted when draft or closed); the tooltip says it in words. The title bar shows
   the same icon and `#12` in a chip like the branch's (a click opens the pull request), then what applies in
   muted text: `Approved · Checks failing · 2 unresolved`.
 

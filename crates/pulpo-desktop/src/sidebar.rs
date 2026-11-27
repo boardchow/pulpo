@@ -55,11 +55,12 @@ pub fn pull_icon(pull: &PullInfo, cx: &App) -> Icon {
         PullState::Closed => LucideIcon::GitPullRequestClosed,
     };
     let color = match (pull.state, pull.checks, pull.review) {
-        (PullState::Merged, ..) => cx.theme().primary,
+        (PullState::Merged, ..) => theme::pull_merged(),
         (PullState::Closed, ..) => cx.theme().muted_foreground,
-        (_, Some(Checks::Failing), _) => cx.theme().danger,
-        (_, _, Some(Review::ChangesRequested)) => theme::attention(),
+        (_, _, Some(Review::ChangesRequested)) => cx.theme().danger,
+        (_, Some(Checks::Failing), _) => theme::checks_failing(),
         (_, Some(Checks::Passing) | None, Some(Review::Approved)) => cx.theme().success,
+        (PullState::Open, ..) => theme::pull_open(),
         _ => cx.theme().muted_foreground,
     };
     Icon::new(glyph).size(theme::icon_size()).text_color(color)
@@ -156,7 +157,7 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, files: &Op
                     .child(format!("\u{2318}{digit}")),
             )
         })
-        .when_some(model.read(cx).pull(id), |el, pull| el.child(badge(format!("pull-{id}"), pull_tooltip(pull), pull_icon(pull, cx), None)))
+        .when_some(model.read(cx).pull(id), |el, pull| el.child(badge(format!("pull-{id}"), pull_tooltip(pull), pull_icon(pull, cx).size(px(14.)), None)))
         .when_some(status, |el, status| {
             el.child(match status {
                 Status::Busy(text) => badge(format!("status-{id}"), text, Spin::new(format!("spin-{id}"), Size::Size(theme::icon_size()), muted), None).into_any_element(),
