@@ -637,11 +637,20 @@ fn a_pending_permission_is_answered_when_its_agent_stops() {
     s.chat(ws, |c| c.status == ChatStatus::Waiting);
     s.conn.send(&ToServer::NewSession { workspace: ws });
     s.chat(ws, |c| c.status == ChatStatus::ToRead && c.session.is_some() && c.session != session);
-    assert!(matches!(s.show(ws).as_slice(), [Entry::Started { .. }]));
+    let shown = s.show(ws);
+    assert!(matches!(shown.first(), Some(Entry::Started { .. })) && !shown.iter().any(|e| matches!(e, Entry::Permission { .. })), "{shown:?}");
     let entries = pulpo_server::transcript::load(&s.state.join(format!("state/pulpo-desktop/chats/{ws}/transcript.jsonl"))).unwrap();
     let Some(&Entry::Permission { request, .. }) = entries.iter().find(|e| matches!(e, Entry::Permission { .. })) else { panic!("{entries:?}") };
     assert!(entries.contains(&Entry::Answered { request, option: None }), "{entries:?}");
-    assert!(matches!(entries.last(), Some(Entry::Started { .. })), "{entries:?}");
+}
+
+#[test]
+fn a_reset_clears_the_chat_before_the_new_session_starts() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    s.show(ws);
+    s.conn.send(&ToServer::NewSession { workspace: ws });
+    s.conn.until(|m| matches!(m, ToClient::ChatEntry { entry: Entry::Started { session, .. }, .. } if session.is_empty()));
 }
 
 #[test]

@@ -473,6 +473,10 @@ impl Chats {
             ToServer::ChatSeen { .. } => slot.unread = false,
             ToServer::NewSession { .. } if !held => {
                 slot.fresh = true;
+                // Clears the chat now: the new session's id only comes once the old agent stopped and a new one started.
+                if slot.session.take().is_some() {
+                    slot.record(Entry::Started { agent: slot.agent.clone(), session: String::new() });
+                }
                 match slot.chat {
                     Some(_) => slot.stop(),
                     None => slot.start(&notify),
