@@ -1392,6 +1392,8 @@ fn render_file_header(
         .when(file > 0, |this| this.border_t_1())
         .border_b_1()
         .border_color(border)
+        // Pulpo: a header that stands apart from the code below it.
+        .bg(cx.theme().accent)
         .child(
             h_flex()
                 .w_full()
