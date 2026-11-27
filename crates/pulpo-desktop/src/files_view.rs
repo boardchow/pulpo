@@ -19,7 +19,7 @@ use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
 
 use crate::changes_view::tree_items;
-use crate::files::{self, Entry, Hit, Unopenable};
+use crate::files::{self, Entry, Hit, Search, Unopenable};
 use crate::keys::{FindInFile, SaveFile};
 use crate::model::Model;
 use crate::theme;
@@ -81,8 +81,8 @@ enum OnDisk {
 }
 
 enum Found {
-    Paths(Vec<String>),
-    Hits(Vec<Hit>),
+    Paths(Vec<(String, Vec<u32>)>),
+    Hits(Search),
 }
 
 impl FilesView {
@@ -425,12 +425,13 @@ impl FilesView {
             let found = found.await;
             this.update(cx, |this, cx| {
                 match found {
-                    Some(Found::Paths(paths)) => {
+                    Some(Found::Paths(found)) => {
+                        let paths: Vec<String> = found.into_iter().map(|(path, _)| path).collect();
                         let items = tree_items("", paths.iter().map(String::as_str).collect());
                         (this.matches, this.dim) = (paths, Rc::default());
                         this.set_items(items, cx);
                     }
-                    Some(Found::Hits(hits)) => this.hits = Some(hits),
+                    Some(Found::Hits(search)) => this.hits = Some(search.hits),
                     None => {}
                 }
                 cx.notify();
