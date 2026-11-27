@@ -15,6 +15,7 @@ use gpui_kit::{AnyElement, App, Bounds, MouseButton, Pixels, Role, canvas, relat
 use pulpo_server::changes::{self, Comment, Commit};
 use pulpo_server::proto::ToServer;
 
+use crate::keys::{CommentLines, FocusDiff, FocusTree};
 use crate::model::{Model, NOT_CONNECTED};
 use crate::theme;
 
@@ -24,6 +25,7 @@ const HEADER_SLACK: Pixels = px(16.);
 
 pub struct ChangesView {
     model: Entity<Model>,
+    focus: FocusHandle,
     patch: String,
     state: Entity<DiffState>,
     files: usize,
@@ -59,11 +61,20 @@ struct Draft {
 }
 
 impl ChangesView {
-    pub fn new(model: Entity<Model>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |this, _, cx| this.watch(cx)).detach();
         let state = cx.new(|cx| DiffState::new([], cx));
         let items = cx.new(|cx| TreeState::new(cx));
-        let mut this = Self { model, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, _poll: None };
+        cx.observe_in(&items, window, |this, items, _, cx| {
+            let selected = items.read(cx).selected_entry().filter(|entry| !entry.is_folder()).map(|entry| entry.item().id.clone());
+            if let Some(path) = selected.filter(|path| this.viewing.as_ref() != Some(path)) {
+                this.scroll_to(&path, cx);
+            }
+        })
+        .detach();
+        let focus = cx.focus_handle();
+        cx.on_focus(&focus, window, |this, window, cx| window.focus(&this.state.focus_handle(cx), cx)).detach();
+        let mut this = Self { model, focus, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, _poll: None };
         this.watch(cx);
         this
     }
@@ -282,7 +293,10 @@ impl ChangesView {
     }
 
     fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Draft> {
-        self.state.update(cx, |state, cx| state.set_selected_lines(None, cx));
+        self.state.update(cx, |state, cx| {
+            let last = state.selected_lines().map(|lines| DiffLineRange::new(lines.path().clone(), lines.end_side(), lines.end(), lines.end()));
+            state.set_selected_lines(last, cx);
+        });
         window.focus(&self.state.focus_handle(cx), cx);
         cx.notify();
         self.model.read(cx).current.and_then(|id| self.drafts.remove(&id))
@@ -311,6 +325,39 @@ impl ChangesView {
     fn delete(&mut self, id: u64, cx: &mut Context<Self>) {
         let list = self.comments(cx).iter().filter(|c| c.id != id).cloned().collect();
         self.send(list, cx);
+    }
+
+    fn focus_diff(&mut self, _: &FocusDiff, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(path) = self.items.read(cx).selected_entry().filter(|entry| !entry.is_folder()).map(|entry| entry.item().id.clone()) else { return cx.propagate() };
+        window.focus(&self.state.focus_handle(cx), cx);
+        self.state.update(cx, |state, cx| {
+            for side in [DiffSide::Modified, DiffSide::Original] {
+                // The kit clips a range to the lines the patch has, which finds the file's first one.
+                state.set_selected_lines(Some(DiffLineRange::new(path.clone(), side, 1, usize::MAX)), cx);
+                if let Some(first) = state.selected_lines().map(|lines| lines.start()) {
+                    state.set_selected_lines(Some(DiffLineRange::new(path.clone(), side, first, first)), cx);
+                    return state.scroll_to_line(DiffLinePosition::new(path.clone(), side, first), cx);
+                }
+            }
+        });
+    }
+
+    fn focus_tree(&mut self, _: &FocusTree, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.tree {
+            return cx.propagate();
+        }
+        if let Some(path) = self.viewing.clone() {
+            self.mark(path, cx);
+        }
+        self.items.update(cx, |tree, cx| tree.focus(window, cx));
+    }
+
+    fn comment_lines(&mut self, _: &CommentLines, window: &mut Window, cx: &mut Context<Self>) {
+        let drafting = self.draft(cx).is_some_and(|draft| draft.input.focus_handle(cx).is_focused(window));
+        match self.state.read(cx).selected_lines().filter(|_| !drafting && self.commit.is_none()) {
+            Some(range) => self.open(&range, window, cx),
+            None => cx.propagate(),
+        }
     }
 }
 
@@ -422,15 +469,22 @@ fn comment_row(comment: &Comment, in_prompt: bool, view: WeakEntity<ChangesView>
 }
 
 impl Focusable for ChangesView {
-    fn focus_handle(&self, cx: &App) -> FocusHandle {
-        self.state.focus_handle(cx)
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
     }
 }
 
 impl Render for ChangesView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = self.body(window, cx);
-        div().size_full().child(body)
+        div()
+            .size_full()
+            .track_focus(&self.focus)
+            .key_context("Changes")
+            .on_action(cx.listener(Self::focus_diff))
+            .on_action(cx.listener(Self::focus_tree))
+            .on_action(cx.listener(Self::comment_lines))
+            .child(body)
     }
 }
 
@@ -444,8 +498,12 @@ impl ChangesView {
             let view = view.clone();
             ListItem::new(ix).rounded(px(6.)).pl(px(8. + 12. * entry.depth() as f32)).pr_2().cursor_pointer().text_size(theme::text()).on_click({
                 let id = id.clone();
-                move |_, _, cx| {
-                    view.update(cx, |this, cx| this.scroll_to(&id, cx)).ok();
+                move |_, window, cx| {
+                    view.update(cx, |this, cx| {
+                        this.items.update(cx, |tree, cx| tree.focus(window, cx));
+                        this.scroll_to(&id, cx);
+                    })
+                    .ok();
                 }
             }).child(
                 h_flex()
@@ -524,7 +582,7 @@ impl ChangesView {
             let line = div().flex_shrink_0().px_3().py_1().truncate().text_size(theme::text()).text_color(cx.theme().muted_foreground).child(format!("{} {}", shown.sha, shown.subject));
             return v_flex().size_full().child(line).child(div().flex_1().min_h_0().w_full().child(diff)).into_any_element();
         }
-        let column = v_flex().size_full().p_1().child(div().flex_1().min_h_0().child(self.file_tree(cx))).children(self.commit_list(cx));
+        let column = v_flex().size_full().p_1().child(div().flex_1().min_h_0().key_context("ChangesTree").child(self.file_tree(cx))).children(self.commit_list(cx));
         h_resizable("changes-tree").child(resizable_panel().size(px(220.)).fixed().child(column)).child(resizable_panel().child(diff)).into_any_element()
     }
 
@@ -729,6 +787,7 @@ pub(crate) mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
+            crate::keys::bind(cx);
         });
         let workspaces = roots.iter().enumerate().map(|(ix, root)| ws(ix as u64 + 1, root.to_str().unwrap())).collect();
         let (link, sent) = client::recorder();
@@ -1058,6 +1117,82 @@ pub(crate) mod tests {
             window.render_frame(cx);
         });
         assert_eq!(view.read_with(cx, |view, cx| view.items.read(cx).selected_item().map(|item| item.id.to_string())).as_deref(), Some("c.txt"));
+    }
+
+    fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
+        act(cx, handle, |window, cx| window.press(key, cx));
+    }
+
+    fn viewing(cx: &mut TestAppContext, view: &Entity<ChangesView>) -> Option<String> {
+        view.read_with(cx, |view, _| view.viewing.as_ref().map(|path| path.to_string()))
+    }
+
+    fn diff_focused(cx: &mut TestAppContext, handle: AnyWindowHandle, view: &Entity<ChangesView>) -> bool {
+        cx.update_window(handle, |_, window, cx| view.read(cx).state.focus_handle(cx).is_focused(window)).unwrap()
+    }
+
+    fn tree_focused(cx: &mut TestAppContext, handle: AnyWindowHandle) -> bool {
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.context_stack().last().is_some_and(|context| context.contains("Tree"))
+        })
+        .unwrap()
+    }
+
+    fn with_tree(cx: &mut TestAppContext, handle: AnyWindowHandle, view: &Entity<ChangesView>) {
+        cx.update(|cx| view.update(cx, |view, cx| view.set_tree(true, false, cx)));
+        act(cx, handle, |window, cx| window.render_frame(cx));
+    }
+
+    #[gpui_kit::test]
+    fn arrows_in_the_tree_scroll_the_diff_and_enter_moves_into_it(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        for name in ["c.txt", "d.txt"] {
+            std::fs::write(repo.join(name), (0..60).map(|n| format!("{name} {n}\n")).collect::<String>()).unwrap();
+        }
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        with_tree(cx, handle, &view);
+        act(cx, handle, |window, cx| {
+            let row = window.within("entries").find_all(0usize)[0].bounds().center();
+            window.drag(row, row, cx);
+        });
+        press(cx, handle, "down");
+        assert_eq!(viewing(cx, &view).as_deref(), Some("b.txt"));
+        press(cx, handle, "enter");
+        assert!(diff_focused(cx, handle, &view));
+        assert_eq!(view.read_with(cx, |v, cx| v.state.read(cx).selected_lines()), Some(DiffLineRange::new("b.txt", DiffSide::Modified, 1, 1)));
+        press(cx, handle, "escape");
+        assert!(tree_focused(cx, handle));
+    }
+
+    #[gpui_kit::test]
+    fn shift_arrows_and_enter_comment_on_lines(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, _, view, sent) = open(cx, &[&repo]);
+        with_tree(cx, handle, &view);
+        act(cx, handle, |window, _| window.activate_window());
+        act(cx, handle, |window, cx| {
+            window.focus(&view.focus_handle(cx), cx);
+            window.render_frame(cx);
+        });
+        for key in ["down", "down", "down", "shift-down", "enter"] {
+            press(cx, handle, key);
+        }
+        act(cx, handle, |window, cx| window.input("These", cx));
+        press(cx, handle, "enter");
+        assert_eq!(lines(&sent_comments(&sent)), Some((2, 3)));
+    }
+
+    #[gpui_kit::test]
+    fn esc_drops_a_draft_and_stays_in_the_diff(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        with_tree(cx, handle, &view);
+        draft_on(cx, handle, &view, 2, 3);
+        press(cx, handle, "escape");
+        assert_eq!(draft_text(cx, &view), None);
+        assert!(diff_focused(cx, handle, &view));
+        assert_eq!(view.read_with(cx, |v, cx| v.state.read(cx).selected_lines()), Some(DiffLineRange::new("a.txt", DiffSide::Modified, 3, 3)));
     }
 
     #[gpui_kit::test]
