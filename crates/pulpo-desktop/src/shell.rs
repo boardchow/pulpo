@@ -1,4 +1,5 @@
 use std::path::PathBuf;
+use std::rc::{Rc, Weak};
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::tooltip::Tooltip;
@@ -6,7 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, TitleBar, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{Action, AnyElement, AnyView, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, ScrollHandle, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px};
+use gpui_kit::{Action, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, ScrollHandle, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px};
 use pulpo_server::proto::{ChatStatus, TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
@@ -57,6 +58,7 @@ pub struct Shell {
     chat: Entity<ChatView>,
     changes: Option<Entity<ChangesView>>,
     files: Option<Entity<FilesView>>,
+    asking: Weak<()>,
 }
 
 impl Shell {
@@ -103,6 +105,7 @@ impl Shell {
             chat,
             changes: None,
             files: None,
+            asking: Weak::new(),
         };
         this.refresh_has_log(cx);
         this.watch_branch(cx);
@@ -314,14 +317,20 @@ impl Shell {
         }
     }
 
-    fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn asks_before_quit(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
         let modified = self.files.as_ref().map_or(0, |files| files.read(cx).modified_files());
         if modified == 0 {
-            cx.propagate();
-            return;
+            return false;
         }
+        if self.asking.upgrade().is_some() {
+            return true;
+        }
+        let open = Rc::new(());
+        self.asking = Rc::downgrade(&open);
         let text: SharedString = if modified == 1 { "1 file has unsaved changes.".into() } else { format!("{modified} files have unsaved changes.").into() };
         window.open_dialog(cx, move |dialog, _, cx| {
+            // The dialog keeps `open` alive, so `asking` tells whether it still shows.
+            let _ = &open;
             dialog
                 .title(crate::theme::dialog_title("Quit with unsaved changes?"))
                 .centered()
@@ -336,6 +345,7 @@ impl Shell {
                         .child(DialogAction::new().child(Button::new("quit-confirm").cursor_pointer().danger().label("Quit"))),
                 )
         });
+        true
     }
 
     fn change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Model)) {
@@ -344,6 +354,21 @@ impl Shell {
             cx.notify();
         });
     }
+}
+
+pub fn ask_before_quitting(handle: AnyWindowHandle, shell: Entity<Shell>, cx: &mut App) {
+    let asks = move |window: &mut Window, cx: &mut App| shell.update(cx, |shell, cx| shell.asks_before_quit(window, cx));
+    let closing = asks.clone();
+    handle.update(cx, |_, window, cx| window.on_window_should_close(cx, move |window, cx| !closing(window, cx))).ok();
+    // A key's action runs inside the window's update, where the window can't be updated again.
+    cx.on_action(move |_: &Quit, cx| {
+        let asks = asks.clone();
+        cx.defer(move |cx| {
+            if !handle.update(cx, |_, window, cx| asks(window, cx)).unwrap_or(false) {
+                cx.quit();
+            }
+        });
+    });
 }
 
 impl Focusable for Shell {
@@ -705,7 +730,6 @@ impl Render for Shell {
                     files.update(cx, |files, cx| files.focus_filter(window, cx));
                 }
             }))
-            .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
             .on_action(cx.listener(|this, _: &ShowTerminal, window, cx| {
                 this.show_tab(TERMINAL, cx);
                 this.show_terminal(None, window, cx);
@@ -1240,6 +1264,7 @@ mod tests {
     fn files_root(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle, shell: &Entity<Shell>) {
         let root = layout::scratch("shell-files");
         std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        std::fs::write(root.join("b.txt"), "two\n").unwrap();
         let model = shell.read_with(cx, |shell, _| shell.model.clone());
         cx.update(|cx| {
             model.update(cx, |m, cx| {
@@ -1288,12 +1313,9 @@ mod tests {
         assert!(cx.update_window(handle, |_, window, cx| shell.focus_handle(cx).is_focused(window)).unwrap());
     }
 
-    #[gpui_kit::test]
-    fn quit_asks_while_a_file_has_unsaved_changes(cx: &mut TestAppContext) {
+    fn edit_a_file(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<Shell>) {
         let (handle, shell) = open(cx, |_| Phase::Ready, None);
-        let quit = std::rc::Rc::new(std::cell::Cell::new(false));
-        let quits = quit.clone();
-        cx.update(|cx| _ = cx.on_action(move |_: &crate::keys::Quit, _| quits.set(true)));
+        cx.update(|cx| ask_before_quitting(handle, shell.clone(), cx));
         files_root(cx, handle, &shell);
         act(cx, handle, |window, cx| window.click("tab-files", cx));
         act(cx, handle, |window, cx| {
@@ -1301,15 +1323,52 @@ mod tests {
             window.drag(at, at, cx);
         });
         act(cx, handle, |window, cx| window.input("x", cx));
-        act(cx, handle, |window, cx| window.dispatch_action(Box::new(crate::keys::Quit), cx));
-        assert!(act(cx, handle, |window, cx| window.has_active_dialog(cx)));
-        assert_eq!(act(cx, handle, |window, _| window.find("quit-body").label().map(String::from)).as_deref(), Some("1 file has unsaved changes."));
-        assert!(!quit.get(), "the dialog stops the quit");
+        (handle, shell)
+    }
+
+    fn quit_dialogs(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle) -> Vec<String> {
+        act(cx, handle, |window, _| window.find_all("quit-body").iter().map(|body| body.label().unwrap_or_default().to_string()).collect())
+    }
+
+    #[gpui_kit::test]
+    fn quit_asks_while_a_file_has_unsaved_changes(cx: &mut TestAppContext) {
+        let (handle, shell) = edit_a_file(cx);
+        let quit = |cx: &mut TestAppContext| act(cx, handle, |window, cx| window.dispatch_action(Box::new(crate::keys::Quit), cx));
+        quit(cx);
+        assert_eq!(quit_dialogs(cx, handle), ["1 file has unsaved changes."]);
+        quit(cx);
+        assert_eq!(quit_dialogs(cx, handle).len(), 1, "a second Quit stacks nothing");
+        act(cx, handle, |window, cx| window.click("quit-cancel", cx));
+        quit(cx);
+        assert_eq!(quit_dialogs(cx, handle).len(), 1, "asks again once dismissed");
         act(cx, handle, |window, cx| window.click("quit-cancel", cx));
         act(cx, handle, |window, cx| window.dispatch_action(Box::new(crate::keys::SaveFile), cx));
+        quit(cx);
+        assert!(quit_dialogs(cx, handle).is_empty());
+        assert!(!cx.update_window(handle, |_, window, cx| shell.update(cx, |shell, cx| shell.asks_before_quit(window, cx))).unwrap(), "nothing unsaved, nothing asked");
+    }
+
+    #[gpui_kit::test]
+    fn quit_asks_from_inside_another_dialog(cx: &mut TestAppContext) {
+        let (handle, _) = edit_a_file(cx);
+        act(cx, handle, |window, cx| {
+            let at = window.find_by_label("b.txt").bounds().center();
+            window.drag(at, at, cx);
+        });
+        assert!(act(cx, handle, |window, _| window.try_find("files-unsaved-cancel").is_some()));
         act(cx, handle, |window, cx| window.dispatch_action(Box::new(crate::keys::Quit), cx));
-        assert!(!act(cx, handle, |window, cx| window.has_active_dialog(cx)));
-        assert!(quit.get(), "nothing unsaved, nothing asked");
+        assert_eq!(quit_dialogs(cx, handle).len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn closing_the_window_asks_while_a_file_has_unsaved_changes(cx: &mut TestAppContext) {
+        let (handle, _) = edit_a_file(cx);
+        let mut window = gpui_kit::VisualTestContext::from_window(handle, cx);
+        assert!(!window.simulate_close());
+        assert_eq!(quit_dialogs(cx, handle).len(), 1);
+        act(cx, handle, |window, cx| window.click("quit-cancel", cx));
+        act(cx, handle, |window, cx| window.dispatch_action(Box::new(crate::keys::SaveFile), cx));
+        assert!(window.simulate_close());
     }
 
     #[gpui_kit::test]

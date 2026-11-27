@@ -38,7 +38,6 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("shift-tab", NoAction, Some("Terminal")),
     ]);
     cx.bind_keys(DIGITS.iter().enumerate().map(|(n, key)| KeyBinding::new(key, SelectWorkspace(n), None)));
-    cx.on_action(|_: &Quit, cx| cx.quit());
     cx.set_menus(vec![
         Menu { name: "Pulpo".into(), items: vec![MenuItem::action("Quit", Quit)], disabled: false },
         Menu {

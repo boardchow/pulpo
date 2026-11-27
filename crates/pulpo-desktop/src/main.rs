@@ -91,7 +91,7 @@ fn gui() {
             titlebar: Some(TitlebarOptions { traffic_light_position: Some(point(px(14.), (theme::pane_header() - px(16.)) / 2.)), ..TitleBar::title_bar_options() }),
             ..TitleBar::window_options()
         };
-        gpui_kit::open_window(options, cx, |window, cx| {
+        let (handle, shell) = gpui_kit::open_window(options, cx, |window, cx| {
             let model = cx.new(|cx| {
                 let built = std::env::current_exe().map_or(0, |exe| server::built(&exe));
                 let mut model = Model { workspaces: vec![], current: layout::load().current, link: None, connected: false, upgraded: false, built, pending: None, ..Default::default() };
@@ -103,6 +103,7 @@ fn gui() {
             shell
         })
         .expect("the window opens");
+        shell::ask_before_quitting(handle, shell, cx);
         cx.activate(true);
     });
 }
