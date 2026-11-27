@@ -1,5 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
-use std::fs;
+use std::{fs, io};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -7,11 +7,12 @@ use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::button::Button;
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, Position};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
-use gpui_kit::component::{ActiveTheme as _, Icon, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, div, px};
 
@@ -38,6 +39,7 @@ pub struct FilesView {
     cancel: Arc<AtomicBool>,
     _search: Option<Task<()>>,
     _open: Option<Task<()>>,
+    _save: Option<Task<()>>,
     _poll: Option<Task<()>>,
     _subscriptions: [Subscription; 3],
 }
@@ -57,6 +59,14 @@ struct OpenFile {
     modified: bool,
     on_disk: Option<OnDisk>,
     _change: Subscription,
+}
+
+struct Opening {
+    id: u64,
+    path: String,
+    line: Option<usize>,
+    stamp: Option<(SystemTime, u64)>,
+    text: String,
 }
 
 enum OnDisk {
@@ -87,7 +97,7 @@ impl FilesView {
                 _ => {}
             }),
         ];
-        let mut this = Self { model, focus: cx.focus_handle(), filter, items, folders: HashMap::new(), shown: None, note: None, dim: Rc::default(), files: Arc::default(), matches: vec![], hits: None, cancel: Arc::default(), _search: None, _open: None, _poll: None, _subscriptions };
+        let mut this = Self { model, focus: cx.focus_handle(), filter, items, folders: HashMap::new(), shown: None, note: None, dim: Rc::default(), files: Arc::default(), matches: vec![], hits: None, cancel: Arc::default(), _search: None, _open: None, _save: None, _poll: None, _subscriptions };
         this.watch(window, cx);
         this
     }
@@ -127,7 +137,6 @@ impl FilesView {
     }
 
     fn show(&mut self, id: u64, path: String, line: Option<usize>, stamp: Option<(SystemTime, u64)>, text: Result<String, Unopenable>, window: &mut Window, cx: &mut Context<Self>) {
-        cx.notify();
         let text = match text {
             Ok(text) => text,
             Err(why) => {
@@ -136,20 +145,55 @@ impl FilesView {
                     Unopenable::TooLarge(len) => format!("Too large to open ({:.1} MB)", len as f64 / (1 << 20) as f64).into(),
                     Unopenable::Unreadable(error) => error.into(),
                 });
+                cx.notify();
                 return;
             }
         };
+        let opening = Opening { id, path, line, stamp, text };
+        match self.folders.get(&id).and_then(|folder| folder.open.as_ref()).filter(|open| open.modified) {
+            Some(open) => self.ask(&open.path, opening, window, cx),
+            None => self.install(&opening, window, cx),
+        }
+    }
+
+    fn ask(&self, name: &str, opening: Opening, window: &mut Window, cx: &mut Context<Self>) {
+        let title = format!("Save changes to {}?", Path::new(name).file_name().unwrap_or_default().to_string_lossy());
+        let (view, opening) = (cx.entity().downgrade(), Rc::new(opening));
+        window.open_dialog(cx, move |dialog, _, _| {
+            let (save, discard) = ((view.clone(), opening.clone()), (view.clone(), opening.clone()));
+            dialog
+                .title(theme::dialog_title(title.clone()))
+                .centered()
+                .on_ok(move |_, window, cx| {
+                    save.0.update(cx, |this, cx| this.write(Some(save.1.clone()), window, cx)).ok();
+                    true
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().child(Button::new("files-unsaved-cancel").cursor_pointer().label("Cancel")))
+                        .child(Button::new("files-unsaved-discard").cursor_pointer().label("Don't save").on_click(move |_, window, cx| {
+                            window.close_dialog(cx);
+                            discard.0.update(cx, |this, cx| this.install(&discard.1, window, cx)).ok();
+                        }))
+                        .child(DialogAction::new().child(Button::new("files-unsaved-save").cursor_pointer().primary().label("Save"))),
+                )
+        });
+    }
+
+    fn install(&mut self, opening: &Opening, window: &mut Window, cx: &mut Context<Self>) {
+        let (id, text) = (opening.id, opening.text.clone());
         let Some(folder) = self.folders.get_mut(&id) else { return };
-        let state = cx.new(|cx| EditorState::new(window, cx).language(language(&path)).soft_wrap(false).default_value(text.clone()));
-        state.update(cx, |state, cx| state.set_cursor_position(Position::new(line.unwrap_or(0) as u32, 0), window, cx));
+        let state = cx.new(|cx| EditorState::new(window, cx).language(language(&opening.path)).soft_wrap(false).default_value(text.clone()));
+        state.update(cx, |state, cx| state.set_cursor_position(Position::new(opening.line.unwrap_or(0) as u32, 0), window, cx));
         let _change = cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
             if let (InputEvent::Change, Some(open)) = (event, this.folders.get_mut(&id).and_then(|folder| folder.open.as_mut())) {
                 open.modified = state.read(cx).value() != open.saved.as_str();
                 cx.notify();
             }
         });
-        folder.open = Some(OpenFile { path, state, saved: text, stamp, modified: false, on_disk: None, _change });
+        folder.open = Some(OpenFile { path: opening.path.clone(), state, saved: text, stamp: opening.stamp, modified: false, on_disk: None, _change });
         self.note = None;
+        cx.notify();
     }
 
     fn follow(&mut self, id: u64, path: String, now: Option<(SystemTime, u64)>, text: Option<Result<String, Unopenable>>, window: &mut Window, cx: &mut Context<Self>) {
@@ -174,15 +218,38 @@ impl FilesView {
         cx.notify();
     }
 
-    fn save(&mut self, _: &SaveFile, _: &mut Window, cx: &mut Context<Self>) {
-        let Some(folder) = self.shown.and_then(|id| self.folders.get_mut(&id)) else { return };
-        let Some(open) = folder.open.as_mut() else { return };
-        let (path, text) = (folder.root.join(&open.path), open.state.read(cx).value().to_string());
-        match fs::write(&path, &text) {
-            Ok(()) => (open.saved, open.stamp, open.modified, open.on_disk) = (text, stamp(&path), false, None),
+    fn save(&mut self, _: &SaveFile, window: &mut Window, cx: &mut Context<Self>) {
+        self.write(None, window, cx);
+    }
+
+    fn write(&mut self, then: Option<Rc<Opening>>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, folder)) = self.shown.and_then(|id| Some((id, self.folders.get(&id)?))) else { return };
+        let Some(open) = &folder.open else { return };
+        let (path, full, text) = (open.path.clone(), folder.root.join(&open.path), open.state.read(cx).value().to_string());
+        let previous = self._save.take();
+        self._save = Some(cx.spawn_in(window, async move |this, cx| {
+            if let Some(previous) = previous {
+                previous.await;
+            }
+            let written = text.clone();
+            let result = cx.background_spawn(async move { fs::write(&full, written).map(|()| stamp(&full)) }).await;
+            this.update_in(cx, |this, window, cx| this.saved(id, path, text, result, then, window, cx)).ok();
+        }));
+    }
+
+    fn saved(&mut self, id: u64, path: String, text: String, result: io::Result<Option<(SystemTime, u64)>>, then: Option<Rc<Opening>>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(open) = self.folders.get_mut(&id).and_then(|folder| folder.open.as_mut()).filter(|open| open.path == path) else { return };
+        cx.notify();
+        match result {
+            Ok(stamp) => {
+                open.modified = open.state.read(cx).value() != text.as_str();
+                (open.saved, open.stamp, open.on_disk) = (text, stamp, None);
+                if let Some(then) = then {
+                    self.install(&then, window, cx);
+                }
+            }
             Err(error) => open.on_disk = Some(OnDisk::Failed(error.to_string().into())),
         }
-        cx.notify();
     }
 
     fn find(&mut self, _: &FindInFile, window: &mut Window, cx: &mut Context<Self>) {
@@ -829,5 +896,32 @@ mod tests {
         }
         assert_eq!(editor(cx, handle, &view).as_deref(), Some("xone\n"));
         assert_eq!(view.read_with(cx, |view, _| view.modified_files()), 1);
+    }
+
+    #[gpui_kit::test]
+    fn opening_another_file_with_unsaved_edits_asks(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", "one\n"), ("b.txt", "two\n")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        let open_path = |cx: &mut TestAppContext| view.read_with(cx, |view, _| view.open_file().unwrap().path.clone());
+        let disk = |name| std::fs::read_to_string(root.join(name)).unwrap();
+        let answer = |cx: &mut TestAppContext, button| {
+            click_row(cx, handle, "b.txt");
+            act(cx, handle, |window, cx| window.render_frame(cx));
+            act(cx, handle, |window, cx| window.click(button, cx));
+        };
+        click_row(cx, handle, "a.txt");
+        type_text(cx, handle, "x");
+
+        answer(cx, "files-unsaved-cancel");
+        assert_eq!((open_path(cx).as_str(), editor(cx, handle, &view).as_deref(), disk("a.txt").as_str()), ("a.txt", Some("xone\n"), "one\n"));
+
+        answer(cx, "files-unsaved-discard");
+        assert_eq!((open_path(cx).as_str(), editor(cx, handle, &view).as_deref(), disk("a.txt").as_str()), ("b.txt", Some("two\n"), "one\n"));
+
+        click_row(cx, handle, "a.txt");
+        type_text(cx, handle, "y");
+        answer(cx, "files-unsaved-save");
+        assert_eq!((open_path(cx).as_str(), editor(cx, handle, &view).as_deref(), disk("a.txt").as_str()), ("b.txt", Some("two\n"), "yone\n"));
+        assert_eq!(view.read_with(cx, |view, _| view.modified_files()), 0);
     }
 }
