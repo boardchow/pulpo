@@ -410,8 +410,10 @@ What the build decided:
 - A refresh keeps the line under the pointer in view instead of the exact scroll offset, since `DiffState`
   does not expose its offset. The tree finds the file at the top from where file headers are drawn each frame
   (a header that vanished went past the nearer edge).
-- The + lives in the kit's gutter marker column, between the line numbers and the code, since the kit's own
-  add button sits over the code.
+- The + lives in the kit's gutter marker column, moved before the line numbers and kept even without markers by
+  a small local patch of gpui-kit's components (`vendor/gpui-component`), since the kit's own add button sits
+  over the code. Files are listed in the tree's order, folders first. Saving a comment in the expanded panel
+  keeps the panel and its focus.
 - A drag from deleted into added lines comments on the added side, from the line that replaced the first
   deleted one.
 - The file tree folds a folder that holds only one folder into one row, as Pulpo's TUI does. Its state is

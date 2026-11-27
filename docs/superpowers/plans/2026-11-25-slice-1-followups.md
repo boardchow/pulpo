@@ -60,6 +60,7 @@ Deferred minor items from the slice 4 reviews (changes).
 - Changes: names git still quotes (`"`, `\`, control characters) and non-UTF-8 paths have no sides, so their comments read outdated.
 - Changes: comments arriving while the workspace registry is unreadable are dropped silently; no test for comments of an unknown workspace.
 - Changes: a stale list sent by the follow between a save and its echo can drop the saved comment; Enter pressed twice before the echo sends the comments twice.
-- Changes: a stray click on code replaces a typed draft, and code lines show no pointer though they are clickable; a draft dropped on a workspace switch leaves the diff's selected lines set.
 - Changes: a workspace switch shows "No changes" briefly; the connectivity guard keys on the link only.
 - Changes tests missing for: the follow skip, the echo not triggering another send, a subfolder untracked file; the collapsed-file assertion in the unchanged-patch test proves nothing; the binary and UTF-8 test discards the follow result.
+- gpui-kit: ask upstream for a diff marker lane before the line numbers that stays without markers, then drop `vendor/gpui-component` and the `[patch.crates-io]` entry.
+- Changes: the tree can mark the wrong file after a jump into the middle of a long file with no header on screen (scrollbar track click, a refresh anchor, next change) until the next header shows.

@@ -185,9 +185,9 @@ impl Shell {
 
     /// The expanded panel has room for the tree, so it always shows there.
     fn show_tree(&self, cx: &mut App) {
-        let shown = self.layout.tree || self.layout.panel == Panel::Expanded;
+        let expanded = self.layout.panel == Panel::Expanded;
         if let Some(changes) = &self.changes {
-            changes.update(cx, |changes, cx| changes.set_tree(shown, cx));
+            changes.update(cx, |changes, cx| changes.set_tree(self.layout.tree || expanded, expanded, cx));
         }
     }
 

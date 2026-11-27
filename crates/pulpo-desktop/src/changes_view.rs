@@ -11,7 +11,7 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::tree::{TreeItem, TreeState, tree};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, Bounds, MouseButton, Pixels, canvas, MouseDownEvent, MouseMoveEvent, MouseUpEvent, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, Bounds, MouseButton, Pixels, Role, canvas, MouseMoveEvent, MouseUpEvent, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
 use pulpo_server::changes::{self, Comment};
 use pulpo_server::proto::ToServer;
 
@@ -19,6 +19,8 @@ use crate::model::{Model, NOT_CONNECTED};
 use crate::theme;
 
 const CHANGES_POLL: Duration = Duration::from_secs(2);
+/// How far below its row's top a header's content is drawn.
+const HEADER_SLACK: Pixels = px(16.);
 
 pub struct ChangesView {
     model: Entity<Model>,
@@ -37,7 +39,8 @@ pub struct ChangesView {
     followed: Vec<Comment>,
     /// Where a press on the add button started: a drag from it comments on a range.
     pressed: Option<DiffLinePosition>,
-    on_add: bool,
+    /// Saving a comment hands the keys to the composer, except in the expanded panel, which hides it.
+    expanded: bool,
     _poll: Option<Task<()>>,
 }
 
@@ -53,7 +56,7 @@ impl ChangesView {
         cx.observe(&model, |this, _, cx| this.watch(cx)).detach();
         let state = cx.new(|cx| DiffState::new([], cx));
         let items = cx.new(|cx| TreeState::new(cx));
-        let mut this = Self { model, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, headers: Rc::default(), root: None, drafts: HashMap::new(), followed: vec![], pressed: None, on_add: false, _poll: None };
+        let mut this = Self { model, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, headers: Rc::default(), root: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, _poll: None };
         this.watch(cx);
         this
     }
@@ -71,8 +74,8 @@ impl ChangesView {
         m.current.and_then(|id| m.comments.get(&id)).map_or(&[], Vec::as_slice)
     }
 
-    pub fn set_tree(&mut self, tree: bool, cx: &mut Context<Self>) {
-        self.tree = tree;
+    pub fn set_tree(&mut self, tree: bool, expanded: bool, cx: &mut Context<Self>) {
+        (self.tree, self.expanded) = (tree, expanded);
         cx.notify();
     }
 
@@ -210,12 +213,12 @@ impl ChangesView {
         self.edit(Comment { id: 0, path: range.path().to_string(), deleted: side == DiffSide::Original, first, last, text: String::new(), code, outdated: false }, window, cx);
     }
 
-    /// Only Esc drops a draft with text in it.
     fn dragged(&self) -> Option<DiffLineRange> {
-        let (from, to) = (self.pressed.as_ref().filter(|_| self.on_add)?, self.hovered.as_ref()?);
+        let (from, to) = (self.pressed.as_ref()?, self.hovered.as_ref()?);
         (from.path() == to.path()).then(|| DiffLineRange::new(from.path().clone(), from.side(), from.line(), to.line()).with_end_side(to.side()))
     }
 
+    /// Only Esc drops a draft with text in it.
     fn keeps_draft(&self, window: &mut Window, cx: &mut App) -> bool {
         let Some(input) = self.draft(cx).map(|draft| draft.input.clone()).filter(|input| !input.read(cx).value().trim().is_empty()) else { return false };
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -263,7 +266,9 @@ impl ChangesView {
             None => list.push(Comment { id: list.iter().map(|c| c.id).max().unwrap_or(0) + 1, text, ..comment }),
         }
         self.send(list, cx);
-        window.dispatch_action(Box::new(crate::keys::FocusComposer), cx);
+        if !self.expanded {
+            window.dispatch_action(Box::new(crate::keys::FocusComposer), cx);
+        }
     }
 
     fn delete(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -316,7 +321,7 @@ fn file_at_top(order: &[SharedString], drawn: &[(SharedString, Pixels)], before:
     let went_up = gone.clone().filter(|(_, y)| *y < middle).map(|(path, _)| (path.clone(), view.top()));
     let went_down = gone.filter(|(_, y)| *y >= middle).map(|(path, _)| (path.clone(), view.bottom()));
     let headers: Vec<_> = drawn.iter().cloned().chain(went_up).chain(went_down).collect();
-    let above = headers.iter().filter(|(_, y)| *y <= view.top() + px(1.)).filter_map(|(path, _)| index(path)).max();
+    let above = headers.iter().filter(|(_, y)| *y <= view.top() + HEADER_SLACK).filter_map(|(path, _)| index(path)).max();
     let below = headers.iter().filter_map(|(path, _)| index(path)).min();
     above.or(below.map(|ix| ix.saturating_sub(1))).and_then(|ix| order.get(ix).cloned())
 }
@@ -480,11 +485,15 @@ impl ChangesView {
             .gutter_markers(self.hovered.iter().map(|line| DiffGutterMarker::new("add-comment", line.clone())))
             .render_gutter_marker({
                 let view = hover_view.clone();
-                move |_, _, cx| {
-                    let view = view.clone();
+                move |marker, _, cx| {
+                    let (view, line) = (view.clone(), marker.position().clone());
                     div()
                         .id("add-comment")
                         .test_support()
+                        .role(Role::Button)
+                        .aria_label(format!("Comment on line {}", line.line()))
+                        .opacity(0.)
+                        .group_hover("diff-line", |style| style.opacity(1.))
                         .size(px(16.))
                         .flex()
                         .items_center()
@@ -495,11 +504,11 @@ impl ChangesView {
                         .text_color(cx.theme().primary_foreground)
                         .child(Icon::new(IconName::Plus).size(px(12.)))
                         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                            view.update(cx, |this, _| this.on_add = true).ok();
+                            view.update(cx, |this, _| this.pressed = Some(line.clone())).ok();
                         })
                 }
             })
-            // A row reports leaving after the next one reports entering, and a pressed row stops reporting; only leaving the diff clears it.
+            // A row reports leaving after the next one reports entering, and a pressed row stops reporting, so a leave never clears it.
             .on_line_hover(move |line, _, cx| {
                 if let Some(line) = line {
                     hover_view
@@ -521,28 +530,21 @@ impl ChangesView {
             .id("changes-diff")
             .relative()
             .size_full()
-            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
-                if !hovered && !this.on_add {
-                    this.hovered = None;
-                    cx.notify();
-                }
-            }))
             .child(canvas(move |bounds, _, _| top.set(bounds), |_, _, _, _| {}).absolute().size_full())
-            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
-                if event.button == MouseButton::Left {
-                    (this.pressed, this.on_add) = (this.hovered.clone(), false);
-                }
-            }))
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if let Some(range) = this.dragged().filter(|_| event.pressed_button == Some(MouseButton::Left)) {
                     this.state.update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
                 }
             }))
             .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, window, cx| {
-                let range = this.dragged();
-                (this.pressed, this.on_add) = (None, false);
-                if let Some(range) = range {
+                if let Some(range) = this.dragged() {
+                    this.pressed = None;
                     this.open(&range, window, cx);
+                }
+            }))
+            .on_mouse_up_out(MouseButton::Left, cx.listener(|this, _, _, cx| {
+                if this.pressed.take().is_some() {
+                    this.state.update(cx, |state, cx| state.set_selected_lines(None, cx));
                 }
             }))
             .child(diff)
@@ -795,6 +797,34 @@ pub(crate) mod tests {
     fn a_click_on_the_add_button_comments_on_its_line(cx: &mut TestAppContext) {
         let (_, sent) = drag_and_comment(cx, (None, 95.), 95.);
         assert_eq!(lines(&sent), Some((3, 3)), "{sent:?}");
+    }
+
+    #[gpui_kit::test]
+    fn a_drag_released_outside_the_diff_opens_nothing_later(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        let drag = |cx: &mut TestAppContext, x: f32, from: f32, to: (f32, f32)| act(cx, handle, |window, cx| window.drag(gpui_kit::point(px(x), px(from)), gpui_kit::point(px(to.0), px(to.1)), cx));
+        drag(cx, 300., 38., (300., 38.));
+        let x = cx.update_window(handle, |_, window, _| f32::from(window.find("add-comment").bounds().center().x)).unwrap();
+        drag(cx, x, 38., (x, 2000.));
+        assert_eq!(draft_text(cx, &view), None);
+        drag(cx, 300., 38., (300., 95.));
+        assert_eq!(draft_text(cx, &view), None, "the drag released outside doesn't linger");
+    }
+
+    #[gpui_kit::test]
+    fn a_tree_click_marks_that_file(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        for name in ["c.txt", "d.txt"] {
+            std::fs::write(repo.join(name), (0..60).map(|n| format!("{name} {n}\n")).collect::<String>()).unwrap();
+        }
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        act(cx, handle, |window, cx| {
+            view.update(cx, |view, cx| view.scroll_to("c.txt", cx));
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        assert_eq!(view.read_with(cx, |view, cx| view.items.read(cx).selected_item().map(|item| item.id.to_string())).as_deref(), Some("c.txt"));
     }
 
     #[gpui_kit::test]
