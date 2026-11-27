@@ -24,7 +24,7 @@ use std::process::ExitCode;
 
 use gpui_kit::assets::icon_assets;
 use gpui_kit::component::TitleBar;
-use gpui_kit::{AppContext as _, AssetSource, Focusable as _, Bounds, QuitMode, SharedString, Size, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
+use gpui_kit::{AnyWindowHandle, App, AppContext as _, AssetSource, Entity, Focusable as _, Bounds, QuitMode, SharedString, Size, TitlebarOptions, WindowBounds, WindowOptions, point, px, size};
 use pulpo_server::{server, workspaces};
 
 use crate::model::Model;
@@ -98,6 +98,7 @@ fn gui() {
                 model.connect(window, cx);
                 model
             });
+            on_notification_click(model.clone(), window.window_handle(), cx);
             let shell = cx.new(|cx| Shell::new(model, cx));
             window.focus(&shell.focus_handle(cx), cx);
             shell
@@ -105,5 +106,15 @@ fn gui() {
         .expect("the window opens");
         shell::ask_before_quitting(handle, shell, cx);
         cx.activate(true);
+    });
+}
+
+fn on_notification_click(model: Entity<Model>, handle: AnyWindowHandle, cx: &mut App) {
+    cx.on_system_notification_response(move |response, cx| {
+        let id = response.tag.strip_prefix("workspace-").and_then(|id| id.parse().ok());
+        let Some(id) = id.filter(|id| model.read(cx).workspaces.iter().any(|w| w.id == *id)) else { return };
+        sidebar::select(&model, id, cx);
+        cx.activate(true);
+        handle.update(cx, |_, window, _| window.activate_window()).ok();
     });
 }

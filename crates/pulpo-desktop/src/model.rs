@@ -1,10 +1,10 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
-use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, Window};
+use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, SystemNotification, Window};
 use pulpo_server::changes::Comment;
 use pulpo_server::client::{self, Event, Link};
 use pulpo_server::proto::{ChatInfo, ChatStatus, TermInfo, ToClient, ToServer};
@@ -47,6 +47,7 @@ pub struct Model {
     pub skipped: usize,
     /// None until this connection asks for a chat; Some(None) asks for none.
     pub shown_chat: Option<Option<u64>>,
+    pub notified: HashMap<u64, Instant>,
 }
 
 impl EventEmitter<Change> for Model {}
@@ -92,6 +93,7 @@ impl Model {
         match event {
             Event::Message(ToClient::Hello { protocol, exe, built, .. }) => {
                 self.connected = true;
+                self.chats.clear();
                 if let Ok(mine) = std::env::current_exe() {
                     if !self.upgraded && upgrade::should_upgrade(&exe, built, protocol, &mine, self.built) {
                         self.upgraded = true;
@@ -148,6 +150,17 @@ impl Model {
                 }
             }
             Event::Message(ToClient::Chats { list, .. }) => {
+                let active = window.is_window_active();
+                for chat in &list {
+                    let body = match chat.status {
+                        ChatStatus::Waiting => format!("{} is waiting for your permission", chat.agent),
+                        ChatStatus::ToRead => format!("{} finished", chat.agent),
+                        _ => continue,
+                    };
+                    if self.chats.iter().any(|old| old.workspace == chat.workspace && old.status != chat.status) {
+                        self.notify(chat.workspace, body, active, cx);
+                    }
+                }
                 self.chats = list;
                 self.track_attention();
             }
@@ -212,6 +225,18 @@ impl Model {
         }
     }
 
+    fn notify(&mut self, workspace: u64, body: String, active: bool, cx: &App) {
+        let recent = self.notified.get(&workspace).is_some_and(|at| at.elapsed() < Duration::from_secs(10));
+        let Some(ws) = self.workspaces.iter().find(|w| w.id == workspace).filter(|_| !active && !recent) else { return };
+        cx.show_system_notification(SystemNotification { tag: format!("workspace-{workspace}").into(), title: self.title(ws).into(), body: body.into(), actions: vec![] });
+        self.notified.insert(workspace, Instant::now());
+    }
+
+    pub fn title(&self, ws: &Workspace) -> String {
+        let repo = crate::sidebar::repo_name(&ws.repo);
+        if self.workspaces.iter().any(|w| w.repo != ws.repo) && repo != ws.label { format!("{repo} / {}", ws.label) } else { ws.label.clone() }
+    }
+
     pub fn send(&self, message: &ToServer) {
         if let Some(link) = &self.link {
             link.send(message);
@@ -257,7 +282,7 @@ impl Model {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
-    use gpui_kit::{TestAppContext, VisualTestContext};
+    use gpui_kit::{SystemNotificationResponse, TestAppContext, VisualTestContext};
     use pulpo_server::screen::{Line, Paint, Run, Screen};
     use pulpo_server::transcript::Entry;
     use pulpo_server::workspaces::{Kind, Phase};
@@ -273,9 +298,13 @@ pub(crate) mod tests {
         assert_eq!(g, vec![("/a".into(), vec![3]), ("/B".into(), vec![2]), ("/c".into(), vec![4, 1])]);
     }
 
+    fn chat(workspace: u64) -> ChatInfo {
+        ChatInfo { workspace, agent: "Claude".into(), status: ChatStatus::Working, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None }
+    }
+
     #[test]
     fn a_workspace_that_starts_waiting_goes_to_the_top_of_its_project() {
-        let chat = |workspace, status| ChatInfo { workspace, agent: "Claude".into(), status, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None };
+        let chat = |workspace, status| ChatInfo { status, ..chat(workspace) };
         let mut m = Model { workspaces: (1..=4).map(|id| ws(id, "/a")).collect(), ..Default::default() };
         let order = |m: &mut Model, chats| {
             m.chats = chats;
@@ -285,6 +314,45 @@ pub(crate) mod tests {
         assert_eq!(order(&mut m, vec![chat(2, ChatStatus::Waiting)]), vec![2, 4, 3, 1]);
         assert_eq!(order(&mut m, vec![chat(2, ChatStatus::ToRead), chat(3, ChatStatus::Waiting)]), vec![3, 2, 4, 1]);
         assert_eq!(order(&mut m, vec![chat(2, ChatStatus::Quiet), chat(3, ChatStatus::Waiting)]), vec![3, 4, 2, 1]);
+    }
+
+    #[gpui_kit::test]
+    fn notifies_only_when_away_once_per_ten_seconds(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_app_identity("sh.pulpo.desktop", "Pulpo"));
+        let model = cx.new(|_| Model { workspaces: vec![ws(1, "/a"), ws(2, "/b")], ..Default::default() });
+        let cx = cx.add_empty_window();
+        let chats = |cx: &mut VisualTestContext, statuses: &[(u64, ChatStatus)]| {
+            let list = statuses.iter().map(|&(workspace, status)| ChatInfo { status, ..chat(workspace) }).collect();
+            cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(ToClient::Chats { list, upgrade_waiting: 0 }), window, cx)));
+        };
+        let shown = |cx: &mut VisualTestContext| cx.shown_system_notifications().into_iter().map(|n| (n.tag.to_string(), n.title.to_string(), n.body.to_string())).collect::<Vec<_>>();
+        cx.update(|window, _| window.activate_window());
+        cx.run_until_parked();
+        chats(cx, &[(1, ChatStatus::Waiting)]);
+        chats(cx, &[(1, ChatStatus::Working), (2, ChatStatus::Working)]);
+        chats(cx, &[(1, ChatStatus::Working), (2, ChatStatus::Waiting)]);
+        assert_eq!(shown(cx), vec![]);
+        cx.deactivate_window();
+        chats(cx, &[(1, ChatStatus::Working), (2, ChatStatus::ToRead)]);
+        assert_eq!(shown(cx), vec![("workspace-2".into(), "b / ws-2".into(), "Claude finished".into())]);
+        chats(cx, &[(1, ChatStatus::Working), (2, ChatStatus::Waiting)]);
+        chats(cx, &[(1, ChatStatus::Working), (2, ChatStatus::Working)]);
+        let hello = ToClient::Hello { protocol: 1, pid: 1, exe: std::env::current_exe().unwrap(), built: 0 };
+        cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(hello), window, cx)));
+        chats(cx, &[(1, ChatStatus::Waiting)]);
+        assert_eq!(shown(cx).len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_a_notification_selects_its_workspace(cx: &mut TestAppContext) {
+        let model = cx.new(|_| Model { workspaces: vec![ws(1, "/a"), ws(2, "/a")], current: Some(1), new_workspace: true, ..Default::default() });
+        let window = cx.add_empty_window().update(|window, _| window.window_handle());
+        cx.update(|cx| crate::on_notification_click(model.clone(), window, cx));
+        let click = |tag: &str| cx.simulate_system_notification_response(SystemNotificationResponse { tag: tag.to_string().into(), action_id: None });
+        click("workspace-3");
+        assert_eq!(model.read_with(cx, |m, _| (m.current, m.new_workspace)), (Some(1), true));
+        click("workspace-2");
+        assert_eq!(model.read_with(cx, |m, _| (m.current, m.new_workspace)), (Some(2), false));
     }
 
     #[gpui_kit::test]

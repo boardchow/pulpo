@@ -518,16 +518,15 @@ impl Render for Shell {
             .gap_1p5()
             .text_size(crate::theme::text())
             .when_some(m.current(), |el, ws| {
-                let repo = repo_name(&ws.repo);
-                let several = m.workspaces.iter().any(|w| w.repo != ws.repo) && repo != ws.label;
-                let name: SharedString = if several { format!("{repo} / {}", ws.label).into() } else { ws.label.clone().into() };
+                let name = m.title(ws);
+                let several = name != ws.label;
                 el.child(
                     h_flex()
                         .id("title")
                         .test_support()
                         .aria_label(name)
                         .gap_1p5()
-                        .when(several, |el| el.child(div().text_color(muted).child(repo)).child(div().text_color(muted).child("/")))
+                        .when(several, |el| el.child(div().text_color(muted).child(repo_name(&ws.repo))).child(div().text_color(muted).child("/")))
                         .child(ws.label.clone()),
                 )
                 .when_some(self.branch.clone(), |el, branch| {

@@ -28,7 +28,7 @@ enum Status {
     Chat(ChatStatus),
 }
 
-fn select(model: &Entity<Model>, id: u64, cx: &mut App) {
+pub fn select(model: &Entity<Model>, id: u64, cx: &mut App) {
     model.update(cx, |m, cx| {
         (m.current, m.new_workspace) = (Some(id), false);
         cx.notify();
