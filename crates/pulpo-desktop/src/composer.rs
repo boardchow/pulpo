@@ -10,6 +10,7 @@ use gpui_kit::component::input::{Enter, InlineToken, InlineTokenContext, InputCo
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::switch::Switch;
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -591,25 +592,24 @@ impl Render for Composer {
             .id("context")
             .test_support()
             .aria_label(label.clone())
+            .flex()
+            .items_center()
+            .gap_1p5()
+            .text_size(theme::text())
+            .text_color(theme.foreground)
             .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .child("Context")
             .child(ProgressCircle::new("context-ring").value(filled).size(theme::icon_size()));
         let watch = self.model.read(cx).pull(workspace).filter(|p| matches!(p.state, PullState::Open | PullState::Draft)).map(|pull| {
             let (on, tip): (bool, SharedString) = (pull.watching, format!("Send #{}'s comments and failing checks to the agent", pull.number).into());
+            let (model, toggle) = (self.model.clone(), cx.listener(move |this, _, _, cx| this.model.read(cx).send(&ToServer::WatchPull { workspace, on: !on })));
             h_flex()
-                .id("watch-pull")
-                .test_support()
-                .aria_label("Watch PR")
-                .aria_selected(on)
                 .when(!self.pickers.is_empty(), |el| el.ml(FOOTER_GAP - PICKER_CHROME))
-                .gap_1()
-                .cursor_pointer()
+                .gap_1p5()
                 .text_size(theme::text())
-                .text_color(if on { theme.foreground } else { muted })
-                .hover(|el| el.text_color(theme.foreground))
-                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
-                .on_click(cx.listener(move |this, _, _, cx| this.model.read(cx).send(&ToServer::WatchPull { workspace, on: !on })))
-                .child("Watch PR")
-                .child(Icon::new(if on { LucideIcon::Eye } else { LucideIcon::EyeOff }).size(px(14.)))
+                .text_color(theme.foreground)
+                .child(div().id("watch-pull-label").cursor_pointer().on_click(toggle).child("Watch PR"))
+                .child(Switch::new("watch-pull").small().checked(on).accessibility_label("Watch PR").tooltip(tip).cursor_pointer().on_click(move |on, _, cx| model.read(cx).send(&ToServer::WatchPull { workspace, on: *on })))
         });
         div()
             .key_context("Composer")
@@ -629,7 +629,7 @@ impl Render for Composer {
                     .bg(theme.popover)
                     .when(!attachments.is_empty(), |el| el.child(div().px_3().pt_3().child(AttachmentGroup::new("attachments").children(attachments))))
                     .child(input)
-                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers).children(watch)).child(h_flex().gap(FOOTER_GAP).child(context).child(action))),
+                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers).children(watch)).child(h_flex().gap_4().child(context).child(action))),
             )
             .into_any_element()
     }
@@ -708,7 +708,7 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_eye_watches_an_open_pull_request_only(cx: &mut TestAppContext) {
+    fn the_switch_watches_an_open_pull_request_only(cx: &mut TestAppContext) {
         let (handle, composer, sent) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
         let set = |cx: &mut TestAppContext, pull: PullInfo| cx.update(|cx| composer.read(cx).model.clone().update(cx, |m, _| m.pulls = vec![pull]));
         set(cx, crate::model::tests::pull(1, 12));
