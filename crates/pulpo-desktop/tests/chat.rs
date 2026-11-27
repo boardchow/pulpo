@@ -637,7 +637,8 @@ fn a_pending_permission_is_answered_when_its_agent_stops() {
     s.chat(ws, |c| c.status == ChatStatus::Waiting);
     s.conn.send(&ToServer::NewSession { workspace: ws });
     s.chat(ws, |c| c.status == ChatStatus::ToRead && c.session.is_some() && c.session != session);
-    let entries = s.show(ws);
+    assert!(matches!(s.show(ws).as_slice(), [Entry::Started { .. }]));
+    let entries = pulpo_server::transcript::load(&s.state.join(format!("state/pulpo-desktop/chats/{ws}/transcript.jsonl"))).unwrap();
     let Some(&Entry::Permission { request, .. }) = entries.iter().find(|e| matches!(e, Entry::Permission { .. })) else { panic!("{entries:?}") };
     assert!(entries.contains(&Entry::Answered { request, option: None }), "{entries:?}");
     assert!(matches!(entries.last(), Some(Entry::Started { .. })), "{entries:?}");

@@ -281,10 +281,6 @@ impl ChatView {
                 card().gap_2().p_3().child(title.clone()).child(body).into_any_element()
             }
             Item::Ended { error: Some(error), .. } => div().text_color(theme.danger).child(error.clone()).into_any_element(),
-            Item::Session { .. } if ix > 0 => {
-                let line = || div().h_px().flex_1().bg(border);
-                h_flex().gap_3().text_color(muted).child(line()).child("New session").child(line()).into_any_element()
-            }
             Item::Ended { .. } | Item::Session { .. } => match note {
                 Some(note) => return column(note).pb_4().into_any_element(),
                 None => return div().into_any_element(),

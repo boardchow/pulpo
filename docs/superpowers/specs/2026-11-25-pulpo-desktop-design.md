@@ -279,8 +279,9 @@ build) starts a chat only when its app first shows it, and its chats don't keep 
   and the chat starts with "N earlier messages not shown". History never depends on the adapter.
 - **After a reboot or server death**: on next start, chats reattach with `session/resume` when the agent
   advertises it, else `session/load` when it advertises `loadSession`, else the chat shows its transcript read
-  only with a "Continue in a new session" button (a new session in the same workspace, the old transcript kept
-  above).
+  only with a "Continue in a new session" button (a new session in the same workspace).
+- **Reset conversation**: a button in the title bar, left of Setup log, asks to confirm, then starts the chat
+  over on a new session. A new session always shows an empty chat; the old messages stay in `transcript.jsonl`.
 - **Status**, from the protocol:
   - *starting*: the agent is starting and has no session yet;
   - *failed*: the agent could not start or exited on its own, with its error, a Retry button and, when the chat

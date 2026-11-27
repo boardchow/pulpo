@@ -63,7 +63,10 @@ impl Transcript {
 
     pub fn apply(&mut self, entry: &Entry) -> Change {
         match entry {
-            Entry::Started { agent, .. } => self.push(Item::Session { agent: agent.clone() }),
+            Entry::Started { agent, .. } => {
+                *self = Self { items: vec![Item::Session { agent: agent.clone() }], ..Self::default() };
+                Change::Reset
+            }
             Entry::Prompt { text, images, files } => {
                 self.push(Item::User { text: text.clone(), images: images.clone(), files: files.clone() })
             }
@@ -364,6 +367,15 @@ mod tests {
         assert_eq!(t.apply(&remove("p1")), Change::Reset);
         assert_eq!(t.apply(&done), Change::Updated(1));
         assert!(matches!(&t.items[1], Item::Tool { id, status, .. } if id == "b" && *status == acp::ToolCallStatus::Completed));
+    }
+
+    #[test]
+    fn a_new_session_starts_the_chat_over() {
+        let prompt = |text: &str| Entry::Prompt { text: text.into(), images: vec![], files: vec![] };
+        let mut t = Transcript::from_entries(&[prompt("old"), chunk("answer")]);
+        assert_eq!(t.apply(&Entry::Started { agent: "Claude".into(), session: "s2".into() }), Change::Reset);
+        t.apply(&prompt("new"));
+        assert!(matches!(t.items.as_slice(), [Item::Session { .. }, Item::User { text, .. }] if text == "new"));
     }
 
     #[test]

@@ -503,6 +503,10 @@ impl Render for Shell {
                 .child("Setup log")
                 .when(open, |el| el.child(close))
         });
+        let reset = self.model.read(cx).current_chat().map(|chat| chat.workspace).map(|workspace| {
+            let model = self.model.clone();
+            crate::theme::icon_button("reset-chat", Icon::new(LucideIcon::RotateCcw).text_color(muted)).tooltip("Reset conversation").on_click(move |_, window, cx| crate::actions::reset_chat(workspace, model.clone(), window, cx))
+        });
         let status = shows_log.filter(|ws| ws.phase != Phase::Ready).map(|ws| setup_log::status(ws, cx));
         let chat = match &self.log {
             Some((_, view)) => view.clone().into_any_element(),
@@ -553,7 +557,7 @@ impl Render for Shell {
         let show_sidebar = hide_sidebar.then(|| {
             crate::theme::icon_button("show-sidebar", Icon::new(LucideIcon::PanelLeftOpen).text_color(muted)).tooltip_with_action("Show sidebar", &ToggleSidebar, None).on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
         });
-        let main_row = TitleBar::new().pl(if hide_sidebar { TRAFFIC_LIGHTS_INSET } else { px(12.) }).pr_2().bg(cx.theme().background).child(h_flex().gap_2().children(show_sidebar).child(title)).child(h_flex().gap_2().children(status).children(setup_log_tab).children(show_panel));
+        let main_row = TitleBar::new().pl(if hide_sidebar { TRAFFIC_LIGHTS_INSET } else { px(12.) }).pr_2().bg(cx.theme().background).child(h_flex().gap_2().children(show_sidebar).child(title)).child(h_flex().gap_2().children(status).children(reset).children(setup_log_tab).children(show_panel));
         let body = if let Some(form) = self.form.clone() {
             let page_row = TitleBar::new().pl_3().bg(cx.theme().background).child(div().text_size(crate::theme::text()).child("New workspace"));
             let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(cx.theme().sidebar).border_b_0())).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, self.files.clone(), cx)));

@@ -107,6 +107,24 @@ fn open_delete_dialog(id: u64, label: String, lines: Vec<String>, model: Entity<
     });
 }
 
+pub fn reset_chat(workspace: u64, model: Entity<Model>, window: &mut Window, cx: &mut App) {
+    let offline = Rc::new(Cell::new(false));
+    window.open_alert_dialog(cx, move |alert, _, cx| {
+        let (model, sent) = (model.clone(), offline.clone());
+        alert
+            .title(crate::theme::dialog_title("Reset the conversation?"))
+            .centered()
+            .child(div().text_sm().text_color(cx.theme().muted_foreground).child("The agent starts over on a new session, without the messages so far."))
+            .children(not_connected(&offline, cx))
+            .on_ok(move |_, window, cx| send(&model, ToServer::NewSession { workspace }, &sent, window, cx))
+            .footer(
+                DialogFooter::new()
+                    .child(DialogClose::new().child(Button::new("cancel-reset").cursor_pointer().label("Cancel")))
+                    .child(DialogAction::new().child(Button::new("confirm-reset").cursor_pointer().danger().label("Reset"))),
+            )
+    });
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -253,6 +271,19 @@ mod tests {
     #[gpui_kit::test]
     fn deleting_while_disconnected_says_so_and_stays_open(cx: &mut TestAppContext) {
         disconnected(cx, |model, window, cx| open_delete_dialog(5, "Fix login".into(), vec![], model, window, cx), "confirm-delete");
+    }
+
+    #[gpui_kit::test]
+    fn resetting_the_conversation_asks_first(cx: &mut TestAppContext) {
+        let (handle, model, sent) = open(cx);
+        cx.update_window(handle, |_, window, cx| reset_chat(4, model, window, cx)).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(sent.lock().unwrap().is_empty());
+            window.click("confirm-reset", cx);
+        })
+        .unwrap();
+        assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::NewSession { workspace: 4 }));
     }
 
     #[test]
