@@ -652,7 +652,7 @@ impl Render for FilesView {
             theme::icon_button("files-filter-clear", Icon::new(IconName::Close).text_color(muted))
                 .on_click(move |_, window, cx| {
                     filter.update(cx, |input, cx| {
-                        input.set_value("", window, cx);
+                        input.clean(window, cx);
                         input.focus(window, cx);
                     })
                 })
@@ -851,6 +851,9 @@ mod tests {
         act(cx, handle, |window, cx| window.click("files-filter-clear", cx));
         assert_eq!(view.read_with(cx, |view, cx| view.filter.read(cx).value().to_string()), "");
         assert_eq!(label(cx, handle, "files-filter-shortcut").as_deref(), Some("\u{2318}P"));
+        assert_eq!(top(cx, &view), ["a.txt"]);
+        assert!(view.read_with(cx, |view, _| view.matches.is_empty()));
+        assert!(act(cx, handle, |window, cx| view.read(cx).filter.read(cx).focus_handle(cx).is_focused(window)));
     }
 
     #[gpui_kit::test]
