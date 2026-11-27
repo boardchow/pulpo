@@ -39,8 +39,38 @@ pub fn base(root: &Path) -> String {
     main.filter(|m| m.trim_start_matches("origin/") != branch).and_then(|main| git(root, &["merge-base", "HEAD", &main])).unwrap_or_else(|| "HEAD".into())
 }
 
+#[derive(Debug, Clone, PartialEq)]
+pub struct Commit {
+    pub sha: String,
+    pub subject: String,
+    pub author: String,
+    pub time: i64,
+}
+
+pub fn commits(root: &Path) -> Vec<Commit> {
+    let base = base(root);
+    if base == "HEAD" {
+        return vec![];
+    }
+    let log = git(root, &["log", "--format=%h%x00%an%x00%ct%x00%s", &format!("{base}..HEAD"), "--", "."]).unwrap_or_default();
+    let parse = |line: &str| {
+        let mut parts = line.splitn(4, '\0');
+        Some(Commit { sha: parts.next()?.into(), author: parts.next()?.into(), time: parts.next()?.parse().ok()?, subject: parts.next()?.into() })
+    };
+    log.lines().filter_map(parse).collect()
+}
+
+fn diff(root: &Path, revs: &[&str]) -> String {
+    let args = ["-c", "core.quotepath=false", "diff", "--relative", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff", "--no-renames", "--unified=1000000"];
+    run(root, &[&args[..], revs].concat()).map(|(_, out)| out).unwrap_or_default()
+}
+
+pub fn commit_patch(root: &Path, sha: &str) -> String {
+    cap(&diff(root, &[&format!("{sha}^"), sha]))
+}
+
 pub fn patch(root: &Path) -> String {
-    let mut patch = run(root, &["-c", "core.quotepath=false", "diff", "--relative", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff", "--no-renames", "--unified=1000000", &base(root)]).map(|(_, out)| out).unwrap_or_default();
+    let mut patch = diff(root, &[&base(root)]);
     let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
     for path in untracked.split('\0').filter(|p| !p.is_empty()) {
         // `--no-index` exits 1 when the files differ, so the status is not checked.
@@ -328,5 +358,46 @@ mod tests {
             message(&[b, deleted, outdated]),
             "a.rs:3 (outdated)\n> x\nbad[31m\n\na.rs:12-14 (deleted)\n> old one\n> old two\nnote\n\nb.rs:5\n> let b = 1;\nfix it"
         );
+    }
+
+    #[test]
+    fn a_branch_lists_its_commits_newest_first() {
+        let dir = repo("changes-commits-list");
+        commit(&dir, "a.txt", "a\n");
+        g(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        g(&dir, &["checkout", "-qb", "feat"]);
+        commit(&dir, "one.txt", "1\n");
+        commit(&dir, "two.txt", "2\n");
+        let list = commits(&dir);
+        assert_eq!(list.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["two.txt", "one.txt"]);
+        assert_eq!((list[0].author.as_str(), list[0].sha.len() >= 7), ("t", true));
+        let shown = commit_patch(&dir, &list[1].sha);
+        assert!(shown.contains("diff --git a/one.txt b/one.txt") && !shown.contains("two.txt") && !shown.contains("a.txt"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn the_default_branch_has_no_commits_to_list() {
+        let dir = repo("changes-commits-default");
+        commit(&dir, "a.txt", "a\n");
+        commit(&dir, "b.txt", "b\n");
+        g(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        assert!(commits(&dir).is_empty());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_subfolder_lists_only_commits_touching_it() {
+        let dir = repo("changes-commits-subfolder");
+        std::fs::create_dir(dir.join("sub")).unwrap();
+        commit(&dir, "sub/a.txt", "a\n");
+        g(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        g(&dir, &["checkout", "-qb", "feat"]);
+        commit(&dir, "top.txt", "t\n");
+        commit(&dir, "sub/b.txt", "b\n");
+        let list = commits(&dir.join("sub"));
+        assert_eq!(list.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["sub/b.txt"]);
+        assert!(commit_patch(&dir.join("sub"), &list[0].sha).contains("diff --git a/b.txt b/b.txt"));
+        std::fs::remove_dir_all(dir).unwrap();
     }
 }
