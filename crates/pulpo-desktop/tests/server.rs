@@ -1127,7 +1127,7 @@ fn kill(mut server: Child, state: &Path) {
 }
 
 #[test]
-fn delivers_new_feedback_once_across_restarts() {
+fn delivers_new_feedback_once_and_shows_the_pull_request_across_restarts() {
     let state = common::state();
     common::agents_toml(&state, &[]);
     pull_request(&state, &["old"]);
@@ -1143,9 +1143,12 @@ fn delivers_new_feedback_once_across_restarts() {
     server.kill().unwrap();
     server.wait().unwrap();
     conn.hung_up();
+    std::fs::write(state.join("gh-fails"), "").unwrap();
     let server = watch_server(&state);
     let _kill = common::KillOnPanic(server.id());
     let mut conn = common::Conn::open(&common::sock(&state));
+    seen(&state, ws, |_, p| p.is_some_and(|p| p.comments == 2));
+    std::fs::remove_file(state.join("gh-fails")).unwrap();
     seen(&state, ws, |c, p| ready(c) && p.is_some());
     gh_calls(&state, "/shop", gh_calls(&state, "/shop", 0) + 2);
     let prompts = transcript(&mut conn, ws).into_iter().filter(|e| matches!(e, Entry::Prompt { .. })).count();

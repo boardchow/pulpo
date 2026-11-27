@@ -169,7 +169,6 @@ struct Server {
     jobs: mpsc::Sender<(u64, PathBuf, Option<String>, Vec<String>)>,
     poll: Duration,
     polls: HashMap<u64, pulls::Schedule>,
-    pulls: Vec<PullInfo>,
     store: pulls::Store,
 }
 
@@ -333,7 +332,8 @@ impl Server {
         std::thread::spawn(move || {
             for (workspace, root, done, known) in todo {
                 let branch = git::branch(&root);
-                let answer = (done.is_none() || branch != done).then(|| pulls::fetch(&root, branch.as_deref(), |id| known.iter().any(|k| k == id)));
+                // Mid-rebase HEAD is detached: keep showing the branch's pull request.
+                let answer = (branch.is_some() && (done.is_none() || branch != done)).then(|| pulls::fetch(&root, branch.as_deref(), |id| known.iter().any(|k| k == id)));
                 if pull_tx.send(Event::Pull(workspace, branch, answer)).is_err() {
                     return;
                 }
@@ -368,7 +368,6 @@ impl Server {
             jobs,
             poll,
             polls: HashMap::new(),
-            pulls: Vec::new(),
             store: pulls::Store::load(),
         };
         Ok((server, rx))
@@ -515,7 +514,7 @@ impl Server {
                         self.send(client, &ToClient::Comments { workspace, list });
                     }
                     self.send(client, &ToClient::Chats { list: self.chats.info(), upgrade_waiting: self.upgrade_waiting() });
-                    self.send(client, &ToClient::Pulls { list: self.pulls.clone() });
+                    self.send(client, &ToClient::Pulls { list: self.store.pulls.clone() });
                 }
             }
             ToServer::Spawn { workspace, rows, cols } => match self.spawn(workspace, rows, cols) {
@@ -598,8 +597,8 @@ impl Server {
                     if !on {
                         self.store.off.push(workspace);
                     }
+                    self.store.pulls.iter_mut().filter(|p| p.workspace == workspace).for_each(|p| p.watching = on);
                     self.store.save();
-                    self.pulls.iter_mut().filter(|p| p.workspace == workspace).for_each(|p| p.watching = on);
                     self.push_pulls();
                 }
             }
@@ -1101,14 +1100,15 @@ impl Server {
         schedule.done = pull.as_ref().filter(|p| matches!(p.info.state, PullState::Merged | PullState::Closed)).and(branch);
         let watching = !self.store.off.contains(&workspace);
         let info = pull.as_ref().map(|p| PullInfo { workspace, watching, ..p.info.clone() });
-        let old = self.pulls.iter().position(|p| p.workspace == workspace);
-        let same = old.map(|i| &self.pulls[i]) == info.as_ref();
+        let old = self.store.pulls.iter().position(|p| p.workspace == workspace);
+        let same = old.map(|i| &self.store.pulls[i]) == info.as_ref();
         schedule.polled(Instant::now(), self.poll, false, same);
         if !same {
             if let Some(i) = old {
-                self.pulls.remove(i);
+                self.store.pulls.remove(i);
             }
-            self.pulls.extend(info);
+            self.store.pulls.extend(info);
+            self.store.save();
             self.push_pulls();
         }
         let Some(pull) = pull else { return };
@@ -1127,7 +1127,7 @@ impl Server {
     }
 
     fn push_pulls(&mut self) {
-        self.send_all(proto::encode(&ToClient::Pulls { list: self.pulls.clone() }));
+        self.send_all(proto::encode(&ToClient::Pulls { list: self.store.pulls.clone() }));
     }
 
     fn upgrade_waiting(&self) -> u32 {
@@ -1143,10 +1143,6 @@ impl Server {
             self.polls.retain(|id, _| listed(*id));
             if self.store.retain(listed) {
                 self.store.save();
-            }
-            let before = self.pulls.len();
-            self.pulls.retain(|p| listed(p.workspace));
-            if self.pulls.len() < before {
                 self.push_pulls();
             }
         }

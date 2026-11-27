@@ -244,12 +244,14 @@ impl Schedule {
     }
 }
 
-/// What each workspace's agent was sent, and the workspaces whose feedback isn't sent.
+/// What each workspace's agent was sent, the workspaces whose feedback isn't sent, and the last pull requests seen.
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
 pub struct Store {
     /// The url of the pull request the ids belong to, and the ids.
     delivered: HashMap<u64, (String, Vec<String>)>,
     pub off: Vec<u64>,
+    #[serde(default)]
+    pub pulls: Vec<PullInfo>,
 }
 
 fn store_file() -> PathBuf {
@@ -290,10 +292,11 @@ impl Store {
 
     /// Whether it dropped anything.
     pub fn retain(&mut self, keep: impl Fn(u64) -> bool) -> bool {
-        let before = (self.delivered.len(), self.off.len());
+        let before = (self.delivered.len(), self.off.len(), self.pulls.len());
         self.delivered.retain(|id, _| keep(*id));
         self.off.retain(|id| keep(*id));
-        before != (self.delivered.len(), self.off.len())
+        self.pulls.retain(|p| keep(p.workspace));
+        before != (self.delivered.len(), self.off.len(), self.pulls.len())
     }
 }
 

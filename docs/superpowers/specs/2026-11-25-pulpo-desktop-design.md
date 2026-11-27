@@ -527,7 +527,8 @@ What the build decided:
 - A delivery a chat can't take (no agent running, starting, read-only) waits for a later poll.
 - The toggle, "Send pull request feedback to the agent" in the sidebar menu, stops deliveries only; the badge,
   title bar and notifications keep updating. Feedback that arrives while it is off is never sent later.
-- Delivered ids and the toggle live in `pulls.json` in the state folder.
+- Delivered ids, the toggle and the last pull request seen per workspace live in `pulls.json` in the state
+  folder, so a server restart or upgrade shows the badge at once. A detached HEAD (mid-rebase) keeps the last one.
 - The sidebar badge is one 14px icon before the status dot (the owner asked for it smaller than the 16px icons):
   the glyph says open, draft, merged or closed; the color says what needs the owner (red when changes
   are requested or checks fail, green when approved, GitHub's purple when merged, gray otherwise); the tooltip says it in words. The title bar shows
