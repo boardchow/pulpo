@@ -12,7 +12,7 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardEntry, Context, Div, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, AppContext as _, ClipboardEntry, Context, Div, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, TestSupportExt as _, TextRun, Window, div, px,
 };
 use pulpo_server::acp;
@@ -500,6 +500,11 @@ impl Render for Composer {
         let input = div()
             .id("composer-input")
             .test_support()
+            .px_3()
+            .pt_3()
+            .pb_2()
+            .cursor_text()
+            .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.focus(window, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(-1, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(1, cx)))
             .child(Textarea::new(&self.input).appearance(false).cursor_text().token(command_token).on_paste(move |item, window, cx| {
@@ -562,15 +567,13 @@ impl Render for Composer {
             .children(menu)
             .child(
                 v_flex()
-                    .gap_2()
-                    .p_3()
                     .rounded(px(16.))
                     .border_1()
                     .border_color(border)
                     .bg(theme.popover)
-                    .when(!attachments.is_empty(), |el| el.child(AttachmentGroup::new("attachments").children(attachments)))
+                    .when(!attachments.is_empty(), |el| el.child(div().px_3().pt_3().child(AttachmentGroup::new("attachments").children(attachments))))
                     .child(input)
-                    .child(h_flex().justify_between().child(h_flex().pl_2().children(pickers)).child(action)),
+                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers)).child(action)),
             )
             .into_any_element()
     }
@@ -794,6 +797,22 @@ mod tests {
         press(cx, handle, "enter");
         assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: "hi".into(), images: vec![], files: vec![] }]);
         assert_eq!(crate::layout::load().panel, crate::layout::Panel::Shown, "the expanded panel gives way to the chat");
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_the_composers_edge_focuses_the_prompt(cx: &mut TestAppContext) {
+        let (handle, composer, sent) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let corner = window.find("composer-input").bounds().origin + gpui_kit::point(px(4.), px(4.));
+            window.drag(corner, corner, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(cx.update_window(handle, |_, window, cx| gpui_kit::Focusable::focus_handle(&composer.read(cx).input, cx).is_focused(window)).unwrap());
+        type_in(cx, handle, "hi");
+        press(cx, handle, "enter");
+        assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: "hi".into(), images: vec![], files: vec![] }]);
     }
 
     #[gpui_kit::test]
