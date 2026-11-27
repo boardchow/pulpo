@@ -2,7 +2,7 @@ use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, NoAction, actions};
 
 use crate::model::Model;
 
-actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ExpandPanel, ToggleSetupLog, ToggleChangedFiles, FocusComposer, Stop]);
+actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ExpandPanel, ToggleSetupLog, ToggleChangedFiles, OpenPullRequest, FocusComposer, Stop]);
 
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = pulpo, no_json)]
@@ -25,6 +25,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-e", ExpandPanel, None),
         KeyBinding::new("cmd-shift-l", ToggleSetupLog, None),
         KeyBinding::new("cmd-shift-b", ToggleChangedFiles, None),
+        KeyBinding::new("cmd-shift-g", OpenPullRequest, None),
         KeyBinding::new("cmd-l", FocusComposer, None),
         KeyBinding::new("escape", Stop, Some("Composer")),
         KeyBinding::new("cmd-c", CopySelection, Some("Terminal")),
@@ -59,6 +60,7 @@ pub fn bind(cx: &mut App) {
                 MenuItem::action("Show or hide the panel", TogglePanel),
                 MenuItem::action("Expand the panel", ExpandPanel),
                 MenuItem::action("Show or hide the changed files", ToggleChangedFiles),
+                MenuItem::action("Open the pull request", OpenPullRequest),
                 MenuItem::action("Setup log", ToggleSetupLog),
                 MenuItem::action("Composer", FocusComposer),
             ],

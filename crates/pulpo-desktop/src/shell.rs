@@ -10,7 +10,7 @@ use pulpo_server::workspaces::Phase;
 
 use crate::changes_view::ChangesView;
 use crate::chat_view::{ChatView, RunCommand};
-use crate::keys::{CloseTerminal, ExpandPanel, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, ToggleChangedFiles, TogglePanel, ToggleSetupLog};
+use crate::keys::{CloseTerminal, ExpandPanel, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, OpenPullRequest, ToggleChangedFiles, TogglePanel, ToggleSetupLog};
 use crate::layout::{self, Layout, Panel};
 use crate::model::Model;
 use crate::new_workspace;
@@ -23,11 +23,12 @@ use crate::terminals;
 const TRAFFIC_LIGHTS_INSET: gpui_kit::Pixels = px(80.);
 
 const BRANCH_POLL: std::time::Duration = std::time::Duration::from_secs(3);
+const PULL_REQUEST_POLL: std::time::Duration = std::time::Duration::from_secs(30);
 
 const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, ""), ("Files", LucideIcon::Folder, "Arrives in slice 5"), ("Terminal", LucideIcon::SquareTerminal, "No terminals")];
 const TERMINAL: usize = 2;
 const PANEL_BUTTONS: gpui_kit::Pixels = px(56.);
-const PANEL_BUTTONS_WITH_TREE: gpui_kit::Pixels = px(82.);
+const PANEL_BUTTON: gpui_kit::Pixels = px(26.);
 
 pub struct Shell {
     model: Entity<Model>,
@@ -38,6 +39,7 @@ pub struct Shell {
     has_log: bool,
     log_key: Option<(u64, std::mem::Discriminant<Phase>)>,
     branch: Option<String>,
+    pull_request: Option<(u64, String)>,
     branch_root: Option<PathBuf>,
     _branch_poll: Option<Task<()>>,
     focus: FocusHandle,
@@ -76,6 +78,7 @@ impl Shell {
             has_log: false,
             log_key: None,
             branch: None,
+            pull_request: None,
             branch_root: None,
             _branch_poll: None,
             focus: cx.focus_handle(),
@@ -98,15 +101,30 @@ impl Shell {
             return;
         }
         self.branch_root = root.clone();
-        self.branch = None;
+        (self.branch, self.pull_request) = (None, None);
         self._branch_poll = root.map(|root| {
             cx.spawn(async move |this, cx| {
+                let mut asked: Option<(Option<String>, std::time::Instant)> = None;
                 loop {
                     let at = root.clone();
                     let head = cx.background_spawn(async move { pulpo_server::git::head(&at) }).await;
+                    // shortcut: asks gh for the pull request when the branch changes and every 30 s; slice 6's watcher replaces it.
+                    let stale = asked.as_ref().is_none_or(|(branch, at)| *branch != head || at.elapsed() >= PULL_REQUEST_POLL);
+                    let pull_request = match stale {
+                        true => {
+                            asked = Some((head.clone(), std::time::Instant::now()));
+                            let at = root.clone();
+                            Some(cx.background_spawn(async move { pulpo_server::git::pull_request(&at) }).await)
+                        }
+                        false => None,
+                    };
                     let Ok(()) = this.update(cx, |this, cx| {
                         if this.branch != head {
                             this.branch = head;
+                            cx.notify();
+                        }
+                        if let Some(pull_request) = pull_request.filter(|pr| *pr != this.pull_request) {
+                            this.pull_request = pull_request;
                             cx.notify();
                         }
                     }) else {
@@ -561,7 +579,7 @@ impl Render for Shell {
                         h_flex()
                             .absolute()
                             .inset_0()
-                            .right(if self.tab == 0 && !expanded { PANEL_BUTTONS_WITH_TREE } else { PANEL_BUTTONS })
+                            .right(PANEL_BUTTONS + PANEL_BUTTON * ((self.tab == 0 && !expanded) as u8 + self.pull_request.is_some() as u8) as f32)
                             .gap_0p5()
                             .child(h_flex().id("panel-tabs").test_support().min_w_0().overflow_x_scroll().track_scroll(&self.tab_scroll).gap_0p5().children(fixed).children(terminal_tabs))
                             .child(crate::theme::icon_button("new-terminal", Icon::new(IconName::Plus).text_color(muted)).flex_shrink_0().tooltip_with_action("New terminal", &NewTerminal, None).on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
@@ -573,6 +591,13 @@ impl Render for Shell {
                             .bottom_0()
                             .right_0()
                             .gap_0p5()
+                            .when_some(self.pull_request.clone(), |row, (number, url)| {
+                                row.child(
+                                    crate::theme::icon_button("open-pull-request", Icon::new(LucideIcon::Github).text_color(muted))
+                                        .tooltip_with_action(SharedString::from(format!("Open pull request #{number}")), &OpenPullRequest, None)
+                                        .on_click(move |_, _, cx| cx.open_url(&url)),
+                                )
+                            })
                             .when(self.tab == 0 && !expanded, |row| {
                                 row.child(
                                     crate::theme::icon_button("toggle-tree", Icon::new(LucideIcon::ListTree).text_color(if self.layout.tree { theme.foreground } else { muted }))
@@ -636,6 +661,11 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ExpandPanel, window, cx| this.toggle_expanded(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSetupLog, _, cx| this.toggle_setup_log(cx)))
             .on_action(cx.listener(|this, _: &ToggleChangedFiles, _, cx| this.toggle_tree(cx)))
+            .on_action(cx.listener(|this, _: &OpenPullRequest, _, cx| {
+                if let Some((_, url)) = &this.pull_request {
+                    cx.open_url(url);
+                }
+            }))
             .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
                 if this.log.is_none() && this.form.is_none() {
                     if this.layout.panel == Panel::Expanded {
@@ -1104,6 +1134,35 @@ mod tests {
         .unwrap();
         cx.run_until_parked();
         assert_eq!(model.read_with(cx, |m, _| m.current), Some(1), "the window's shortcuts still reach the shell");
+    }
+
+    #[gpui_kit::test]
+    fn the_pull_request_opens_from_its_button_and_cmd_shift_g(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        cx.update(crate::keys::bind);
+        assert!(cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("open-pull-request").is_none()
+        })
+        .unwrap(), "no pull request, no button");
+        let set = |cx: &mut TestAppContext, number: u64| {
+            let url = format!("https://github.com/o/r/pull/{number}");
+            cx.update(|cx| shell.update(cx, |shell, cx| {
+                shell.pull_request = Some((number, url.clone()));
+                cx.notify();
+            }));
+            url
+        };
+        let url = set(cx, 88);
+        cx.update_window(handle, |_, window, cx| window.press("cmd-shift-g", cx)).unwrap();
+        assert_eq!(cx.opened_url(), Some(url));
+        let url = set(cx, 89);
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("open-pull-request", cx);
+        })
+        .unwrap();
+        assert_eq!(cx.opened_url(), Some(url));
     }
 
     #[gpui_kit::test]

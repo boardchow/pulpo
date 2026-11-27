@@ -459,6 +459,10 @@ What the build decided:
 
 In the server, using the `gh` CLI (the owner's existing GitHub login).
 
+- Built early (owner, 2026-11-27): when the shown workspace's branch has a pull request, a GitHub button at the
+  left of the panel header's right-hand buttons opens it in the browser, and so does ⌘⇧G. The app asks
+  `gh pr view` itself when the branch changes and every 30 s, until this watcher takes over.
+
 - For each workspace with a branch, poll `gh pr view <branch> --json ...` about every 30 s while the app or any
   workspace is alive. Back off on errors and when nothing changed for a while. *(Exact cadence is the builder's
   call.)*
@@ -499,7 +503,8 @@ Clicking one opens the workspace. At most one per workspace every 10 s.
 
 - ⌘N new workspace, ⌘1–9 switch workspace, ⌘⇧↑ / ⌘⇧↓ previous / next workspace.
 - ⌘T new terminal (opening the Terminal tab), ⌘W close the focused terminal.
-- ⌘⇧C, ⌘⇧F, ⌘⇧T the Changes, Files, Terminal tabs. ⌘. shows or hides the panel, ⌘⇧E expands it, ⌘⇧L opens or
+- ⌘⇧C, ⌘⇧F, ⌘⇧T the Changes, Files, Terminal tabs. ⌘⇧B shows or hides the changed files tree, ⌘⇧G opens the
+  pull request. ⌘. shows or hides the panel, ⌘⇧E expands it, ⌘⇧L opens or
   closes the Setup log. A View menu lists them.
 - Every control that has a shortcut shows it in its tooltip, taken from the key bindings so it never drifts. The
   sidebar shows ⌘1–⌘9 on a workspace row when you hover it, and on all of them while ⌘ is held.

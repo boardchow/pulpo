@@ -52,6 +52,17 @@ pub fn head(root: &Path) -> Option<String> {
     branch(root).or_else(|| git(root, &["rev-parse", "--short", "HEAD"]).ok().map(|c| c.trim().to_string()).filter(|c| !c.is_empty()))
 }
 
+/// The pull request of the checked-out branch, as its number and link, from `gh`.
+pub fn pull_request(root: &Path) -> Option<(u64, String)> {
+    let out = Command::new("gh").args(["pr", "view", "--json", "number,url"]).current_dir(root).env("PATH", crate::scripts::path()).env("GH_PROMPT_DISABLED", "1").output().ok()?;
+    out.status.success().then(|| parse_pull_request(&out.stdout)).flatten()
+}
+
+fn parse_pull_request(json: &[u8]) -> Option<(u64, String)> {
+    let pr: serde_json::Value = serde_json::from_slice(json).ok()?;
+    Some((pr["number"].as_u64()?, pr["url"].as_str()?.to_string()))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -67,6 +78,13 @@ mod tests {
         assert_eq!(git(&dir, &["symbolic-ref", "--short", "HEAD"]).unwrap().trim(), branch);
         assert_eq!(main_repo(&dir).unwrap().canonicalize().unwrap(), dir.canonicalize().unwrap());
         std::fs::remove_dir_all(dir.parent().unwrap()).unwrap();
+    }
+
+    #[test]
+    fn reads_the_pull_request_gh_prints() {
+        assert_eq!(parse_pull_request(br#"{"number":88,"url":"https://github.com/o/r/pull/88"}"#), Some((88, "https://github.com/o/r/pull/88".into())));
+        assert_eq!(parse_pull_request(b"no pull requests found"), None);
+        assert_eq!(parse_pull_request(br#"{"number":88}"#), None);
     }
 
     #[test]
