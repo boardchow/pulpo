@@ -1,9 +1,9 @@
 use std::rc::Rc;
 
 use gpui_kit::base::actions::Confirm;
-use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::{ActiveTheme as _, WindowExt as _};
 use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
-use gpui_kit::{Action, App, AppContext as _, FocusHandle, KeyBinding, Menu, MenuItem, NoAction, ParentElement as _, SharedString, Window, actions, px};
+use gpui_kit::{Action, App, AppContext as _, FocusHandle, KeyBinding, Menu, MenuItem, NoAction, ParentElement as _, SharedString, Styled as _, Window, actions, px};
 
 use crate::model::Model;
 
@@ -108,7 +108,7 @@ pub fn palette(shell: FocusHandle, window: &mut Window, cx: &mut App) {
     );
     let state = cx.new(|cx| CommandState::new(window, cx));
     let focus = state.clone();
-    window.open_dialog(cx, move |dialog, _, _| {
+    window.open_dialog(cx, move |dialog, _, cx| {
         let (chosen, shell) = (groups.clone(), shell.clone());
         let command = groups.iter().fold(Command::new(&state), |command, (name, items)| {
             command.group(CommandGroup::new().label(name.clone()).items(items.iter().map(|(label, action)| CommandItem::new().label(label.clone()).action(action.boxed_clone()))))
@@ -118,7 +118,7 @@ pub fn palette(shell: FocusHandle, window: &mut Window, cx: &mut App) {
             window.close_dialog(cx);
             shell.dispatch_action(chosen[ix.section].1[ix.row].1.as_ref(), window, cx);
         });
-        dialog.centered().close_button(false).w(px(520.)).child(command)
+        dialog.centered().close_button(false).w(px(520.)).p_0().bg(cx.theme().popover).child(command)
     });
     window.defer(cx, move |window, cx| focus.update(cx, |state, cx| state.focus(window, cx)));
 }
@@ -150,7 +150,7 @@ mod tests {
     use crate::layout::{self, Layout};
     use crate::shell::Shell;
     use crate::model::tests::ws;
-    use gpui_kit::{AppContext as _, Bounds, Entity, Focusable as _, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use gpui_kit::{Bounds, Entity, Focusable as _, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
 
     fn open(cx: &mut TestAppContext, ids: &[(u64, &str)], current: Option<u64>) -> (gpui_kit::AnyWindowHandle, Entity<Model>) {
         pulpo_server::paths::use_test_root(&layout::scratch("keys"));
