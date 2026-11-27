@@ -5,7 +5,7 @@ use gpui_kit::component::{Icon, IconName, Sizable as _, Size};
 use gpui_kit::{Context, ElementId, Hsla, IntoElement, ParentElement as _, Render, RenderOnce, Styled as _, Transformation, Window, div, percentage, px};
 
 const TURN: Duration = Duration::from_millis(800);
-const PULSE: Duration = Duration::from_millis(630);
+const PULSE: Duration = Duration::from_millis(680);
 const STILL: f32 = 0.3;
 const DOT: f32 = 4.;
 const GAP: f32 = 9.;
@@ -62,22 +62,21 @@ struct Waving {
     color: Hsla,
 }
 
+/// Two opposite corners swap, each along a curve around the corner on its left, so all four line up halfway.
 fn square(pulses: f32) -> [(f32, f32); 4] {
     let moving = (pulses.fract() / (1. - STILL)).min(1.);
-    let ease = |t: f32| if t < 0.5 { 4. * t * t * t } else { 1. - (2. - 2. * t).powi(3) / 2. };
-    let reach = match moving {
-        t if t < 0.4 => ease(t / 0.4),
-        t if t < 0.6 => 1.,
-        t => ease((1. - t) / 0.4),
-    };
+    let t = if moving < 0.5 { 4. * moving.powi(3) } else { 1. - (2. - 2. * moving).powi(3) / 2. };
     let slash = pulses as u32 % 2 == 0;
-    let corners = [(0., 0.), (1., 0.), (0., 1.), (1., 1.)];
-    corners.map(|(x, y)| {
-        let on_line = if slash { x != y } else { x == y };
-        let t = (1. + x) / 3.;
-        let to = if on_line { (x, y) } else if slash { (t, 1. - t) } else { (t, t) };
-        (x + (to.0 - x) * reach, y + (to.1 - y) * reach)
-    })
+    let curve = |from: (f32, f32), around: (f32, f32), to: (f32, f32)| {
+        let (a, b, c) = ((1. - t) * (1. - t), 2. * t * (1. - t), t * t);
+        (a * from.0 + b * around.0 + c * to.0, a * from.1 + b * around.1 + c * to.1)
+    };
+    let [top_left, top_right, bottom_left, bottom_right] = [(0., 0.), (1., 0.), (0., 1.), (1., 1.)];
+    if slash {
+        [curve(top_left, bottom_left, bottom_right), top_right, bottom_left, curve(bottom_right, top_right, top_left)]
+    } else {
+        [top_left, curve(top_right, top_left, bottom_left), curve(bottom_left, bottom_right, top_right), bottom_right]
+    }
 }
 
 impl Render for Waving {
@@ -149,10 +148,13 @@ mod tests {
         let peak = (1. - STILL) / 2.;
         assert!(square(peak).iter().all(|&(x, y)| near(x + y, 1.)), "{:?}", square(peak));
         assert!(square(1. + peak).iter().all(|&(x, y)| near(x, y)), "{:?}", square(1. + peak));
-        let mut xs: Vec<f32> = square(peak).iter().map(|p| p.0).collect();
-        xs.sort_by(f32::total_cmp);
-        assert!(xs.windows(2).all(|w| near(w[1] - w[0], 1. / 3.)), "evenly spaced: {xs:?}");
-        assert_eq!(square(0.9), [(0., 0.), (1., 0.), (0., 1.), (1., 1.)]);
+        let corners = |dots: [(f32, f32); 4]| {
+            let mut dots = dots.map(|(x, y)| ((x * 10.).round() as i32, (y * 10.).round() as i32));
+            dots.sort();
+            dots
+        };
+        assert_eq!(corners(square(0.9)), [(0, 0), (0, 10), (10, 0), (10, 10)], "at rest, a square");
+        assert_eq!(corners(square(1. - STILL)), corners(square(0.)), "after a swap, the same square");
     }
 
     #[gpui_kit::test]
