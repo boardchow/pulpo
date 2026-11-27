@@ -11,7 +11,7 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::tree::{TreeItem, TreeState, tree};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, Bounds, MouseButton, Pixels, Role, canvas, relative, MouseMoveEvent, MouseUpEvent, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, Bounds, MouseButton, Pixels, Role, ScrollStrategy, canvas, relative, MouseMoveEvent, MouseUpEvent, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
 use pulpo_server::changes::{self, Comment, Commit};
 use pulpo_server::proto::ToServer;
 
@@ -353,10 +353,25 @@ impl ChangesView {
         });
     }
 
+    pub fn focus_first(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.shows_diff() {
+            return;
+        }
+        if !self.tree {
+            return window.focus(&self.state.focus_handle(cx), cx);
+        }
+        self.items.update(cx, |tree, cx| {
+            tree.set_selected_index(tree.entry(0).map(|_| 0), cx);
+            tree.scroll_to_item(0, ScrollStrategy::Top);
+            tree.focus(window, cx);
+        });
+    }
+
     fn focus_tree(&mut self, _: &FocusTree, window: &mut Window, cx: &mut Context<Self>) {
         if !self.tree {
             return cx.propagate();
         }
+        self.state.update(cx, |state, cx| state.set_selected_lines(None, cx));
         if let Some(path) = self.viewing.clone() {
             self.mark(path, cx);
         }
@@ -1190,6 +1205,20 @@ pub(crate) mod tests {
         assert_eq!(view.read_with(cx, |v, cx| v.state.read(cx).selected_lines()), Some(DiffLineRange::new("b.txt", DiffSide::Modified, 1, 1)));
         press(cx, handle, "escape");
         assert!(tree_focused(cx, handle));
+        assert_eq!(view.read_with(cx, |v, cx| v.state.read(cx).selected_lines()), None, "the diff shows no line any more");
+    }
+
+    #[gpui_kit::test]
+    fn showing_changes_puts_the_keys_on_the_first_row(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        with_tree(cx, handle, &view);
+        act(cx, handle, |window, cx| view.update(cx, |view, cx| view.focus_first(window, cx)));
+        assert!(tree_focused(cx, handle));
+        assert_eq!(view.read_with(cx, |view, cx| view.items.read(cx).selected_index()), Some(0));
+        press(cx, handle, "enter");
+        assert!(diff_focused(cx, handle, &view));
+        assert_eq!(view.read_with(cx, |v, cx| v.state.read(cx).selected_lines()), Some(DiffLineRange::new("a.txt", DiffSide::Modified, 1, 1)));
     }
 
     #[gpui_kit::test]

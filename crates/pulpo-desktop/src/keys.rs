@@ -3,7 +3,7 @@ use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, NoAction, actions};
 
 use crate::model::Model;
 
-actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ExpandPanel, ToggleSetupLog, ToggleChangedFiles, ToggleSidebar, OpenPullRequest, FocusComposer, Stop, SaveFile, FindInFile, FindFile, SelectPrevious, SelectNext, FocusDiff, FocusTree, CommentLines]);
+actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ExpandPanel, ToggleSetupLog, ToggleChangedFiles, ToggleSidebar, OpenPullRequest, FocusComposer, Stop, SaveFile, FindInFile, FindFile, SelectPrevious, SelectNext, FocusDiff, FocusTree, CommentLines, OpenSelected]);
 
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = pulpo, no_json)]
@@ -35,6 +35,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-f", FindInFile, Some("Files")),
         KeyBinding::new("up", SelectPrevious, Some("FilesFilter > Input")),
         KeyBinding::new("down", SelectNext, Some("FilesFilter > Input")),
+        KeyBinding::new("enter", OpenSelected, Some("FilesTree > Tree")),
         KeyBinding::new("enter", Confirm { secondary: false }, Some("ChangesTree > Tree")),
         KeyBinding::new("enter", FocusDiff, Some("ChangesTree > Tree")),
         KeyBinding::new("escape", FocusTree, Some("Changes > Diff")),

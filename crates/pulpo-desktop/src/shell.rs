@@ -734,8 +734,18 @@ impl Render for Shell {
             .on_action(cx.listener(|this, action: &SelectWorkspace, _, cx| this.change(cx, |m| m.select_nth(action.0))))
             .on_action(cx.listener(|this, _: &NewTerminal, _, cx| this.new_terminal(cx)))
             .on_action(cx.listener(|this, _: &CloseTerminal, window, cx| this.close_focused_terminal(window, cx)))
-            .on_action(cx.listener(|this, _: &ShowChanges, _, cx| this.show_tab(0, cx)))
-            .on_action(cx.listener(|this, _: &ShowFiles, _, cx| this.show_tab(1, cx)))
+            .on_action(cx.listener(|this, _: &ShowChanges, window, cx| {
+                this.show_tab(0, cx);
+                if let Some(changes) = this.changes.clone().filter(|_| this.form.is_none()) {
+                    changes.update(cx, |changes, cx| changes.focus_first(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ShowFiles, window, cx| {
+                this.show_tab(1, cx);
+                if let Some(files) = this.files.clone().filter(|_| this.form.is_none()) {
+                    files.update(cx, |files, cx| files.focus_tree(window, cx));
+                }
+            }))
             .on_action(cx.listener(|this, _: &FindFile, window, cx| {
                 this.show_tab(1, cx);
                 if let Some(files) = this.files.clone().filter(|_| this.form.is_none()) {
@@ -1337,6 +1347,18 @@ mod tests {
         act(cx, handle, |window, cx| window.press("cmd-p", cx));
         assert_eq!(shell.read_with(cx, |shell, _| shell.layout.panel), Panel::Shown);
         assert_eq!(act(cx, handle, |window, _| (window.find("tab-files").selected(), window.find("files-filter").focused())), (Some(true), Some(true)));
+    }
+
+    #[gpui_kit::test]
+    fn cmd_shift_f_puts_the_keys_on_the_files_tree(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        files_root(cx, handle, &shell);
+        act(cx, handle, |window, cx| window.dispatch_action(Box::new(ShowFiles), cx));
+        let in_tree = act(cx, handle, |window, cx| {
+            window.render_frame(cx);
+            window.context_stack().last().is_some_and(|context| context.contains("Tree"))
+        });
+        assert!(in_tree);
     }
 
     #[gpui_kit::test]
