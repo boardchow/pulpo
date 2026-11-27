@@ -99,7 +99,7 @@ pub fn apply(cx: &mut App) {
             *c = rgb(0xE3E4E7).into();
         }
         t.muted_foreground = rgb(0x97979A).into();
-        for c in [&mut t.accent, &mut t.sidebar_accent, &mut t.list_hover] {
+        for c in [&mut t.accent, &mut t.sidebar_accent, &mut t.list_hover, &mut t.list_active] {
             *c = rgb(0x1E2025).into();
         }
         t.overlay = hsla(0., 0., 0., 0.);

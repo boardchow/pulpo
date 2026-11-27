@@ -1,15 +1,17 @@
+use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
+use std::rc::Rc;
 use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffEvent, DiffFile, DiffFileStatus, DiffHoverHighlight, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffParseError, DiffParseOptions, DiffSide, DiffState};
+use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffFile, DiffGutterMarker, DiffFileStatus, DiffHoverHighlight, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffParseError, DiffParseOptions, DiffSide, DiffState};
 use gpui_kit::component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::tree::{TreeItem, TreeState, tree};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, Bounds, MouseButton, Pixels, canvas, MouseDownEvent, MouseMoveEvent, MouseUpEvent, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
 use pulpo_server::changes::{self, Comment};
 use pulpo_server::proto::ToServer;
 
@@ -28,11 +30,14 @@ pub struct ChangesView {
     error: Option<SharedString>,
     hovered: Option<DiffLinePosition>,
     viewing: Option<SharedString>,
+    /// Where each drawn file header sat this frame and the last, to find the file at the top of the scroll.
+    headers: Rc<RefCell<[Vec<(SharedString, Pixels)>; 2]>>,
     root: Option<PathBuf>,
     drafts: HashMap<u64, Draft>,
     followed: Vec<Comment>,
-    /// A drag over line numbers is under way; keys and select-all end selections too.
-    dragging: bool,
+    /// Where a press on the add button started: a drag from it comments on a range.
+    pressed: Option<DiffLinePosition>,
+    on_add: bool,
     _poll: Option<Task<()>>,
 }
 
@@ -44,17 +49,11 @@ struct Draft {
 }
 
 impl ChangesView {
-    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(model: Entity<Model>, _window: &mut Window, cx: &mut Context<Self>) -> Self {
         cx.observe(&model, |this, _, cx| this.watch(cx)).detach();
         let state = cx.new(|cx| DiffState::new([], cx));
-        cx.subscribe_in(&state, window, |this, _, event: &DiffEvent, window, cx| match event {
-            DiffEvent::SelectionStarted(_) => this.dragging = true,
-            DiffEvent::SelectionEnded(range) if std::mem::take(&mut this.dragging) => this.open(range, window, cx),
-            _ => {}
-        })
-        .detach();
         let items = cx.new(|cx| TreeState::new(cx));
-        let mut this = Self { model, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, root: None, drafts: HashMap::new(), followed: vec![], dragging: false, _poll: None };
+        let mut this = Self { model, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, headers: Rc::default(), root: None, drafts: HashMap::new(), followed: vec![], pressed: None, on_add: false, _poll: None };
         this.watch(cx);
         this
     }
@@ -78,8 +77,16 @@ impl ChangesView {
     }
 
     pub fn scroll_to(&mut self, path: &str, cx: &mut Context<Self>) {
-        self.viewing = Some(SharedString::from(path.to_string()));
+        self.mark(SharedString::from(path.to_string()), cx);
         self.state.update(cx, |state, cx| state.scroll_to_file(path, cx));
+    }
+
+    fn mark(&mut self, path: SharedString, cx: &mut Context<Self>) {
+        self.items.update(cx, |tree, cx| {
+            let ix = tree.index_of(&path);
+            tree.set_selected_index(ix, cx);
+        });
+        self.viewing = Some(path);
         cx.notify();
     }
 
@@ -154,9 +161,14 @@ impl ChangesView {
         }
         match files {
             Ok(files) => {
-                (self.files, self.error) = (files.len(), None);
+                (self.files, self.error, self.pressed) = (files.len(), None, None);
                 let items = tree_items("", files.iter().map(|f| f.path().as_ref()).collect());
-                self.items.update(cx, |tree, cx| tree.set_items(items, cx));
+                let viewing = self.viewing.clone();
+                self.items.update(cx, |tree, cx| {
+                    tree.set_items(items, cx);
+                    let ix = viewing.and_then(|path| tree.index_of(&path));
+                    tree.set_selected_index(ix, cx);
+                });
                 let anchor = self.draft(cx).map(|draft| DiffLinePosition::new(draft.comment.path.clone(), side(&draft.comment), draft.comment.last)).or(self.hovered.clone());
                 self.state.update(cx, |state, cx| {
                     state.set_files(files, cx);
@@ -180,8 +192,9 @@ impl ChangesView {
             true => (range.side(), range.start().min(range.end()), range.start().max(range.end())),
             false => {
                 let (old, new) = if range.side() == DiffSide::Original { (range.start(), range.end()) } else { (range.end(), range.start()) };
-                let first = changes::new_line_after(&self.patch, range.path(), old).unwrap_or(new).min(new);
-                (DiffSide::Modified, first, new)
+                let after = changes::new_line_after(&self.patch, range.path(), old).unwrap_or(new);
+                let (first, last) = if after <= new { (after, new) } else { (new, after - 1) };
+                (DiffSide::Modified, first, last)
             }
         };
         let range = DiffLineRange::new(range.path().clone(), side, first, last);
@@ -195,6 +208,11 @@ impl ChangesView {
     }
 
     /// Only Esc drops a draft with text in it.
+    fn dragged(&self) -> Option<DiffLineRange> {
+        let (from, to) = (self.pressed.as_ref().filter(|_| self.on_add)?, self.hovered.as_ref()?);
+        (from.path() == to.path()).then(|| DiffLineRange::new(from.path().clone(), from.side(), from.line(), to.line()).with_end_side(to.side()))
+    }
+
     fn keeps_draft(&self, window: &mut Window, cx: &mut App) -> bool {
         let Some(input) = self.draft(cx).map(|draft| draft.input.clone()).filter(|input| !input.read(cx).value().trim().is_empty()) else { return false };
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -242,6 +260,7 @@ impl ChangesView {
             None => list.push(Comment { id: list.iter().map(|c| c.id).max().unwrap_or(0) + 1, text, ..comment }),
         }
         self.send(list, cx);
+        window.dispatch_action(Box::new(crate::keys::FocusComposer), cx);
     }
 
     fn delete(&mut self, id: u64, cx: &mut Context<Self>) {
@@ -276,6 +295,20 @@ fn counts(added: usize, removed: usize, cx: &App) -> impl Iterator<Item = gpui_k
     added.into_iter().chain(removed)
 }
 
+/// The last file whose header is at or above the top of `view`, else the one before the first header below it.
+/// A header drawn `before` and gone now left through the nearer edge.
+fn file_at_top(order: &[SharedString], drawn: &[(SharedString, Pixels)], before: &[(SharedString, Pixels)], view: Bounds<Pixels>) -> Option<SharedString> {
+    let index = |path: &SharedString| order.iter().position(|p| p == path);
+    let middle = view.top() + view.size.height / 2.;
+    let gone = before.iter().filter(|(path, _)| !drawn.iter().any(|(p, _)| p == path));
+    let went_up = gone.clone().filter(|(_, y)| *y < middle).map(|(path, _)| (path.clone(), view.top()));
+    let went_down = gone.filter(|(_, y)| *y >= middle).map(|(path, _)| (path.clone(), view.bottom()));
+    let headers: Vec<_> = drawn.iter().cloned().chain(went_up).chain(went_down).collect();
+    let above = headers.iter().filter(|(_, y)| *y <= view.top() + px(1.)).filter_map(|(path, _)| index(path)).max();
+    let below = headers.iter().filter_map(|(path, _)| index(path)).min();
+    above.or(below.map(|ix| ix.saturating_sub(1))).and_then(|ix| order.get(ix).cloned())
+}
+
 fn side(comment: &Comment) -> DiffSide {
     if comment.deleted { DiffSide::Original } else { DiffSide::Modified }
 }
@@ -284,7 +317,7 @@ fn annotation_id(comment: &Comment) -> ElementId {
     ("comment", comment.id).into()
 }
 
-fn comment_row(comment: &Comment, view: WeakEntity<ChangesView>, cx: &App) -> AnyElement {
+fn comment_row(comment: &Comment, in_prompt: bool, view: WeakEntity<ChangesView>, cx: &App) -> AnyElement {
     let (id, muted) = (comment.id, cx.theme().muted_foreground);
     let group = SharedString::from(format!("comment-{id}"));
     let button = |name: &str, icon: Icon, tooltip: &'static str| theme::icon_button(SharedString::from(format!("{name}-comment-{id}")), icon.text_color(muted)).tooltip(tooltip);
@@ -299,7 +332,7 @@ fn comment_row(comment: &Comment, view: WeakEntity<ChangesView>, cx: &App) -> An
         .id(group.clone())
         .group(group.clone())
         .gap_1()
-        .child(div().text_color(muted).child(format!("{place}{} \u{b7} Added to prompt", if comment.deleted { " (deleted)" } else { "" })))
+        .child(div().text_color(muted).child(format!("{place}{}{}", if comment.deleted { " (deleted)" } else { "" }, if in_prompt { " \u{b7} Added to prompt" } else { "" })))
         .when(comment.outdated, |el| el.children(comment.code.iter().map(|line| div().font_family(cx.theme().mono_font_family.clone()).text_color(muted).child(format!("> {line}")))))
         .child(
             h_flex()
@@ -338,12 +371,12 @@ impl Render for ChangesView {
 impl ChangesView {
     fn file_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let stats: HashMap<String, (usize, usize)> = self.state.read(cx).files().iter().map(|f| (f.path().to_string(), (f.additions(), f.deletions()))).collect();
-        let (view, muted, viewing) = (cx.entity().downgrade(), cx.theme().muted_foreground, self.viewing.clone());
+        let (view, muted) = (cx.entity().downgrade(), cx.theme().muted_foreground);
         tree(&self.items, move |ix, entry, _, _, cx| {
             let (id, folder) = (entry.item().id.clone(), entry.is_folder());
             let icon = Icon::new(if folder { LucideIcon::Folder } else { LucideIcon::File }).size(theme::icon_size()).text_color(muted);
             let view = view.clone();
-            ListItem::new(ix).selected(viewing.as_ref() == Some(&id)).pl(px(8. + 12. * entry.depth() as f32)).pr_2().cursor_pointer().text_size(theme::text()).on_click({
+            ListItem::new(ix).rounded(px(6.)).pl(px(8. + 12. * entry.depth() as f32)).pr_2().cursor_pointer().text_size(theme::text()).on_click({
                 let id = id.clone();
                 move |_, _, cx| {
                     view.update(cx, |this, cx| this.scroll_to(&id, cx)).ok();
@@ -387,24 +420,27 @@ impl ChangesView {
         let decorations: Vec<DiffDecoration> = comments.iter().filter(|c| !c.outdated).map(|c| DiffDecoration::new(DiffLineRange::new(c.path.clone(), side(c), c.first, c.last)).with_background(tint)).collect();
         let draft = self.draft(cx).map(|draft| (draft.comment.id, draft.input.clone()));
         let offline = self.model.read(cx).link.is_none();
+        let in_prompt = self.model.read(cx).current_chat().is_some_and(crate::composer::composes);
         let (view, font) = (cx.entity().downgrade(), cx.theme().font_family.clone());
-        let hover_view = view.clone();
+        let (hover_view, headers) = (view.clone(), self.headers.clone());
         let diff = Diff::new(&self.state)
             .hover_highlight(DiffHoverHighlight::Line)
             .hunk_separator(DiffHunkSeparator::LineInfo)
             .change_indicator(DiffChangeIndicator::Bars)
             .soft_wrap(true)
-            .render_header(|file, _, cx| {
+            .render_header(move |file, _, cx| {
                 let muted = cx.theme().muted_foreground;
                 let status = match file.status() {
                     DiffFileStatus::Added => Some("Added file"),
                     DiffFileStatus::Deleted => Some("Deleted file"),
                     _ => None,
                 };
+                let (headers, path) = (headers.clone(), file.path().clone());
                 h_flex()
                     .w_full()
                     .min_w_0()
                     .gap_2()
+                    .child(canvas(move |bounds, _, _| headers.borrow_mut()[0].push((path, bounds.top())), |_, _, _, _| {}).absolute().size_0())
                     .child(div().flex_1().min_w_0().truncate().child(file.path().clone()))
                     .children(counts(file.additions(), file.deletions(), cx))
                     .children(status.map(|status| div().text_color(muted).child(status)))
@@ -426,30 +462,38 @@ impl ChangesView {
                         .when(offline, |el| el.child(div().id("not-connected").test_support().aria_label(NOT_CONNECTED).text_color(cx.theme().danger).child(NOT_CONNECTED)))
                         .into_any_element()
                     }
-                    None => row.child(comment_row(comment, view.clone(), cx)).into_any_element(),
+                    None => row.child(comment_row(comment, in_prompt, view.clone(), cx)).into_any_element(),
                 }
             })
-            .on_add_annotation({
+            .gutter_markers(self.hovered.iter().map(|line| DiffGutterMarker::new("add-comment", line.clone())))
+            .render_gutter_marker({
                 let view = hover_view.clone();
-                move |range, window, cx| {
-                    view.update(cx, |this, cx| this.open(range, window, cx)).ok();
+                move |_, _, cx| {
+                    let view = view.clone();
+                    div()
+                        .id("add-comment")
+                        .test_support()
+                        .size(px(16.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .cursor_pointer()
+                        .bg(cx.theme().primary)
+                        .text_color(cx.theme().primary_foreground)
+                        .child(Icon::new(IconName::Plus).size(px(12.)))
+                        .on_mouse_down(MouseButton::Left, move |_, _, cx| {
+                            view.update(cx, |this, _| this.on_add = true).ok();
+                        })
                 }
             })
-            .on_line_click({
-                let view = hover_view.clone();
-                move |line, _, window, cx| {
-                    let range = DiffLineRange::new(line.path().clone(), line.side(), line.line(), line.line());
-                    view.update(cx, |this, cx| this.open(&range, window, cx)).ok();
-                }
-            })
-            // shortcut: the tree marks the file under the pointer, not the one at the top of the scroll; follow the scroll when DiffState exposes it.
+            // A row reports leaving after the next one reports entering, and a pressed row stops reporting; only leaving the diff clears it.
             .on_line_hover(move |line, _, cx| {
                 if let Some(line) = line {
                     hover_view
                         .update(cx, |this, cx| {
-                            this.hovered = Some(line.clone());
-                            if this.viewing.as_ref() != Some(line.path()) {
-                                this.viewing = Some(line.path().clone());
+                            if this.hovered.as_ref() != Some(line) {
+                                this.hovered = Some(line.clone());
                                 cx.notify();
                             }
                         })
@@ -458,10 +502,63 @@ impl ChangesView {
             });
         // The kit sizes diff text at the mono size per 16px of rem, and the theme's rem is larger.
         let diff = window.with_rem_size(Some(px(16.)), |window| gpui_kit::RenderOnce::render(diff, window, cx).into_any_element());
+        let top = Rc::new(Cell::new(Bounds::default()));
+        let order: Vec<SharedString> = self.state.read(cx).files().iter().map(|f| f.path().clone()).collect();
+        let (seen_top, headers, tracker) = (top.clone(), self.headers.clone(), cx.entity().downgrade());
+        let diff = div()
+            .id("changes-diff")
+            .relative()
+            .size_full()
+            .on_hover(cx.listener(|this, hovered: &bool, _, cx| {
+                if !hovered && !this.on_add {
+                    this.hovered = None;
+                    cx.notify();
+                }
+            }))
+            .child(canvas(move |bounds, _, _| top.set(bounds), |_, _, _, _| {}).absolute().size_full())
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, _| {
+                if event.button == MouseButton::Left {
+                    (this.pressed, this.on_add) = (this.hovered.clone(), false);
+                }
+            }))
+            .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
+                if let Some(range) = this.dragged().filter(|_| event.pressed_button == Some(MouseButton::Left)) {
+                    this.state.update(cx, |state, cx| state.set_selected_lines(Some(range), cx));
+                }
+            }))
+            .capture_any_mouse_up(cx.listener(|this, _: &MouseUpEvent, window, cx| {
+                let range = this.dragged();
+                (this.pressed, this.on_add) = (None, false);
+                if let Some(range) = range {
+                    this.open(&range, window, cx);
+                }
+            }))
+            .child(diff)
+            .child(
+                canvas(
+                    move |_, _, cx| {
+                        let [drawn, before] = &mut *headers.borrow_mut();
+                        let at_top = file_at_top(&order, drawn, before, seen_top.get());
+                        *before = std::mem::take(drawn);
+                        if let Some(at_top) = at_top {
+                            tracker.update(cx, |this, cx| {
+                                if this.viewing.as_ref() != Some(&at_top) {
+                                    this.mark(at_top, cx);
+                                }
+                            })
+                            .ok();
+                        }
+                    },
+                    |_, _, _, _| {},
+                )
+                .absolute()
+                .size_0(),
+            )
+            .into_any_element();
         if !self.tree {
             return diff;
         }
-        h_flex().size_full().child(div().w(px(220.)).h_full().flex_shrink_0().border_r_1().border_color(cx.theme().border).child(self.file_tree(cx))).child(div().flex_1().min_w_0().h_full().child(diff)).into_any_element()
+        h_flex().size_full().child(div().w(px(220.)).h_full().flex_shrink_0().p_1().border_r_1().border_color(cx.theme().border).child(self.file_tree(cx))).child(div().flex_1().min_w_0().h_full().child(diff)).into_any_element()
     }
 }
 
@@ -527,6 +624,46 @@ pub(crate) mod tests {
         let mut lines = vec![];
         rows(&tree_items("", vec!["src/a/b.rs", "src/a/c.rs", "README.md"]), 0, &mut lines);
         assert_eq!(lines, ["src/a/", "  b.rs", "  c.rs", "README.md"]);
+    }
+
+    #[test]
+    fn the_file_at_the_top_is_the_last_header_above_it() {
+        let order: Vec<SharedString> = vec!["a".into(), "b".into(), "c".into()];
+        let list = |headers: &[(&str, f32)]| headers.iter().map(|(p, y)| (SharedString::from(p.to_string()), px(*y))).collect::<Vec<_>>();
+        let view = Bounds { origin: gpui_kit::point(px(0.), px(100.)), size: gpui_kit::size(px(500.), px(600.)) };
+        let at = |drawn: &[(&str, f32)], before: &[(&str, f32)]| file_at_top(&order, &list(drawn), &list(before), view);
+        assert_eq!(at(&[("a", 100.), ("b", 300.)], &[]).as_deref(), Some("a"));
+        assert_eq!(at(&[("a", -500.), ("b", 80.), ("c", 400.)], &[]).as_deref(), Some("b"));
+        assert_eq!(at(&[("c", 300.)], &[]).as_deref(), Some("b"), "b's header scrolled away, its lines fill the top");
+        assert_eq!(at(&[], &[]), None, "nothing to go by keeps the mark");
+        assert_eq!(at(&[], &[("b", 200.)]).as_deref(), Some("b"), "a header that left from the upper half went up");
+        assert_eq!(at(&[], &[("c", 650.)]).as_deref(), Some("b"), "one that left from the lower half went down");
+    }
+
+    #[gpui_kit::test]
+    fn the_tree_marks_the_file_scrolled_to_the_top(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        std::fs::write(repo.join("a.txt"), (0..200).map(|n| format!("line {n}\n")).collect::<String>()).unwrap();
+        std::fs::write(repo.join("b.txt"), (0..200).map(|n| format!("new {n}\n")).collect::<String>()).unwrap();
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        let viewing = |cx: &mut TestAppContext| view.read_with(cx, |view, cx| view.items.read(cx).selected_item().map(|item| item.id.to_string()));
+        act(cx, handle, |window, cx| window.render_frame(cx));
+        assert_eq!(viewing(cx).as_deref(), Some("a.txt"));
+        for _ in 0..200 {
+            act(cx, handle, |window, cx| {
+                window.scroll("diff-body", gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(-80.))), cx);
+                window.render_frame(cx);
+            });
+        }
+        act(cx, handle, |window, cx| window.render_frame(cx));
+        assert_eq!(viewing(cx).as_deref(), Some("b.txt"));
+        for _ in 0..200 {
+            act(cx, handle, |window, cx| {
+                window.scroll("diff-body", gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(80.))), cx);
+                window.render_frame(cx);
+            });
+        }
+        assert_eq!(viewing(cx).as_deref(), Some("a.txt"), "and back up");
     }
 
     #[gpui_kit::test]
@@ -613,31 +750,57 @@ pub(crate) mod tests {
         assert_eq!(draft_text(cx, &view), None);
     }
 
-    #[gpui_kit::test]
-    fn a_drag_from_deleted_to_added_lines_comments_on_the_whole_range(cx: &mut TestAppContext) {
+    /// Drags with the mouse between two points of the window, then writes "These" and saves; `None` for x starts on the add button.
+    fn drag_and_comment(cx: &mut TestAppContext, from: (Option<f32>, f32), to: f32) -> (Option<String>, Vec<Vec<Comment>>) {
         let repo = repo(true);
         let (handle, _, view, sent) = open(cx, &[&repo]);
-        let range = DiffLineRange::new("a.txt", DiffSide::Original, 2, 3).with_end_side(DiffSide::Modified);
-        let state = view.read_with(cx, |view, _| view.state.clone());
-        act(cx, handle, |_, cx| {
-            state.update(cx, |_, cx| {
-                cx.emit(DiffEvent::SelectionStarted(range.clone()));
-                cx.emit(DiffEvent::SelectionEnded(range.clone()));
-            })
+        act(cx, handle, |window, cx| {
+            window.drag(gpui_kit::point(px(300.), px(from.1)), gpui_kit::point(px(300.), px(from.1)), cx);
+            window.render_frame(cx);
         });
-        act(cx, handle, |window, cx| window.input("Both lines", cx));
+        let x = from.0.unwrap_or_else(|| cx.update_window(handle, |_, window, _| f32::from(window.find("add-comment").bounds().center().x)).unwrap());
+        act(cx, handle, |window, cx| window.drag(gpui_kit::point(px(x), px(from.1)), gpui_kit::point(px(x), px(to)), cx));
+        let draft = draft_text(cx, &view);
+        act(cx, handle, |window, cx| window.input("These", cx));
         act(cx, handle, |window, cx| window.press("enter", cx));
-        let comment = Comment { id: 1, path: "a.txt".into(), deleted: false, first: 2, last: 3, text: "Both lines".into(), code: vec!["2".into(), "three".into()], outdated: false };
-        assert_eq!(sent_comments(&sent), [vec![comment]]);
+        (draft, sent_comments(&sent))
+    }
+
+    fn lines(sent: &[Vec<Comment>]) -> Option<(usize, usize)> {
+        sent.last().map(|list| (list[0].first, list[0].last))
     }
 
     #[gpui_kit::test]
-    fn a_selection_made_with_keys_opens_no_draft(cx: &mut TestAppContext) {
+    fn a_drag_from_the_add_button_comments_on_the_range(cx: &mut TestAppContext) {
+        let (_, sent) = drag_and_comment(cx, (None, 38.), 95.);
+        assert_eq!(lines(&sent), Some((1, 3)), "{sent:?}");
+    }
+
+    #[gpui_kit::test]
+    fn a_click_on_the_add_button_comments_on_its_line(cx: &mut TestAppContext) {
+        let (_, sent) = drag_and_comment(cx, (None, 95.), 95.);
+        assert_eq!(lines(&sent), Some((3, 3)), "{sent:?}");
+    }
+
+    #[gpui_kit::test]
+    fn code_is_left_to_select(cx: &mut TestAppContext) {
+        assert_eq!(drag_and_comment(cx, (Some(200.), 38.), 95.).0, None, "a drag over code selects text");
+        assert_eq!(drag_and_comment(cx, (Some(200.), 95.), 95.).0, None, "a click on code opens nothing");
+    }
+
+    #[gpui_kit::test]
+    fn a_range_from_deleted_into_added_lines_covers_the_added_side(cx: &mut TestAppContext) {
         let repo = repo(true);
-        let (handle, _, view, _) = open(cx, &[&repo]);
-        let state = view.read_with(cx, |view, _| view.state.clone());
-        act(cx, handle, |_, cx| state.update(cx, |_, cx| cx.emit(DiffEvent::SelectionEnded(DiffLineRange::new("a.txt", DiffSide::Modified, 1, 3)))));
-        assert_eq!(draft_text(cx, &view), None);
+        std::fs::write(repo.join("a.txt"), "zero\none\n2\nthree\n").unwrap();
+        let (handle, _, view, sent) = open(cx, &[&repo]);
+        let save = |cx: &mut TestAppContext, range: DiffLineRange| {
+            cx.update_window(handle, |_, window, cx| view.update(cx, |view, cx| view.open(&range, window, cx))).unwrap();
+            act(cx, handle, |window, cx| window.input("x", cx));
+            act(cx, handle, |window, cx| window.press("enter", cx));
+            sent_comments(&sent).last().cloned().unwrap_or_default().iter().map(|c| (c.first, c.last)).collect::<Vec<_>>()
+        };
+        assert!(save(cx, DiffLineRange::new("a.txt", DiffSide::Original, 2, 4).with_end_side(DiffSide::Modified)).contains(&(3, 4)), "down from a deleted line");
+        assert!(save(cx, DiffLineRange::new("a.txt", DiffSide::Modified, 1, 2).with_end_side(DiffSide::Original)).contains(&(1, 2)), "down from an added line into deleted ones");
     }
 
     #[gpui_kit::test]

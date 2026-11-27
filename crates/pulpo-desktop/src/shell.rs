@@ -1038,6 +1038,42 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_saved_comment_hands_the_keys_to_the_composer(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        cx.update(crate::keys::bind);
+        let repo = crate::changes_view::tests::repo(true);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        let (link, sent) = pulpo_server::client::recorder();
+        let chat = pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status: pulpo_server::proto::ChatStatus::Quiet, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None };
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.workspaces[0] = Workspace { root: repo.clone(), kind: Kind::Folder, worktree: None, ..m.workspaces[0].clone() };
+                (m.link, m.chats) = (Some(link), vec![chat]);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.within(("diff-file", 0usize)).within(("new", 1usize)).hover("source", cx);
+            window.render_frame(cx);
+            window.click("add-comment", cx);
+            window.input("Rename", cx);
+            window.press("enter", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.input("go", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        let prompts: Vec<_> = sent.lock().unwrap().iter().filter_map(|m| if let ToServer::Prompt { text, .. } = m { Some(text.clone()) } else { None }).collect();
+        assert_eq!(prompts, ["go"], "what's typed next lands in the composer");
+    }
+
+    #[gpui_kit::test]
     fn switching_away_from_a_comment_draft_keeps_the_keys_working(cx: &mut TestAppContext) {
         let (handle, shell) = open(cx, |_| Phase::Ready, None);
         cx.update(crate::keys::bind);

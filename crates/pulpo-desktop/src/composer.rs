@@ -181,7 +181,10 @@ impl Composer {
         let m = self.model.read(cx);
         let Some(workspace) = m.current_chat().map(|c| c.workspace).filter(|ws| self.shown == Some(*ws) && m.link.is_some()) else { return };
         let images = draft.images.drain(..).map(|image| transcript::Image { mime: image.format.mime_type().into(), data: transcript::base64(&image.bytes) }).collect();
-        let text = [changes::message(&comments), text.trim_end().to_string()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+        let (typed, comments_text) = (text.trim_end().to_string(), changes::message(&comments));
+        // A /command only works at the start of the prompt.
+        let parts = if typed.starts_with('/') { [typed, comments_text] } else { [comments_text, typed] };
+        let text = parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
         m.send(&ToServer::Prompt { workspace, text, images, files: std::mem::take(&mut draft.files) });
         if !comments.is_empty() {
             m.send(&ToServer::Comments { workspace, list: vec![] });
@@ -837,6 +840,11 @@ mod tests {
         set(cx, vec![comment(3, "Alone")]);
         press(cx, handle, "enter");
         assert_eq!(prompts(&sent).len(), 2, "comments alone can be sent");
+        set(cx, vec![comment(4, "Look here")]);
+        type_in(cx, handle, "/review");
+        press(cx, handle, "enter");
+        let text = format!("/review\n\n{}", changes::message(&[comment(4, "Look here")]));
+        assert_eq!(prompts(&sent).last(), Some(&ToServer::Prompt { workspace: 1, text, images: vec![], files: vec![] }), "a command stays first");
     }
 
     fn switch(cx: &mut TestAppContext, handle: AnyWindowHandle, composer: &Entity<Composer>, ws: u64) {

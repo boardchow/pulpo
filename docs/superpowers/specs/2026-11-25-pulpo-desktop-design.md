@@ -387,14 +387,15 @@ Claude Desktop's model.
   unified, with context lines and folded unchanged runs that expand on click. Syntax highlighted. Long lines
   wrap; nothing scrolls sideways.
 - A file tree, hidden by default, toggled from the panel's header or ⌘⇧B; clicking a file scrolls to it. The
-  expanded panel always shows it, without the toggle. It marks the file being looked at.
-- **Comments**: click a line (or drag across line numbers) to write a comment under it. Comments are drafts
-  kept per workspace while the server runs. When a file changes, a comment moves to where its lines went, or
+  expanded panel always shows it, without the toggle. It marks the file at the top of the scroll.
+- **Comments**: a + shows in its own column on the hovered line, as in Claude Desktop. Click it to comment on
+  that line, or drag from it to comment on a range; clicks and drags in the code only select text. Saving a
+  comment hands the keys to the composer. Comments are drafts kept per workspace while the server runs. When a file changes, a comment moves to where its lines went, or
   is marked outdated.
 - **Comments go straight to the prompt**, as Claude Desktop does: each saved comment shows as a card in the
   composer and stays in the diff, labeled "Lines 33–35 · Added to prompt". Removing it from either place
   removes it from both. Sending the message puts the comments first (each with its file, line numbers and the
-  quoted lines), then the typed text, and clears them.
+  quoted lines), then the typed text, and clears them; a typed /command stays first.
 - Refreshes live as the agent edits. The build polls git every 2 s instead of watching files, and parses the
   patch again only when it changed. *(Built that way.)*
 - The counter on the tab is the number of changed files.
@@ -407,8 +408,10 @@ What the build decided:
 - The diff is gpui-kit's `Diff`. Added and removed lines use its success and danger tint, about one step off
   Pulpo's own added and removed colors.
 - A refresh keeps the line under the pointer in view instead of the exact scroll offset, since `DiffState`
-  does not expose its offset. For the same reason the tree marks the file under the pointer (or the last one
-  picked in the tree), not the one at the top of the scroll.
+  does not expose its offset. The tree finds the file at the top from where file headers are drawn each frame
+  (a header that vanished went past the nearer edge).
+- The + lives in the kit's gutter marker column, between the line numbers and the code, since the kit's own
+  add button sits over the code.
 - A drag from deleted into added lines comments on the added side, from the line that replaced the first
   deleted one.
 - The file tree folds a folder that holds only one folder into one row, as Pulpo's TUI does. Its state is
