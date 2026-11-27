@@ -721,7 +721,9 @@ impl FilesView {
         if let Some(text) = self.note.clone() {
             return note(text);
         }
-        let Some(open) = self.open_file() else { return note("Open a file from the tree".into()) };
+        let Some(open) = self.open_file() else {
+            return theme::empty_state("files-empty", Icon::new(LucideIcon::Folder), "Open files appear here", "Pick a file in the tree, or press \u{2318}P to find one.", cx).into_any_element();
+        };
         let bar = open.on_disk.as_ref().map(|on_disk| {
             let text = match on_disk {
                 OnDisk::Changed => "Changed on disk".into(),
@@ -820,8 +822,9 @@ mod tests {
     #[gpui_kit::test]
     fn the_root_lists_folders_first(cx: &mut TestAppContext) {
         let root = root(&[("src/main.rs", ""), ("b.txt", ""), ("a.txt", "")]);
-        let (_, _, view) = open(cx, &[&root]);
+        let (handle, _, view) = open(cx, &[&root]);
         assert_eq!(rows(cx, &view), [(0, "src".into()), (0, "a.txt".into()), (0, "b.txt".into())], "src is collapsed");
+        assert_eq!(label(cx, handle, "files-empty").as_deref(), Some("Open files appear here"));
     }
 
     #[gpui_kit::test]

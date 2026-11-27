@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{Icon, Sizable as _, Size, Theme, ThemeMode};
-use gpui_kit::{App, Div, ElementId, Hsla, ParentElement as _, Pixels, SharedString, Styled as _, div, hsla, px, rgb, rgba};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, Theme, ThemeMode, v_flex};
+use gpui_kit::{App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, hsla, px, rgb, rgba};
 
 pub fn pane_header() -> Pixels {
     px(40.)
@@ -64,6 +64,23 @@ pub fn removed() -> Hsla {
 
 pub fn terminal_selection() -> Hsla {
     rgba(0x5E6AD270).into()
+}
+
+pub fn empty_state(id: &'static str, icon: Icon, title: &'static str, hint: &'static str, cx: &App) -> impl IntoElement + use<> {
+    let muted = cx.theme().muted_foreground;
+    v_flex()
+        .id(id)
+        .test_support()
+        .aria_label(title)
+        .size_full()
+        .items_center()
+        .justify_center()
+        .gap_2()
+        .px_6()
+        .text_size(text())
+        .child(icon.size(icon_size()).text_color(muted))
+        .child(div().mt_1().child(title))
+        .child(div().max_w(px(280.)).text_center().text_color(muted).child(hint))
 }
 
 /// The kit's dialog titles are bigger than the rest of the text.
@@ -147,7 +164,6 @@ pub fn apply(cx: &mut App) {
 mod tests {
     use super::*;
     use gpui_kit::TestAppContext;
-    use gpui_kit::component::ActiveTheme as _;
 
     #[gpui_kit::test]
     fn applies_pulpo_dark(cx: &mut TestAppContext) {

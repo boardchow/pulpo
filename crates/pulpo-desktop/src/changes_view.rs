@@ -510,14 +510,15 @@ impl ChangesView {
         if self.root.is_none() {
             return div().into_any_element();
         }
-        let empty = self.error.clone().or((self.files == 0).then(|| "No changes".into()));
-        if let Some(text) = empty.clone().filter(|_| !self.tree || self.commits.is_empty()) {
-            return note(text, cx);
-        }
-        let diff = match empty {
-            Some(text) => note(text, cx),
-            None => self.diff(window, cx),
+        let empty = |this: &Self, cx: &App| match &this.error {
+            Some(error) => note(error.clone(), cx),
+            None => theme::empty_state("no-changes", Icon::new(LucideIcon::FileDiff), "Changes appear here", "What the agent edits in this workspace shows up here, file by file.", cx).into_any_element(),
         };
+        let nothing = self.error.is_some() || self.files == 0;
+        if nothing && (!self.tree || self.commits.is_empty()) {
+            return empty(self, cx);
+        }
+        let diff = if nothing { empty(self, cx) } else { self.diff(window, cx) };
         if !self.tree {
             let Some(shown) = self.commits.iter().find(|c| self.commit.as_ref() == Some(&c.sha)) else { return diff };
             let line = div().flex_shrink_0().px_3().py_1().truncate().text_size(theme::text()).text_color(cx.theme().muted_foreground).child(format!("{} {}", shown.sha, shown.subject));
@@ -804,6 +805,17 @@ pub(crate) mod tests {
         let (_, _, view, _) = open(cx, &[&repo]);
         assert_eq!(view.read_with(cx, |view, _| view.files()), 2);
         assert_eq!(paths(cx, &view), ["a.txt", "b.txt"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_clean_workspace_says_where_changes_will_appear(cx: &mut TestAppContext) {
+        let repo = repo(false);
+        let (handle, _, _, _) = open(cx, &[&repo]);
+        let label = cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.find("no-changes").label().map(String::from)
+        });
+        assert_eq!(label.unwrap().as_deref(), Some("Changes appear here"));
     }
 
     #[test]
