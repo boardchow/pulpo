@@ -10,7 +10,7 @@ use crate::changes::Comment;
 use crate::transcript::{Entry, Image};
 use crate::workspaces::Workspace;
 
-pub const PROTOCOL: u32 = 4;
+pub const PROTOCOL: u32 = 5;
 const MAX_FRAME: usize = 64 << 20;
 
 const JSON: u8 = 0;
@@ -51,6 +51,7 @@ pub enum ToServer {
     Unqueue { workspace: u64, id: u64, edit: bool },
     /// Replaces the workspace's comments; an empty list removes them.
     Comments { workspace: u64, list: Vec<Comment> },
+    WatchPull { workspace: u64, on: bool },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -76,6 +77,8 @@ pub enum ToClient {
     ChatEntry { workspace: u64, entry: Entry },
     Unqueued { workspace: u64, text: String, files: Vec<PathBuf>, images: Vec<Image> },
     Comments { workspace: u64, list: Vec<Comment> },
+    /// Only workspaces that have a pull request.
+    Pulls { list: Vec<PullInfo> },
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
@@ -115,6 +118,46 @@ pub struct Queued {
     pub text: String,
     pub files: Vec<PathBuf>,
     pub images: u32,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum PullState {
+    Open,
+    Draft,
+    Merged,
+    Closed,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Review {
+    Approved,
+    ChangesRequested,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, Copy, PartialEq)]
+#[serde(rename_all = "snake_case")]
+pub enum Checks {
+    Pending,
+    Passing,
+    Failing,
+}
+
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+pub struct PullInfo {
+    pub workspace: u64,
+    pub number: u64,
+    pub url: String,
+    pub state: PullState,
+    pub review: Option<Review>,
+    pub checks: Option<Checks>,
+    /// Unresolved review threads, whoever started them.
+    pub unresolved: u32,
+    /// Every comment and review body, whoever wrote it: a rise is a new comment.
+    pub comments: u32,
+    /// Feedback goes to the agent.
+    pub watching: bool,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

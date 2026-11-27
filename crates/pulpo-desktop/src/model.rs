@@ -177,6 +177,7 @@ impl Model {
                 return;
             }
             Event::Message(unqueued @ ToClient::Unqueued { .. }) => cx.emit(unqueued),
+            Event::Message(ToClient::Pulls { .. }) => {}
             Event::Screen(id, frame) => {
                 if let Some(view) = self.views.get(&id) {
                     view.update(cx, |view, cx| {

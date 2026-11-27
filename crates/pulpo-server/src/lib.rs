@@ -9,6 +9,7 @@ pub mod git;
 pub mod paths;
 pub mod procs;
 pub mod pty;
+pub mod pulls;
 pub mod proto;
 pub mod projects;
 pub mod repos;

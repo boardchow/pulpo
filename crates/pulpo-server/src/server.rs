@@ -640,7 +640,8 @@ impl Server {
             | ToServer::ChatSeen { .. }
             | ToServer::RetryChat { .. }
             | ToServer::Unqueue { .. }
-            | ToServer::Comments { .. } => {}
+            | ToServer::Comments { .. }
+            | ToServer::WatchPull { .. } => {}
         }
         Ok(())
     }
