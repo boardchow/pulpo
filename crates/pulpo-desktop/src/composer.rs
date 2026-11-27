@@ -12,7 +12,7 @@ use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardEntry, Context, Div, Entity, Image, ImageFormat, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, AppContext as _, ClipboardEntry, Context, Div, Entity, ExternalPaths, Image, ImageFormat, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, TestSupportExt as _, TextRun, Window, div, px,
 };
 use pulpo_server::acp;
@@ -86,6 +86,16 @@ pub struct Composer {
 
 pub fn composes(chat: &ChatInfo) -> bool {
     !chat.read_only && chat.status != ChatStatus::Failed
+}
+
+fn image_format(path: &Path) -> Option<ImageFormat> {
+    match path.extension()?.to_str()?.to_ascii_lowercase().as_str() {
+        "png" => Some(ImageFormat::Png),
+        "jpg" | "jpeg" => Some(ImageFormat::Jpeg),
+        "gif" => Some(ImageFormat::Gif),
+        "webp" => Some(ImageFormat::Webp),
+        _ => None,
+    }
 }
 
 fn busy(chat: &ChatInfo) -> bool {
@@ -168,6 +178,27 @@ impl Composer {
             input.set_value(text, window, cx);
             input.set_selected_range(end..end, cx);
         });
+    }
+
+    /// Takes the images among pasted or dropped entries; false when there are none.
+    fn attach(&mut self, entries: &[ClipboardEntry], window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let (images, too_large): (Vec<Arc<Image>>, Vec<_>) = entries
+            .iter()
+            .flat_map(|entry| match entry {
+                ClipboardEntry::Image(image) => vec![image.clone()],
+                ClipboardEntry::ExternalPaths(paths) => paths.paths().iter().filter_map(|path| Some(Image::from_bytes(image_format(path)?, std::fs::read(path).ok()?))).collect(),
+                _ => vec![],
+            })
+            .filter(|image| matches!(image.format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Webp))
+            .map(Arc::new)
+            .partition(|image| image.bytes.len() <= MAX_IMAGE);
+        if !too_large.is_empty() {
+            window.push_notification(Notification::warning("Image too large: 5 MB at most."), cx);
+        }
+        let took = !images.is_empty() || !too_large.is_empty();
+        self.draft.images.extend(images);
+        cx.notify();
+        took
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -507,26 +538,7 @@ impl Render for Composer {
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, window, cx| this.focus(window, cx)))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(-1, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(1, cx)))
-            .child(Textarea::new(&self.input).appearance(false).cursor_text().token(command_token).on_paste(move |item, window, cx| {
-                let (images, too_large): (Vec<Arc<Image>>, Vec<_>) = item
-                    .entries()
-                    .iter()
-                    .filter_map(|entry| match entry {
-                        ClipboardEntry::Image(image) if matches!(image.format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Webp) => Some(Arc::new(image.clone())),
-                        _ => None,
-                    })
-                    .partition(|image| image.bytes.len() <= MAX_IMAGE);
-                if !too_large.is_empty() {
-                    window.push_notification(Notification::warning("Image too large: 5 MB at most."), cx);
-                }
-                (!images.is_empty() || !too_large.is_empty())
-                    && this
-                        .update(cx, |this, cx| {
-                            this.draft.images.extend(images);
-                            cx.notify();
-                        })
-                        .is_ok()
-            }));
+            .child(Textarea::new(&self.input).appearance(false).cursor_text().token(command_token).on_paste(move |item, window, cx| this.update(cx, |this, cx| this.attach(item.entries(), window, cx)).unwrap_or(false)));
         let workspace = chat.workspace;
         let action = if busy(&chat) {
             Button::new("stop")
@@ -570,6 +582,10 @@ impl Render for Composer {
                     .rounded(px(16.))
                     .border_1()
                     .border_color(border)
+                    .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
+                    .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                        this.attach(&[ClipboardEntry::ExternalPaths(paths.clone())], window, cx);
+                    }))
                     .bg(theme.popover)
                     .when(!attachments.is_empty(), |el| el.child(div().px_3().pt_3().child(AttachmentGroup::new("attachments").children(attachments))))
                     .child(input)
@@ -718,6 +734,25 @@ mod tests {
         let (handle, _, sent) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
         cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, b"png".to_vec()))));
         press(cx, handle, "cmd-v");
+        press(cx, handle, "enter");
+        let image = pulpo_server::transcript::Image { mime: "image/png".into(), data: pulpo_server::transcript::base64(b"png") };
+        assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: String::new(), images: vec![image], files: vec![] }]);
+    }
+
+    #[gpui_kit::test]
+    fn drops_an_image_file(cx: &mut TestAppContext) {
+        let (handle, _, sent) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
+        let dir = crate::layout::scratch("drop");
+        for name in ["shot.PNG", "notes.txt"] {
+            std::fs::write(dir.join(name), b"png").unwrap();
+        }
+        cx.update_window(handle, |_, window, cx| {
+            let position = window.find("composer-input").bounds().center();
+            let paths = gpui_kit::ExternalPaths([dir.join("shot.PNG"), dir.join("notes.txt")].into_iter().collect());
+            window.dispatch_event(gpui_kit::PlatformInput::FileDrop(gpui_kit::FileDropEvent::Entered { position, paths }), cx);
+            window.dispatch_event(gpui_kit::PlatformInput::FileDrop(gpui_kit::FileDropEvent::Submit { position }), cx);
+        })
+        .unwrap();
         press(cx, handle, "enter");
         let image = pulpo_server::transcript::Image { mime: "image/png".into(), data: pulpo_server::transcript::base64(b"png") };
         assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: String::new(), images: vec![image], files: vec![] }]);
