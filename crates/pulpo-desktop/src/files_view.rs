@@ -32,6 +32,7 @@ pub struct FilesView {
     model: Entity<Model>,
     focus: FocusHandle,
     filter: Entity<InputState>,
+    back_to_filter: bool,
     items: Entity<TreeState>,
     folders: HashMap<u64, Folder>,
     shown: Option<u64>,
@@ -99,11 +100,14 @@ impl FilesView {
             cx.subscribe_in(&items, window, |this, _, event: &TreeEvent, window, cx| this.toggle(event, window, cx)),
             cx.subscribe_in(&filter, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => this.search(cx),
-                InputEvent::PressEnter { .. } => this.activate(window, cx),
+                InputEvent::PressEnter { .. } => {
+                    this.back_to_filter = true;
+                    this.activate(window, cx);
+                }
                 _ => {}
             }),
         ];
-        let mut this = Self { model, focus: cx.focus_handle(), filter, items, folders: HashMap::new(), shown: None, note: None, dim: Rc::default(), files: Arc::default(), matches: vec![], hits: None, hit: None, hits_scroll: ScrollHandle::new(), cancel: Arc::default(), _search: None, _open: None, _save: None, _poll: None, trash: files::trash, _subscriptions };
+        let mut this = Self { model, focus: cx.focus_handle(), filter, back_to_filter: false, items, folders: HashMap::new(), shown: None, note: None, dim: Rc::default(), files: Arc::default(), matches: vec![], hits: None, hit: None, hits_scroll: ScrollHandle::new(), cancel: Arc::default(), _search: None, _open: None, _save: None, _poll: None, trash: files::trash, _subscriptions };
         this.watch(window, cx);
         this
     }
@@ -116,18 +120,16 @@ impl FilesView {
         if self.filter.read(cx).value().starts_with('?') {
             return self.focus_filter(window, cx);
         }
-        self.items.update(cx, |tree, cx| {
-            let first = (0..).map_while(|ix| tree.entry(ix)).position(|entry| !entry.is_disabled());
-            tree.set_selected_index(first, cx);
-            tree.scroll_to_item(0, ScrollStrategy::Top);
-            tree.focus(window, cx);
-        });
+        let tree = self.items.read(cx);
+        let first = (0..).map_while(|ix| tree.entry(ix)).position(|entry| !entry.is_disabled());
+        self.select(first, cx);
+        self.items.update(cx, |tree, cx| tree.focus(window, cx));
     }
 
     fn back(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        match self.filter.read(cx).value().is_empty() {
-            true => self.items.update(cx, |tree, cx| tree.focus(window, cx)),
-            false => self.focus_filter(window, cx),
+        match self.back_to_filter || self.filter.read(cx).value().starts_with('?') {
+            true => self.focus_filter(window, cx),
+            false => self.items.update(cx, |tree, cx| tree.focus(window, cx)),
         }
     }
 
@@ -825,7 +827,10 @@ impl FilesView {
                 )
         })
         .context_menu(move |_, entry, popup, _, _| menu(&rows, shown, Some((entry.item().id.to_string(), entry.is_folder())), popup));
-        div().size_full().key_context("FilesTree").on_action(cx.listener(|this, _: &OpenSelected, window, cx| this.activate(window, cx))).child(tree).context_menu(move |popup, _, _| menu(&root, shown, None, popup))
+        div().size_full().key_context("FilesTree").on_action(cx.listener(|this, _: &OpenSelected, window, cx| {
+            this.back_to_filter = false;
+            this.activate(window, cx);
+        })).child(tree).context_menu(move |popup, _, _| menu(&root, shown, None, popup))
     }
 
     fn results(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1032,8 +1037,24 @@ mod tests {
     fn focused_tree(cx: &mut TestAppContext, handle: AnyWindowHandle) -> bool {
         act(cx, handle, |window, cx| {
             window.render_frame(cx);
-            window.context_stack().last().is_some_and(|context| context.contains("Tree"))
+            window.context_stack().iter().any(|context| context.contains("FilesTree"))
         })
+    }
+
+    #[gpui_kit::test]
+    fn esc_goes_back_where_the_file_was_opened_from(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", "one\n"), ("b.txt", "two\n")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        type_filter(cx, handle, &view, "b.txt");
+        act(cx, handle, |window, cx| view.update(cx, |view, cx| view.focus_tree(window, cx)));
+        press(cx, handle, "enter");
+        assert!(focused_editor(cx, handle, &view));
+        press(cx, handle, "escape");
+        assert!(focused_tree(cx, handle), "opened from the filtered tree");
+        act(cx, handle, |window, cx| view.update(cx, |view, cx| view.focus_filter(window, cx)));
+        press(cx, handle, "enter");
+        press(cx, handle, "escape");
+        assert!(focused_filter(cx, handle, &view), "opened from the field");
     }
 
     #[gpui_kit::test]
@@ -1593,7 +1614,7 @@ mod tests {
         assert_eq!(open_path(cx, &view).as_deref(), Some("src/main.rs"));
         assert!(focused_editor(cx, handle, &view));
         press(cx, handle, "escape");
-        assert!(focused_tree(cx, handle));
+        assert!(focused_filter(cx, handle, &view));
         assert_eq!(selected(cx, &view).as_deref(), Some("src/main.rs"));
     }
 

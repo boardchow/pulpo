@@ -1356,7 +1356,7 @@ mod tests {
         act(cx, handle, |window, cx| window.dispatch_action(Box::new(ShowFiles), cx));
         let in_tree = act(cx, handle, |window, cx| {
             window.render_frame(cx);
-            window.context_stack().last().is_some_and(|context| context.contains("Tree"))
+            window.context_stack().iter().any(|context| context.contains("FilesTree"))
         });
         assert!(in_tree);
     }
