@@ -73,3 +73,11 @@ Deferred minor items from the slice 5 reviews (files).
 - Files: the view is created and polls even if the tab is never opened; a folder that fails to list collapses without an error row; hit rows have no hover; the poll's folder set is built in one dense line.
 - Files tests missing for: keystroke routing of ⌘S and ⌘F (only dispatched actions are tested), ⌘S while a note covers the open file, the "No matches" note, dimming inherited inside an ignored folder, a folder dropped with its workspace, a stale grep discarded, Save with a failed write, delete of a modified open file, the trash failure dialog, the Quit dialog's Quit button, the hidden-panel focus hand-back; list tests depend on `git` and the global excludes file.
 - Shell: the `TABS` third field is now used by Terminal only.
+
+Deferred minor items from slice 6 (notifications and the PR watcher).
+
+- Notifications: not dismissed when the owner answers or reads the chat; no test that one fires again after 10 s; never checked in the real bundle by the build (the session could not record the screen).
+- PR watcher: one page of each list (100 checks, 100 threads of 50 comments, the last 50 reviews and 100 comments); the log tail is only for GitHub Actions; a failing check's log is fetched once on the baseline poll; the branch of a merged PR is rechecked at the slow cadence, so a branch switch can wait up to 2 minutes.
+- PR watcher: a nested server polls gh for every Ready workspace too (twice the API use while developing) and keeps a deleted workspace's record until it starts again; every server test with a Ready workspace runs the real `gh` once (it fails without a GitHub remote and backs off).
+- PR watcher: `pulls.json` grows with every delivered id until the workspace is deleted; the registry is read every 250 ms by the schedule.
+- PR UI: no screenshot check of the badge and title bar chip yet (icon sizes, the badge beside the status dot).

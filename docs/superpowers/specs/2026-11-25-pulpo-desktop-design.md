@@ -480,9 +480,8 @@ What the build decided:
 
 In the server, using the `gh` CLI (the owner's existing GitHub login).
 
-- Built early (owner, 2026-11-27): when the shown workspace's branch has a pull request, a GitHub button at the
-  left of the panel header's right-hand buttons opens it in the browser, and so does ⌘⇧G. The app asks
-  `gh pr view` itself when the branch changes and every 30 s, until this watcher takes over.
+- Built early (owner, 2026-11-27): when the shown workspace's branch has an open or draft pull request, a GitHub
+  button at the left of the panel header's right-hand buttons opens it in the browser, and so does ⌘⇧G.
 
 - For each workspace with a branch, poll `gh pr view <branch> --json ...` about every 30 s while the app or any
   workspace is alive. Back off on errors and when nothing changed for a while. *(Exact cadence is the builder's
@@ -510,6 +509,30 @@ In the server, using the `gh` CLI (the owner's existing GitHub login).
 - On by default for every workspace with a PR. A per-workspace toggle in the sidebar menu turns it off.
 - A merged or closed PR stops the polling for that workspace (one last update).
 
+What the build decided:
+
+- One `gh api graphql` call per poll reads the branch's newest pull request with its state, review decision,
+  CI rollup and checks, review threads, reviews and conversation comments (one page of each), and the viewer.
+  It runs on one worker thread in the server, one workspace at a time.
+- Every 30 s; after 10 polls with nothing changed, every 2 minutes; on an error, doubling up to 5 minutes. The
+  end of a turn polls that workspace at once (the agent may have just pushed or opened a PR). A merged or closed
+  PR is not asked about again until the branch changes. A gh error keeps the last state shown.
+- Bots are authors GitHub types as `Bot` or whose login ends in `[bot]` (Copilot and github-actions come as
+  `Bot` with association `CONTRIBUTOR`).
+- All new items found in one poll go to the agent as one message, so a review with ten comments is one turn.
+  A failing GitHub Actions check carries the last 40 lines of its failed log.
+- The first time a workspace sees a pull request (a new one, or another after a branch switch), everything
+  already on it is recorded as delivered without sending: old reviews never flood an agent.
+- A delivery a chat can't take (no agent running, starting, read-only) waits for a later poll.
+- The toggle, "Send pull request feedback to the agent" in the sidebar menu, stops deliveries only; the badge,
+  title bar and notifications keep updating. Feedback that arrives while it is off is never sent later.
+- Delivered ids and the toggle live in `pulls.json` in the state folder.
+- The sidebar badge is one 16px icon before the status dot: the glyph says open, draft, merged or closed; the
+  color says what needs the owner (danger when checks fail, pink when changes are requested, success when
+  approved and passing, accent when merged, muted otherwise); the tooltip says it in words. The title bar shows
+  the same icon and `#12` in a chip like the branch's (a click opens the pull request), then what applies in
+  muted text: `Approved · Checks failing · 2 unresolved`.
+
 ### Notifications
 
 Native macOS notifications, only while the window isn't focused:
@@ -519,6 +542,15 @@ Native macOS notifications, only while the window isn't focused:
 
 Clicking one opens the workspace. At most one per workspace every 10 s.
 *(Requires the app bundle to be signed; ad hoc signing for local builds.)*
+
+What the build decided:
+
+- GPUI's own `UNUserNotificationCenter` support posts them; outside the app bundle (`cargo run`) there are none.
+- "Waiting for you" when a chat turns waiting, "finished" when it turns to read; a turn that ends with another
+  prompt queued doesn't notify. PR news: `#12 has a new comment` (any author), `has a failing check`,
+  `was approved`, `was merged`. The title is the workspace's name as the title bar shows it.
+- The first lists after the app starts or reconnects never notify. The 10 s limit is shared by agent and PR
+  notifications of a workspace; one per workspace stays in Notification Center, the newest replacing the older.
 
 ### Keys
 
