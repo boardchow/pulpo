@@ -8,6 +8,7 @@ use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::message_scroller::{MessageScroller, MessageScrollerState};
 use gpui_kit::component::text::{TextView, TextViewState};
+use gpui_kit::base::SelectableText;
 use gpui_kit::base::text::CodeBlock;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
@@ -179,7 +180,7 @@ impl ChatView {
                         bubble(cx)
                             .when(!images.is_empty(), |el| el.child(h_flex().flex_wrap().gap_2().children(images.into_iter().map(|image| img(image).size(px(64.)).rounded(px(6.)).object_fit(ObjectFit::Cover)))))
                             .when(!files.is_empty(), |el| el.child(h_flex().flex_wrap().gap_1().children(files.iter().map(|path| file_chip(path, cx)))))
-                            .when(!text.is_empty(), |el| el.child(StyledText::new(text.clone()).with_highlights(references(text)))),
+                            .when(!text.is_empty(), |el| el.child(div().id(SharedString::from(format!("user-{ix}"))).test_support().cursor_text().child(SelectableText::new("text", text.clone()).highlights(references(text))))),
                     )
                     .into_any_element()
             }
@@ -333,7 +334,7 @@ fn skipped_note(skipped: usize) -> Option<String> {
 
 fn row(item: Option<&Item>, cx: &mut Context<ChatView>) -> Row {
     match item {
-        Some(Item::Agent { markdown }) => Row::Markdown(cx.new(|cx| TextViewState::markdown(markdown, cx))),
+        Some(Item::Agent { markdown }) => Row::Markdown(cx.new(|cx| TextViewState::markdown(markdown, cx).selectable(true))),
         Some(Item::User { images, .. }) if !images.is_empty() => Row::Images(images.iter().filter_map(decode).collect()),
         _ => Row::Plain,
     }
@@ -692,6 +693,25 @@ mod tests {
         cx.run_until_parked();
         let sent = sent.lock().unwrap();
         assert!(sent.iter().any(|m| matches!(m, ToServer::Run { workspace: 1, terminal: Some(7), command, .. } if command.trim_end() == "ls -la")), "{sent:?}");
+    }
+
+    #[gpui_kit::test]
+    fn messages_can_be_selected_and_copied(cx: &mut TestAppContext) {
+        let (_, model) = setup(cx, vec![chat(1, ChatStatus::Quiet)]);
+        let (handle, _) = cx.update(|cx| gpui_kit::open_window(options(), cx, |_, cx| cx.new(|cx| crate::shell::Shell::new(model.clone(), cx))).unwrap());
+        let list = model.read_with(cx, |m, _| m.workspaces.clone());
+        apply(cx, handle, &model, ToClient::Workspaces { list });
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![prompt("hello there"), chunk("general kenobi")], skipped: 0 });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            for (id, message) in [("user-0", "hello there"), ("agent-1", "general kenobi")] {
+                let bounds = window.find(id).bounds();
+                window.drag(bounds.origin + gpui_kit::point(px(1.), bounds.size.height / 2.), bounds.top_right() + gpui_kit::point(px(20.), bounds.size.height / 2.), cx);
+                window.press("cmd-c", cx);
+                assert_eq!(cx.read_from_clipboard().and_then(|item| item.text()).as_deref(), Some(message));
+            }
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
