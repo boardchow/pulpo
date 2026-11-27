@@ -64,3 +64,12 @@ Deferred minor items from the slice 4 reviews (changes).
 - Changes tests missing for: the follow skip, the echo not triggering another send, a subfolder untracked file; the collapsed-file assertion in the unchanged-patch test proves nothing; the binary and UTF-8 test discards the follow result.
 - gpui-kit: ask upstream for a diff marker lane before the line numbers that stays without markers, then drop `vendor/gpui-component` and the `[patch.crates-io]` entry.
 - Changes: the tree can mark the wrong file after a jump into the middle of a long file with no header on screen (scrollbar track click, a refresh anchor, next change) until the next header shows.
+
+Deferred minor items from the slice 5 reviews (files).
+
+- Files: a ⌘S racing the 2 s poll can raise a false "Changed on disk" bar (carry the snapshot's stamp into `follow`); Reload clears `modified` before the reread lands, so a failed reread leaves edits unflagged; a rename or create racing the poll can briefly close or mark the open file, and a ⌘S during a rename writes the old path.
+- Files: Save in the unsaved-edits dialog writes the shown workspace's file if the workspace switched under the dialog; a second read can stack a second unsaved dialog; Quit from inside another dialog stacks the Quit dialog on top of it.
+- Files: `files::rename` checks then renames (a race); `trash` with a path starting with `-`; names are not trimmed; a hard-link rename succeeds as a no-op.
+- Files: the view is created and polls even if the tab is never opened; a folder that fails to list collapses without an error row; hit rows have no hover; the poll's folder set is built in one dense line.
+- Files tests missing for: keystroke routing of ⌘S and ⌘F (only dispatched actions are tested), ⌘S while a note covers the open file, the "No matches" note, dimming inherited inside an ignored folder, a folder dropped with its workspace, a stale grep discarded, Save with a failed write, delete of a modified open file, the trash failure dialog, the Quit dialog's Quit button, the hidden-panel focus hand-back; list tests depend on `git` and the global excludes file.
+- Shell: the `TABS` third field is now used by Terminal only.
