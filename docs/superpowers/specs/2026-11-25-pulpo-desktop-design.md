@@ -291,10 +291,6 @@ build) starts a chat only when its app first shows it, and its chats don't keep 
   - *quiet*: otherwise.
 
   The sidebar and the notifications use these.
-- **Open in terminal**: an action that opens a terminal in the workspace running the agent's own CLI on the same
-  session where the agent supports it (for Claude, `claude --resume <session id>`). Per-agent resume commands go
-  in `agents.toml` (`resume = ["claude", "--resume", "{session}"]`); without one the action is hidden.
-  Only a fallback: the two don't sync live.
 
 **What the chat view shows**
 

@@ -592,6 +592,11 @@ impl Render for Composer {
                 .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
                 .child(ProgressCircle::new("context-ring").value(u.used as f32 * 100. / u.size as f32).size(theme::icon_size()))
         });
+        let others = self.model.read(cx).chats.iter().filter(|c| c.workspace != chat.workspace && c.status == ChatStatus::Working).count();
+        let others = (others > 0).then(|| {
+            let text: SharedString = format!("{others} other agent{} working", if others == 1 { "" } else { "s" }).into();
+            div().id("others-working").test_support().aria_label(text.clone()).text_color(muted).child(text)
+        });
         div()
             .key_context("Composer")
             .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
@@ -610,7 +615,7 @@ impl Render for Composer {
                     .bg(theme.popover)
                     .when(!attachments.is_empty(), |el| el.child(div().px_3().pt_3().child(AttachmentGroup::new("attachments").children(attachments))))
                     .child(input)
-                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers).children(context)).child(action)),
+                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers).children(context)).child(h_flex().gap_3().children(others).child(action))),
             )
             .into_any_element()
     }
@@ -848,6 +853,17 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("context").label(), Some("Context 195.6K / 1M (20%)"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn says_how_many_other_agents_are_working(cx: &mut TestAppContext) {
+        let other = |workspace, status| ChatInfo { workspace, ..chat(status) };
+        let (handle, _, _) = open_all(cx, vec![chat(ChatStatus::Working), other(2, ChatStatus::Working), other(3, ChatStatus::Waiting), other(4, ChatStatus::Working)], Path::new("/a"));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("others-working").label(), Some("2 other agents working"));
         })
         .unwrap();
     }
