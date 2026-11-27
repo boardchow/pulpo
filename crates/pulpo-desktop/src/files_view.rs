@@ -1,3 +1,4 @@
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{fs, io};
 use std::path::{Path, PathBuf};
@@ -11,10 +12,11 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, Position};
 use gpui_kit::component::list::ListItem;
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
 use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, Window, div, px};
+use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
 
 use crate::changes_view::tree_items;
 use crate::files::{self, Entry, Hit, Unopenable};
@@ -23,6 +25,7 @@ use crate::model::Model;
 use crate::theme;
 
 const FILES_POLL: Duration = Duration::from_secs(2);
+const MENU: [&str; 4] = ["New file", "New folder", "Rename", "Delete"];
 
 pub struct FilesView {
     model: Entity<Model>,
@@ -41,6 +44,7 @@ pub struct FilesView {
     _open: Option<Task<()>>,
     _save: Option<Task<()>>,
     _poll: Option<Task<()>>,
+    trash: fn(&Path) -> io::Result<()>,
     _subscriptions: [Subscription; 3],
 }
 
@@ -97,7 +101,7 @@ impl FilesView {
                 _ => {}
             }),
         ];
-        let mut this = Self { model, focus: cx.focus_handle(), filter, items, folders: HashMap::new(), shown: None, note: None, dim: Rc::default(), files: Arc::default(), matches: vec![], hits: None, cancel: Arc::default(), _search: None, _open: None, _save: None, _poll: None, _subscriptions };
+        let mut this = Self { model, focus: cx.focus_handle(), filter, items, folders: HashMap::new(), shown: None, note: None, dim: Rc::default(), files: Arc::default(), matches: vec![], hits: None, cancel: Arc::default(), _search: None, _open: None, _save: None, _poll: None, trash: files::trash, _subscriptions };
         this.watch(window, cx);
         this
     }
@@ -428,6 +432,154 @@ impl FilesView {
             .ok();
         }));
     }
+
+    fn on_menu(&mut self, item: &'static str, entry: Option<(String, bool)>, window: &mut Window, cx: &mut Context<Self>) {
+        let (path, folder) = entry.unwrap_or_default();
+        let dir = split(&path).0.to_string();
+        match item {
+            "Rename" => self.ask_name(item, dir, Some(path), window, cx),
+            "Delete" => self.delete(path, dir, window, cx),
+            _ => self.ask_name(item, if folder { path } else { dir }, None, window, cx),
+        }
+    }
+
+    fn ask_name(&self, title: &'static str, dir: String, from: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.shown else { return };
+        let input = cx.new(|cx| InputState::new(window, cx).default_value(from.as_deref().map_or("", |from| split(from).1)));
+        let (view, focus, error) = (cx.entity().downgrade(), input.clone(), Rc::new(RefCell::new(None::<SharedString>)));
+        let (folder, ok) = (title == "New folder", if from.is_some() { "Rename" } else { "Create" });
+        window.open_dialog(cx, move |dialog, _, cx| {
+            let (view, field, shown, dir, from) = (view.clone(), input.clone(), error.clone(), dir.clone(), from.clone());
+            dialog
+                .title(theme::dialog_title(title))
+                .centered()
+                .w(px(420.))
+                .child(Input::new(&input).id("files-name").cursor_text())
+                .children(error.borrow().clone().map(|text| div().id("files-name-error").test_support().aria_label(text.clone()).text_size(theme::text()).text_color(cx.theme().danger).child(text)))
+                .on_ok(move |_, window, cx| {
+                    let name = field.read(cx).value().to_string();
+                    match files::check_name(&name) {
+                        Ok(()) => {
+                            let to = if dir.is_empty() { name } else { format!("{dir}/{name}") };
+                            view.update(cx, |this, cx| this.name(id, to, from.clone(), folder, shown.clone(), window, cx)).ok();
+                        }
+                        Err(why) => {
+                            *shown.borrow_mut() = Some(why.into());
+                            window.refresh();
+                        }
+                    }
+                    false
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().child(Button::new("files-name-cancel").cursor_pointer().label("Cancel")))
+                        .child(DialogAction::new().child(Button::new("files-name-ok").cursor_pointer().primary().label(ok))),
+                )
+        });
+        window.defer(cx, move |window, cx| window.focus(&focus.focus_handle(cx), cx));
+    }
+
+    fn name(&mut self, id: u64, to: String, from: Option<String>, folder: bool, error: Rc<RefCell<Option<SharedString>>>, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(root) = self.folders.get(&id).map(|f| f.root.clone()) else { return };
+        let dir = split(&to).0.to_string();
+        let (full, parent, source) = (root.join(&to), root.join(&dir), from.as_ref().map(|from| root.join(from)));
+        let done = cx.background_spawn(async move {
+            match source {
+                Some(source) => files::rename(&source, &full),
+                None => files::create(&full, folder),
+            }
+            .map(|()| files::list_dir(&parent).ok())
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(entries) => {
+                    window.close_dialog(cx);
+                    if let (Some(from), Some(f)) = (&from, this.folders.get_mut(&id)) {
+                        let moved = |path: &str| within(path, from).map(|rest| format!("{to}{rest}"));
+                        f.loaded = std::mem::take(&mut f.loaded).into_iter().map(|(dir, entries)| (moved(&dir).unwrap_or(dir), entries)).collect();
+                        f.expanded = std::mem::take(&mut f.expanded).into_iter().map(|dir| moved(&dir).unwrap_or(dir)).collect();
+                        if let Some(open) = f.open.as_mut()
+                            && let Some(path) = moved(&open.path)
+                        {
+                            open.path = path;
+                        }
+                    }
+                    this.relist(id, dir, entries, cx);
+                    if from.is_none() && !folder && this.shown == Some(id) {
+                        this.open(to, None, window, cx);
+                    }
+                }
+                Err(e) => {
+                    *error.borrow_mut() = Some(if e.kind() == io::ErrorKind::AlreadyExists { "A file or folder with that name already exists".into() } else { e.to_string().into() });
+                    window.refresh();
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn delete(&mut self, path: String, dir: String, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, root)) = self.shown.and_then(|id| Some((id, self.folders.get(&id)?.root.clone()))) else { return };
+        let (trash, full, parent) = (self.trash, root.join(&path), root.join(&dir));
+        let done = cx.background_spawn(async move { trash(&full).map(|()| files::list_dir(&parent).ok()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = done.await;
+            this.update_in(cx, |this, window, cx| match result {
+                Ok(entries) => {
+                    let Some(f) = this.folders.get_mut(&id) else { return };
+                    f.loaded.retain(|dir, _| within(dir, &path).is_none());
+                    f.expanded.retain(|dir| within(dir, &path).is_none());
+                    if let Some(open) = f.open.as_ref().map(|open| open.path.clone()).filter(|open| within(open, &path).is_some()) {
+                        this.follow(id, open, None, None, window, cx);
+                    }
+                    this.relist(id, dir, entries, cx);
+                }
+                Err(error) => {
+                    let text = SharedString::from(error.to_string());
+                    window.open_dialog(cx, move |dialog, _, _| {
+                        dialog
+                            .title(theme::dialog_title("Couldn't move to the Trash"))
+                            .centered()
+                            .child(div().text_size(theme::text()).child(text.clone()))
+                            .footer(DialogFooter::new().child(DialogAction::new().child(Button::new("files-trash-ok").cursor_pointer().primary().label("OK"))))
+                    });
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    fn relist(&mut self, id: u64, dir: String, entries: Option<Vec<Entry>>, cx: &mut Context<Self>) {
+        if let (Some(f), Some(entries)) = (self.folders.get_mut(&id), entries) {
+            f.expanded.insert(dir.clone());
+            f.loaded.insert(dir, entries);
+        }
+        if self.shown == Some(id) {
+            self.files = Arc::default();
+            self.search(cx);
+        }
+    }
+}
+
+fn split(path: &str) -> (&str, &str) {
+    path.rsplit_once('/').unwrap_or(("", path))
+}
+
+fn within<'a>(path: &'a str, item: &str) -> Option<&'a str> {
+    path.strip_prefix(item).filter(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+fn menu(view: &WeakEntity<FilesView>, entry: Option<(String, bool)>, menu: PopupMenu) -> PopupMenu {
+    let items = if entry.is_some() { &MENU[..] } else { &MENU[..2] };
+    items.iter().fold(menu, |menu, &item| {
+        let (view, entry) = (view.clone(), entry.clone());
+        menu.item(PopupMenuItem::new(item).on_click(move |_, window, cx| {
+            view.update(cx, |this, cx| this.on_menu(item, entry.clone(), window, cx)).ok();
+        }))
+    })
 }
 
 fn stamp(path: &Path) -> Option<(SystemTime, u64)> {
@@ -488,7 +640,8 @@ impl FilesView {
     fn file_tree(&self, cx: &mut Context<Self>) -> impl IntoElement {
         let (view, muted, accent, dim) = (cx.entity().downgrade(), cx.theme().muted_foreground, cx.theme().primary, self.dim.clone());
         let modified = self.open_file().filter(|open| open.modified).map(|open| SharedString::from(open.path.clone()));
-        tree(&self.items, move |ix, entry, _, _, _| {
+        let (rows, root) = (view.clone(), view.clone());
+        let tree = tree(&self.items, move |ix, entry, _, _, _| {
             let row = ListItem::new(ix).rounded(px(6.)).pl(px(8. + 12. * entry.depth() as f32)).pr_2().text_size(theme::text());
             if entry.is_disabled() {
                 return row.child(entry.item().label.clone());
@@ -514,6 +667,8 @@ impl FilesView {
                         .when(marked, |row| row.child(div().id("files-modified").test_support().size(px(6.)).flex_shrink_0().rounded_full().bg(accent))),
                 )
         })
+        .context_menu(move |_, entry, popup, _, _| menu(&rows, Some((entry.item().id.to_string(), entry.is_folder())), popup));
+        div().size_full().child(tree).context_menu(move |popup, _, _| menu(&root, None, popup))
     }
 
     fn results(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -584,7 +739,7 @@ impl FilesView {
 mod tests {
     use std::path::{Path, PathBuf};
 
-    use gpui_kit::test::{TestQueryExt as _, TestWindowExt as _};
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{AnyWindowHandle, Bounds, Entity, Point, Role, TestAppContext, WindowBounds, WindowOptions, px, size};
     use pulpo_server::client;
 
@@ -923,5 +1078,103 @@ mod tests {
         answer(cx, "files-unsaved-save");
         assert_eq!((open_path(cx).as_str(), editor(cx, handle, &view).as_deref(), disk("a.txt").as_str()), ("b.txt", Some("two\n"), "yone\n"));
         assert_eq!(view.read_with(cx, |view, _| view.modified_files()), 0);
+    }
+
+    fn run_menu(cx: &mut TestAppContext, handle: AnyWindowHandle, view: &Entity<FilesView>, path: Option<&str>, item: &'static str) {
+        act(cx, handle, |window, cx| {
+            view.update(cx, |view, cx| {
+                let tree = view.items.read(cx);
+                let entry = path.map(|path| (path.to_string(), (0..).map_while(|ix| tree.entry(ix)).find(|entry| entry.item().id.as_ref() == path).unwrap().is_folder()));
+                view.on_menu(item, entry, window, cx);
+            })
+        });
+    }
+
+    fn submit(cx: &mut TestAppContext, handle: AnyWindowHandle, name: &str) {
+        act(cx, handle, |window, cx| window.render_frame(cx));
+        act(cx, handle, |window, cx| {
+            window.press("cmd-a", cx);
+            window.input(name, cx);
+            window.click("files-name-ok", cx);
+        });
+    }
+
+    fn open_path(cx: &mut TestAppContext, view: &Entity<FilesView>) -> Option<String> {
+        view.read_with(cx, |view, _| view.open_file().map(|open| open.path.clone()))
+    }
+
+    #[gpui_kit::test]
+    fn new_file_creates_and_opens_it(cx: &mut TestAppContext) {
+        let root = root(&[("src/main.rs", ""), ("a.txt", "")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        run_menu(cx, handle, &view, Some("src"), "New file");
+        submit(cx, handle, "x.rs");
+        assert_eq!(std::fs::read_to_string(root.join("src/x.rs")).unwrap(), "");
+        assert_eq!(rows(cx, &view), [(0, "src".into()), (1, "main.rs".into()), (1, "x.rs".into()), (0, "a.txt".into())]);
+        assert_eq!(open_path(cx, &view).as_deref(), Some("src/x.rs"));
+        assert_eq!(editor(cx, handle, &view).as_deref(), Some(""));
+    }
+
+    #[gpui_kit::test]
+    fn new_folder_refuses_an_existing_name(cx: &mut TestAppContext) {
+        let root = root(&[("src/main.rs", "")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        run_menu(cx, handle, &view, None, "New folder");
+        submit(cx, handle, "src");
+        assert_eq!(label(cx, handle, "files-name-error").as_deref(), Some("A file or folder with that name already exists"));
+        submit(cx, handle, "a/b");
+        assert_eq!(label(cx, handle, "files-name-error").as_deref(), Some("A name can't contain /"));
+        assert!(act(cx, handle, |window, _| window.try_find("files-name").is_some()), "the dialog stays");
+    }
+
+    #[gpui_kit::test]
+    fn rename_moves_the_open_file_with_its_edits(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", "one\n")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        click_row(cx, handle, "a.txt");
+        type_text(cx, handle, "x");
+        run_menu(cx, handle, &view, Some("a.txt"), "Rename");
+        submit(cx, handle, "c.txt");
+        assert!(!root.join("a.txt").exists());
+        assert_eq!(std::fs::read_to_string(root.join("c.txt")).unwrap(), "one\n");
+        assert_eq!(top(cx, &view), ["c.txt"]);
+        assert_eq!(open_path(cx, &view).as_deref(), Some("c.txt"));
+        assert_eq!(editor(cx, handle, &view).as_deref(), Some("xone\n"));
+        assert!(modified(cx, &view));
+        save(cx, handle);
+        assert_eq!(std::fs::read_to_string(root.join("c.txt")).unwrap(), "xone\n");
+    }
+
+    #[gpui_kit::test]
+    fn delete_closes_an_unedited_open_file(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", "one\n"), ("b.txt", "")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        view.update(cx, |view, _| view.trash = |path| std::fs::remove_file(path));
+        click_row(cx, handle, "a.txt");
+        run_menu(cx, handle, &view, Some("a.txt"), "Delete");
+        assert!(!root.join("a.txt").exists());
+        assert_eq!(top(cx, &view), ["b.txt"]);
+        assert_eq!(editor(cx, handle, &view), None);
+    }
+
+    #[gpui_kit::test]
+    fn right_clicking_below_the_rows_offers_only_new(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", "")]);
+        let (handle, _, _) = open(cx, &[&root]);
+        let menu = |cx: &mut TestAppContext, at: Point<gpui_kit::Pixels>| {
+            act(cx, handle, |window, cx| {
+                window.pointer_down(at, gpui_kit::MouseButton::Right, cx);
+                window.pointer_up(at, gpui_kit::MouseButton::Right, cx);
+            });
+            act(cx, handle, |window, cx| window.render_frame(cx));
+            act(cx, handle, |window, cx| {
+                let labels = ["New file", "New folder", "Rename", "Delete"].map(|label| window.find_all_by_label(label).len());
+                window.press("escape", cx);
+                labels
+            })
+        };
+        assert_eq!(menu(cx, Point::new(px(100.), px(500.))), [1, 1, 0, 0]);
+        let row = act(cx, handle, |window, _| window.find_by_label("a.txt").bounds().center());
+        assert_eq!(menu(cx, row), [1, 1, 1, 1], "one menu, not the root's too");
     }
 }

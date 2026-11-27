@@ -1,6 +1,7 @@
 use std::collections::HashSet;
 use std::fs::{self, File};
 use std::io;
+use std::os::unix::fs::MetadataExt as _;
 use std::path::Path;
 use std::process::Command;
 
@@ -141,7 +142,9 @@ pub fn create(path: &Path, folder: bool) -> io::Result<()> {
 }
 
 pub fn rename(from: &Path, to: &Path) -> io::Result<()> {
-    if to.symlink_metadata().is_ok() {
+    if let Ok(target) = to.symlink_metadata()
+        && !from.symlink_metadata().is_ok_and(|source| (source.dev(), source.ino()) == (target.dev(), target.ino()))
+    {
         return Err(io::ErrorKind::AlreadyExists.into());
     }
     fs::rename(from, to)
@@ -268,6 +271,14 @@ mod tests {
         assert!(!root.join("a").exists());
         create(&root.join("d"), true).unwrap();
         assert!(root.join("d").is_dir());
+    }
+
+    #[test]
+    fn rename_allows_a_case_only_change() {
+        let root = crate::layout::scratch("files-rename-case");
+        write(&root, "a.txt", b"A");
+        rename(&root.join("a.txt"), &root.join("A.txt")).unwrap();
+        assert_eq!(list_dir(&root).unwrap(), [entry("A.txt", false, false)]);
     }
 
     #[test]
