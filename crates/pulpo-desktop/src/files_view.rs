@@ -14,9 +14,9 @@ use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputSt
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
-use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
 
 use crate::changes_view::tree_items;
 use crate::files::{self, Entry, Hit, Search, Unopenable};
@@ -38,7 +38,7 @@ pub struct FilesView {
     dim: Rc<HashSet<SharedString>>,
     // shortcut: files made outside the tree show in the filter only once it is emptied, relist on each poll if that bites.
     files: Arc<OnceLock<Vec<String>>>,
-    matches: Vec<String>,
+    matches: Vec<(String, Vec<u32>)>,
     hits: Option<Vec<Hit>>,
     cancel: Arc<AtomicBool>,
     _search: Option<Task<()>>,
@@ -95,7 +95,7 @@ impl FilesView {
             cx.subscribe_in(&filter, window, |this, filter, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => this.search(cx),
                 InputEvent::PressEnter { .. } if !filter.read(cx).value().starts_with('?') => {
-                    if let Some(path) = this.matches.first().cloned() {
+                    if let Some(path) = this.matches.first().map(|(path, _)| path.clone()) {
                         this.open(path, None, window, cx);
                     }
                 }
@@ -426,9 +426,8 @@ impl FilesView {
             this.update(cx, |this, cx| {
                 match found {
                     Some(Found::Paths(found)) => {
-                        let paths: Vec<String> = found.into_iter().map(|(path, _)| path).collect();
-                        let items = tree_items("", paths.iter().map(String::as_str).collect());
-                        (this.matches, this.dim) = (paths, Rc::default());
+                        let items = tree_items("", found.iter().map(|(path, _)| path.as_str()).collect());
+                        (this.matches, this.dim) = (found, Rc::default());
                         this.set_items(items, cx);
                     }
                     Some(Found::Hits(search)) => this.hits = Some(search.hits),
@@ -626,6 +625,16 @@ fn folder_items(folder: &Folder, dir: &str, dim: bool, quiet: &mut HashSet<Share
         .collect()
 }
 
+fn row_label(path: &str, label: &SharedString, marks: Option<&Vec<u32>>) -> AnyElement {
+    let Some(marks) = marks else { return label.clone().into_any_element() };
+    let offset = path.chars().count() - label.chars().count();
+    let starts: Vec<usize> = label.char_indices().map(|(at, _)| at).collect();
+    let ranges: Vec<_> = marks.iter().filter_map(|&ix| (ix as usize).checked_sub(offset)).filter_map(|ix| Some(starts[ix]..*starts.get(ix + 1).unwrap_or(&label.len()))).collect();
+    let style = gpui_kit::HighlightStyle { background_color: Some(theme::match_bg()), ..Default::default() };
+    let letters: String = ranges.iter().map(|range| &label[range.clone()]).collect();
+    div().id(format!("files-marked-{path}")).test_support().aria_label(letters).child(StyledText::new(label.clone()).with_highlights(ranges.into_iter().map(|range| (range, style)))).into_any_element()
+}
+
 impl Focusable for FilesView {
     fn focus_handle(&self, _: &App) -> FocusHandle {
         self.focus.clone()
@@ -635,8 +644,21 @@ impl Focusable for FilesView {
 impl Render for FilesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.filter.read(cx).value().starts_with('?') { self.results(cx) } else { self.file_tree(cx).into_any_element() };
-        let shortcut = self.filter.read(cx).value().is_empty().then(|| div().id("files-filter-shortcut").test_support().aria_label("\u{2318}P").text_color(cx.theme().muted_foreground).child("\u{2318}P"));
-        let field = Input::new(&self.filter).id("files-filter").cursor_text().when_some(shortcut, |input, shortcut| input.suffix(shortcut));
+        let muted = cx.theme().muted_foreground;
+        let suffix = if self.filter.read(cx).value().is_empty() {
+            div().id("files-filter-shortcut").test_support().aria_label("\u{2318}P").text_color(muted).child("\u{2318}P").into_any_element()
+        } else {
+            let filter = self.filter.clone();
+            theme::icon_button("files-filter-clear", Icon::new(IconName::Close).text_color(muted))
+                .on_click(move |_, window, cx| {
+                    filter.update(cx, |input, cx| {
+                        input.set_value("", window, cx);
+                        input.focus(window, cx);
+                    })
+                })
+                .into_any_element()
+        };
+        let field = Input::new(&self.filter).id("files-filter").cursor_text().suffix(suffix);
         let column = v_flex().size_full().child(div().p_1().child(field)).child(div().flex_1().min_h_0().p_1().child(body));
         h_flex()
             .size_full()
@@ -653,6 +675,7 @@ impl FilesView {
         let (view, muted, accent, dim) = (cx.entity().downgrade(), cx.theme().muted_foreground, cx.theme().primary, self.dim.clone());
         let modified = self.open_file().filter(|open| open.modified).map(|open| SharedString::from(open.path.clone()));
         let (rows, root, shown) = (view.clone(), view.clone(), self.shown);
+        let marks: HashMap<String, Vec<u32>> = self.matches.iter().cloned().collect();
         let tree = tree(&self.items, move |ix, entry, _, _, _| {
             let row = ListItem::new(ix).rounded(px(6.)).pl(px(8. + 12. * entry.depth() as f32)).pr_2().text_size(theme::text());
             if entry.is_disabled() {
@@ -675,7 +698,7 @@ impl FilesView {
                         .gap_2()
                         .items_center()
                         .child(icon)
-                        .child(div().min_w_0().truncate().when_some(quiet, |label, color| label.text_color(color)).child(entry.item().label.clone()))
+                        .child(div().min_w_0().truncate().when_some(quiet, |label, color| label.text_color(color)).child(row_label(&entry.item().id, &entry.item().label, marks.get(entry.item().id.as_str()))))
                         .when(marked, |row| row.child(div().id("files-modified").test_support().size(px(6.)).flex_shrink_0().rounded_full().bg(accent))),
                 )
         })
@@ -817,6 +840,26 @@ mod tests {
             window.input(text, cx);
         });
         act(cx, handle, |window, cx| window.render_frame(cx));
+    }
+
+    #[gpui_kit::test]
+    fn the_clear_button_shows_while_the_field_has_text(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", "")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        assert!(label(cx, handle, "files-filter-clear").is_none());
+        type_filter(cx, handle, &view, "a");
+        act(cx, handle, |window, cx| window.click("files-filter-clear", cx));
+        assert_eq!(view.read_with(cx, |view, cx| view.filter.read(cx).value().to_string()), "");
+        assert_eq!(label(cx, handle, "files-filter-shortcut").as_deref(), Some("\u{2318}P"));
+    }
+
+    #[gpui_kit::test]
+    fn filter_rows_mark_the_matched_letters(cx: &mut TestAppContext) {
+        let root = root(&[("src/main.rs", ""), ("Makefile", "")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        type_filter(cx, handle, &view, "ma");
+        assert_eq!(label(cx, handle, "files-marked-Makefile").as_deref(), Some("Ma"));
+        assert_eq!(label(cx, handle, "files-marked-src/main.rs").as_deref(), Some("ma"));
     }
 
     #[gpui_kit::test]

@@ -62,6 +62,10 @@ pub fn removed() -> Hsla {
     rgb(0x412527).into()
 }
 
+pub fn match_bg() -> Hsla {
+    rgb(0x5C4813).into()
+}
+
 pub fn terminal_selection() -> Hsla {
     rgba(0x5E6AD270).into()
 }
