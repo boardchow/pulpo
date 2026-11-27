@@ -14,7 +14,7 @@ use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputSt
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
-use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
 
@@ -636,15 +636,14 @@ impl Render for FilesView {
         let body = if self.filter.read(cx).value().starts_with('?') { self.results(cx) } else { self.file_tree(cx).into_any_element() };
         let shortcut = self.filter.read(cx).value().is_empty().then(|| div().id("files-filter-shortcut").test_support().aria_label("\u{2318}P").text_color(cx.theme().muted_foreground).child("\u{2318}P"));
         let field = Input::new(&self.filter).id("files-filter").cursor_text().when_some(shortcut, |input, shortcut| input.suffix(shortcut));
-        let column = v_flex().w(px(220.)).h_full().flex_shrink_0().border_r_1().border_color(cx.theme().border).child(div().p_1().child(field)).child(div().flex_1().min_h_0().p_1().child(body));
+        let column = v_flex().size_full().child(div().p_1().child(field)).child(div().flex_1().min_h_0().p_1().child(body));
         h_flex()
             .size_full()
             .track_focus(&self.focus)
             .key_context("Files")
             .on_action(cx.listener(Self::save))
             .on_action(cx.listener(Self::find))
-            .child(column)
-            .child(div().flex_1().min_w_0().h_full().child(self.file(cx)))
+            .child(h_resizable("files-tree").child(resizable_panel().size(px(220.)).fixed().child(column)).child(resizable_panel().child(self.file(cx))))
     }
 }
 

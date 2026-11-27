@@ -9,7 +9,7 @@ use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffChangeIndicator, DiffD
 use gpui_kit::component::input::{Enter, Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::tree::{TreeItem, TreeState, tree};
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, App, Bounds, MouseButton, Pixels, Role, canvas, relative, MouseMoveEvent, MouseUpEvent, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
 use pulpo_server::changes::{self, Comment, Commit};
@@ -524,8 +524,8 @@ impl ChangesView {
             let line = div().flex_shrink_0().px_3().py_1().truncate().text_size(theme::text()).text_color(cx.theme().muted_foreground).child(format!("{} {}", shown.sha, shown.subject));
             return v_flex().size_full().child(line).child(div().flex_1().min_h_0().w_full().child(diff)).into_any_element();
         }
-        let column = v_flex().w(px(220.)).h_full().flex_shrink_0().p_1().border_r_1().border_color(cx.theme().border).child(div().flex_1().min_h_0().child(self.file_tree(cx))).children(self.commit_list(cx));
-        h_flex().size_full().child(column).child(div().flex_1().min_w_0().h_full().child(diff)).into_any_element()
+        let column = v_flex().size_full().p_1().child(div().flex_1().min_h_0().child(self.file_tree(cx))).children(self.commit_list(cx));
+        h_resizable("changes-tree").child(resizable_panel().size(px(220.)).fixed().child(column)).child(resizable_panel().child(diff)).into_any_element()
     }
 
     fn diff(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
