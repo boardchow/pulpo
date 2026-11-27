@@ -42,7 +42,7 @@ pub fn raised() -> Hsla {
 
 /// An agent waiting for the owner's decision: louder than one at work.
 pub fn waiting() -> Hsla {
-    rgb(0xF2559E).into()
+    rgb(0xFF7A1F).into()
 }
 
 pub fn unread() -> Hsla {
