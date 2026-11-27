@@ -35,6 +35,7 @@ pub struct ChangesView {
     /// Where each drawn file header sat this frame and the last, to find the file at the top of the scroll.
     headers: Rc<RefCell<[Vec<(SharedString, Pixels)>; 2]>>,
     root: Option<PathBuf>,
+    workspace: Option<u64>,
     drafts: HashMap<u64, Draft>,
     followed: Vec<Comment>,
     /// Where a press on the add button started: a drag from it comments on a range.
@@ -62,7 +63,7 @@ impl ChangesView {
         cx.observe(&model, |this, _, cx| this.watch(cx)).detach();
         let state = cx.new(|cx| DiffState::new([], cx));
         let items = cx.new(|cx| TreeState::new(cx));
-        let mut this = Self { model, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, headers: Rc::default(), root: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, _poll: None };
+        let mut this = Self { model, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, _poll: None };
         this.watch(cx);
         this
     }
@@ -112,8 +113,14 @@ impl ChangesView {
     fn watch(&mut self, cx: &mut Context<Self>) {
         let workspaces = &self.model.read(cx).workspaces;
         self.drafts.retain(|id, _| workspaces.iter().any(|ws| ws.id == *id));
+        let current = self.model.read(cx).current;
+        let switched = std::mem::replace(&mut self.workspace, current) != current;
         let root = self.model.read(cx).current().map(|ws| ws.root.clone());
         if root == self.root {
+            if switched && self.commit.take().is_some() {
+                self.poll(cx);
+                cx.notify();
+            }
             return;
         }
         self.root = root;
@@ -123,7 +130,10 @@ impl ChangesView {
     }
 
     fn select(&mut self, sha: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
-        self.commit = sha;
+        if sha == self.commit {
+            return;
+        }
+        (self.commit, self.hovered) = (sha, None);
         window.focus(&self.state.focus_handle(cx), cx);
         self.poll(cx);
         cx.notify();
@@ -201,7 +211,7 @@ impl ChangesView {
                     let ix = viewing.and_then(|path| tree.index_of(&path));
                     tree.set_selected_index(ix, cx);
                 });
-                let anchor = self.draft(cx).map(|draft| DiffLinePosition::new(draft.comment.path.clone(), side(&draft.comment), draft.comment.last)).or(self.hovered.clone());
+                let anchor = self.draft(cx).filter(|_| self.commit.is_none()).map(|draft| DiffLinePosition::new(draft.comment.path.clone(), side(&draft.comment), draft.comment.last)).or(self.hovered.clone());
                 self.state.update(cx, |state, cx| {
                     state.set_files(files, cx);
                     // shortcut: a refresh keeps the draft's or hovered line in view, not the exact scroll; fix when DiffState exposes its scroll offset.
@@ -495,13 +505,14 @@ impl ChangesView {
         if self.root.is_none() {
             return div().into_any_element();
         }
-        if let Some(error) = self.error.clone() {
-            return note(error, cx);
+        let empty = self.error.clone().or((self.files == 0).then(|| "No changes".into()));
+        if let Some(text) = empty.clone().filter(|_| !self.tree || self.commits.is_empty()) {
+            return note(text, cx);
         }
-        if self.files == 0 && (!self.tree || self.commits.is_empty()) {
-            return note("No changes".into(), cx);
-        }
-        let diff = if self.files == 0 { note("No changes".into(), cx) } else { self.diff(window, cx) };
+        let diff = match empty {
+            Some(text) => note(text, cx),
+            None => self.diff(window, cx),
+        };
         if !self.tree {
             let Some(shown) = self.commits.iter().find(|c| self.commit.as_ref() == Some(&c.sha)) else { return diff };
             let line = div().flex_shrink_0().px_3().py_1().truncate().text_size(theme::text()).text_color(cx.theme().muted_foreground).child(format!("{} {}", shown.sha, shown.subject));
@@ -839,6 +850,23 @@ pub(crate) mod tests {
             assert_eq!(view.read_with(cx, |view, _| view.commit.clone()), pick);
             assert!(redraws.get() > 0, "{pick:?} redraws");
         }
+    }
+
+    #[gpui_kit::test]
+    fn a_diff_that_fails_to_parse_keeps_the_commit_list(cx: &mut TestAppContext) {
+        let repo = repo(false);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&repo, &["checkout", "-qb", "feat"]);
+        std::fs::write(repo.join("c.txt"), "c\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "add c"]);
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        cx.update(|cx| view.update(cx, |view, cx| {
+            view.error = Some("Unreadable diff".into());
+            view.set_tree(true, false, cx);
+        }));
+        act(cx, handle, |window, cx| window.render_frame(cx));
+        assert!(cx.update_window(handle, |_, window, _| window.try_find(("commit", 0usize)).is_some()).unwrap(), "All changes stays reachable");
     }
 
     #[gpui_kit::test]
