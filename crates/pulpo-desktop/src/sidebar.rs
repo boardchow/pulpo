@@ -73,7 +73,7 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, files: &Op
         Kind::Folder => ("folder", "In the repo folder", "folder.svg"),
     };
     let status = match &ws.phase {
-        Phase::Ready => model.read(cx).chats.iter().find(|c| c.workspace == id).map(|c| Status::Chat(c.status)),
+        Phase::Ready => model.read(cx).chats.iter().find(|c| c.workspace == id).map(|c| c.status).filter(|s| !matches!(s, ChatStatus::Starting | ChatStatus::Quiet)).map(Status::Chat),
         Phase::Creating { .. } => Some(Status::Busy("Creating")),
         Phase::SettingUp { .. } => Some(Status::Busy("Setting up")),
         Phase::SetupFailed { .. } => Some(Status::Failed("Setup failed: click for the log")),
@@ -111,11 +111,10 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, files: &Op
                 Status::Failed(text) => badge(format!("status-{id}"), text, Icon::new(IconName::TriangleAlert).size(theme::icon_size()).text_color(cx.theme().danger), Some((id, model.clone()))).into_any_element(),
                 Status::Chat(status) => {
                     let (text, color) = match status {
-                        ChatStatus::Starting => ("Starting", theme::quiet()),
                         ChatStatus::Working => ("Working", cx.theme().primary),
                         ChatStatus::Waiting => ("Waiting for you", theme::waiting()),
                         ChatStatus::ToRead => ("To read", theme::unread()),
-                        ChatStatus::Quiet => ("Quiet", theme::quiet()),
+                        ChatStatus::Starting | ChatStatus::Quiet => ("Quiet", theme::quiet()),
                         ChatStatus::Failed => ("The agent failed", cx.theme().danger),
                     };
                     let dot = if status == ChatStatus::Working { Blink::new(format!("blink-{id}"), color).into_any_element() } else { div().size(px(8.)).rounded_full().bg(color).into_any_element() };
@@ -320,6 +319,24 @@ mod tests {
                 assert!(window.simulate_next_frame(cx) > 0);
             })
             .unwrap();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn only_a_working_or_waiting_agent_shows_a_dot(cx: &mut TestAppContext) {
+        let (handle, model) = open(cx, Kind::Folder, Phase::Ready);
+        use pulpo_server::proto::{ChatInfo, ChatStatus};
+        let chat = |workspace, status| ChatInfo { workspace, agent: "Claude".into(), status, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None };
+        for (status, dot) in [(ChatStatus::Quiet, None), (ChatStatus::Starting, None), (ChatStatus::Waiting, Some("Waiting for you")), (ChatStatus::Working, Some("Working"))] {
+            cx.update(|cx| model.update(cx, |m, cx| {
+                m.chats = vec![chat(1, status)];
+                cx.notify();
+            }));
+            let shown = cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("status-1").and_then(|s| s.label().map(String::from))
+            });
+            assert_eq!(shown.unwrap().as_deref(), dot, "{status:?}");
         }
     }
 

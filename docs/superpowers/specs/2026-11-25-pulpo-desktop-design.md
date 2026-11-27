@@ -345,7 +345,7 @@ build) starts a chat only when its app first shows it, and its chats don't keep 
 The mockup the owner approved is `docs/superpowers/mockups/layout.html`.
 
 - **Sidebar** (left): "+ New workspace" on top, then the workspaces grouped by repository.
-  - Each row: a state dot in plain colors (working: the accent, blinking; waiting for a decision: vivid magenta; failed: red; to read: soft pink; quiet: grey), the name, a PR
+  - Each row: a state dot in plain colors (working: the accent, blinking; waiting for a decision: vivid magenta; failed: red; to read: soft pink; none while quiet or starting), the name, a PR
     badge (`#88`, approved, changes requested, merged, closed, CI failing).
   - Right-click a row: rename, open in Finder, delete. On hover (or while ⌘ is held) its ⌘1-⌘9 shows left of the state dot, which stays at the far right.
   - Each row starts with its kind: a worktree icon for an isolated workspace, a folder for one in the repo folder.
