@@ -390,17 +390,28 @@ fn file_chip(path: &Path, cx: &App) -> Div {
         .child(path.display().to_string())
 }
 
-/// What the agent is busy with: the tool it runs since the last prompt, else what it last did.
-fn activity(items: &[Item]) -> String {
+/// What the agent is busy with, in words: the kind of tool it runs since the last prompt, else what it last did.
+fn activity(items: &[Item]) -> &'static str {
     let turn = items.iter().rposition(|item| matches!(item, Item::User { .. })).map_or(items, |ix| &items[ix + 1..]);
     let running = turn.iter().rev().find_map(|item| match item {
-        Item::Tool { title, status: acp::ToolCallStatus::Pending | acp::ToolCallStatus::InProgress, .. } => Some(title.clone()),
+        Item::Tool { kind, status: acp::ToolCallStatus::Pending | acp::ToolCallStatus::InProgress, .. } => Some(match kind {
+            acp::ToolKind::Read => "Reading files",
+            acp::ToolKind::Edit => "Editing files",
+            acp::ToolKind::Delete => "Deleting files",
+            acp::ToolKind::Move => "Moving files",
+            acp::ToolKind::Search => "Searching",
+            acp::ToolKind::Execute => "Running a command",
+            acp::ToolKind::Think => "Thinking",
+            acp::ToolKind::Fetch => "Reading the web",
+            acp::ToolKind::SwitchMode => "Switching mode",
+            _ => "Working",
+        }),
         _ => None,
     });
-    running.unwrap_or_else(|| match turn.last() {
-        Some(Item::Thought { .. }) => "Thinking".into(),
-        Some(Item::Agent { .. }) => "Writing".into(),
-        _ => "Working".into(),
+    running.unwrap_or(match turn.last() {
+        Some(Item::Thought { .. }) => "Thinking",
+        Some(Item::Agent { .. }) => "Writing",
+        _ => "Working",
     })
 }
 
@@ -477,7 +488,7 @@ impl Render for ChatView {
         let queue = chat.as_ref().filter(|c| !c.queue.is_empty()).map(|c| column(v_flex().gap_3().mb_3().children(c.queue.iter().map(|q| queued(&self.model, c.workspace, q, cx)))));
         let working = chat.as_ref().filter(|c| busy(c)).map(|c| {
             let seconds = self.busy_since.get(&c.workspace).map_or(0, |since| since.elapsed().as_secs()) + 1;
-            let doing = if c.status == ChatStatus::Waiting { "Waiting for you".to_string() } else { activity(self.items(cx)) };
+            let doing = if c.status == ChatStatus::Waiting { "Waiting for you" } else { activity(self.items(cx)) };
             let time = if seconds < 60 { format!("{seconds}s") } else { format!("{}m {}s", seconds / 60, seconds % 60) };
             column(
                 h_flex()
@@ -485,11 +496,11 @@ impl Render for ChatView {
                     .test_support()
                     .aria_label(format!("{doing} · {time}"))
                     .gap_2()
-                    .mb_4()
+                    .mb_6()
                     .text_color(muted)
                     .child(Dots::new("working-dots", theme.primary))
-                    .child(div().flex_1().min_w_0().truncate().child(doing))
-                    .child(time),
+                    .child(div().min_w_0().truncate().child(doing))
+                    .child(div().flex_shrink_0().child(time)),
             )
         });
         let composer = self.composer(window, cx);
@@ -634,11 +645,12 @@ mod tests {
 
     #[test]
     fn the_working_line_says_what_the_agent_does() {
-        let tool = |title: &str, status| Item::Tool { id: title.into(), title: title.into(), kind: acp::ToolKind::Execute, status, content: vec![] };
+        let tool = |title: &str, status| Item::Tool { id: title.into(), title: title.into(), kind: if title.starts_with("Run") { acp::ToolKind::Execute } else { acp::ToolKind::Edit }, status, content: vec![] };
         let user = Item::User { text: "go".into(), images: vec![], files: vec![] };
         assert_eq!(activity(&[]), "Working");
         assert_eq!(activity(&[tool("Run ls", acp::ToolCallStatus::InProgress), user.clone()]), "Working", "an older turn's tool is over");
-        assert_eq!(activity(&[user.clone(), tool("Run make test", acp::ToolCallStatus::InProgress), Item::Agent { markdown: "x".into() }]), "Run make test");
+        assert_eq!(activity(&[user.clone(), tool("Run make test", acp::ToolCallStatus::InProgress), Item::Agent { markdown: "x".into() }]), "Running a command");
+        assert_eq!(activity(&[user.clone(), tool("Edit spec.md", acp::ToolCallStatus::Pending)]), "Editing files");
         assert_eq!(activity(&[user.clone(), tool("Run ls", acp::ToolCallStatus::Completed), Item::Thought { text: "hm".into() }]), "Thinking");
         assert_eq!(activity(&[user, tool("Run ls", acp::ToolCallStatus::Completed), Item::Agent { markdown: "x".into() }]), "Writing");
     }

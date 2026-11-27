@@ -587,7 +587,8 @@ fn render_diff(
         .max()
         .unwrap_or(1);
     let gutter_width = if props.line_number {
-        font_size * 0.7 * digits as f32 + rem
+        // Pulpo: tighter line numbers, a monospace digit is about 0.6 of the font size.
+        font_size * 0.6 * digits as f32 + rem * 0.5
     } else {
         px(0.)
     };
@@ -1490,7 +1491,6 @@ fn render_gutter(
         })
         .flex_shrink_0()
         .w(code.gutter_width)
-        .pr_1()
         .when(hover, |this| {
             this.hover(|this| this.bg(cx.theme().list_hover))
         })
@@ -1900,7 +1900,8 @@ fn code_line(
                 (true, DiffSide::Original) => "−",
                 (true, DiffSide::Modified) => "+",
             }),
-        DiffChangeIndicator::Bars => div().w_4().h_full().flex_shrink_0().when(changed, |this| {
+        // Pulpo: a narrower bar column.
+        DiffChangeIndicator::Bars => div().w_2().h_full().flex_shrink_0().when(changed, |this| {
             this.child(div().w(px(3.)).h_full().bg(status))
         }),
         DiffChangeIndicator::None => div().w_2().flex_shrink_0(),
@@ -2014,7 +2015,9 @@ fn code_line(
         .group("diff-line")
         .relative()
         .w_full()
-        .px_2()
+        // Pulpo: less room before the + column.
+        .pl_1()
+        .pr_2()
         .map(|this| {
             if code.soft_wrap {
                 this.min_h(code.row_height)
