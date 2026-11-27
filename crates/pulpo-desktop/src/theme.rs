@@ -53,11 +53,7 @@ pub fn quiet() -> Hsla {
     rgb(0x595A5C).into()
 }
 
-pub fn code() -> Hsla {
-    rgb(0x17181B).into()
-}
-
-/// The diff's success and danger tint, 20% over the code surface.
+/// The diff's success and danger tint, over the background.
 pub fn added() -> Hsla {
     rgb(0x223830).into()
 }
@@ -75,6 +71,8 @@ pub fn dialog_title(title: impl Into<SharedString>) -> Div {
     div().text_size(text()).child(title.into())
 }
 
+const BACKGROUND: u32 = 0x090909;
+
 pub fn apply(cx: &mut App) {
     set_reduce_motion_preference(ReduceMotionPreference::Reduce, cx);
     Theme::change(ThemeMode::Dark, None, cx);
@@ -84,7 +82,7 @@ pub fn apply(cx: &mut App) {
         theme.font_size = text() / 0.875;
         theme.mono_font_size = text();
         let mut highlight = (*theme.highlight_theme).clone();
-        highlight.style.editor_background = Some(code());
+        highlight.style.editor_background = Some(rgb(BACKGROUND).into());
         highlight.style.syntax = serde_json::from_value(serde_json::json!({
             "attribute": {"color": "#BB9AF7"},
             "boolean": {"color": "#FF9E64"},
@@ -118,7 +116,7 @@ pub fn apply(cx: &mut App) {
         .expect("Pulpo's syntax colors parse");
         theme.highlight_theme = Arc::new(highlight);
         let t = &mut theme.colors;
-        t.background = rgb(0x090909).into();
+        t.background = rgb(BACKGROUND).into();
         for c in [&mut t.sidebar, &mut t.popover, &mut t.title_bar, &mut t.tab_bar] {
             *c = rgb(0x101012).into();
         }
@@ -161,7 +159,7 @@ mod tests {
             assert_eq!(cx.theme().overlay.a, 0.);
             assert_eq!(cx.theme().font_size * 0.875, text());
             assert_eq!(cx.global::<gpui_kit::base::Theme>().tokens.typography.mono_md.size, text());
-            assert_eq!(cx.theme().highlight_theme.style.editor_background, Some(code()));
+            assert_eq!(cx.theme().highlight_theme.style.editor_background, Some(cx.theme().background));
         });
     }
 

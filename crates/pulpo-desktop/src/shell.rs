@@ -562,7 +562,7 @@ impl Render for Shell {
         let main_row = TitleBar::new().pl(if hide_sidebar { TRAFFIC_LIGHTS_INSET } else { px(12.) }).pr_2().bg(cx.theme().background).child(h_flex().gap_2().children(show_sidebar).child(title)).child(h_flex().gap_2().children(update_pending).children(status).children(setup_log_tab).children(open_in_terminal).children(show_panel));
         let body = if let Some(form) = self.form.clone() {
             let page_row = TitleBar::new().pl_3().bg(cx.theme().background).child(div().text_size(crate::theme::text()).child("New workspace"));
-            let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(cx.theme().sidebar))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, self.files.clone(), cx)));
+            let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(cx.theme().sidebar).border_b_0())).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, self.files.clone(), cx)));
             let width = self.layout.divider.first().copied().filter(|_| self.layout.divider.len() == 3).map_or(px(220.), px);
             h_flex()
                 .size_full()
@@ -574,9 +574,9 @@ impl Render for Shell {
             let selected = selected_terminal(m);
             let mark = |t: &TermInfo| {
                 let mark = if t.working {
-                    Some(("Working", div().rounded_full().bg(theme.title_bar).child(Spin::new(SharedString::from(format!("terminal-spin-{}", t.id)), Size::Size(px(10.)), muted)).into_any_element()))
+                    Some(("Working", div().rounded_full().bg(theme.background).child(Spin::new(SharedString::from(format!("terminal-spin-{}", t.id)), Size::Size(px(10.)), muted)).into_any_element()))
                 } else if t.unread {
-                    Some(("Unread", div().size(px(10.)).rounded_full().border_2().border_color(theme.title_bar).bg(crate::theme::attention()).into_any_element()))
+                    Some(("Unread", div().size(px(10.)).rounded_full().border_2().border_color(theme.background).bg(crate::theme::attention()).into_any_element()))
                 } else {
                     None
                 };
@@ -651,7 +651,7 @@ impl Render for Shell {
                     .collect()
             };
             let expanded = self.layout.panel == Panel::Expanded;
-            let panel_row = TitleBar::new().pl(if expanded { TRAFFIC_LIGHTS_INSET } else { px(8.) }).pr_2().bg(theme.title_bar).child(
+            let panel_row = TitleBar::new().pl(if expanded { TRAFFIC_LIGHTS_INSET } else { px(8.) }).pr_2().bg(theme.background).child(
                 // Positioned, so many tabs scroll instead of widening the bar: the kit sizes its row to the content.
                 div()
                     .relative()
@@ -700,9 +700,9 @@ impl Render for Shell {
                 None if self.tab == 1 => files.into_any_element(),
                 None => placeholder(TABS[self.tab].2, cx).into_any_element(),
             };
-            let panel = v_flex().size_full().bg(theme.title_bar).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(content));
+            let panel = v_flex().size_full().bg(theme.background).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(content));
             let hide = crate::theme::icon_button("hide-sidebar", Icon::new(LucideIcon::PanelLeftClose).text_color(muted)).tooltip_with_action("Hide sidebar", &ToggleSidebar, None).on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)));
-            let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(theme.sidebar).child(hide))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, self.files.clone(), cx)));
+            let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(theme.sidebar).border_b_0().child(hide))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, self.files.clone(), cx)));
             let chat = v_flex().size_full().child(top("main-header", main_row)).child(div().flex_1().min_h_0().child(chat));
             let size = |ix: usize| self.layout.divider.get(ix).copied().filter(|_| self.layout.divider.len() == 3).map(px);
             let shell = cx.entity();
