@@ -77,6 +77,12 @@ impl ChangesView {
         self.state.update(cx, |state, cx| state.scroll_to_file(path, cx));
     }
 
+    /// A draft of another workspace sharing this folder is not drawn, so it can't keep the keys.
+    pub fn hides_focus(&self, window: &Window, cx: &App) -> bool {
+        let current = self.model.read(cx).current;
+        self.drafts.iter().any(|(id, draft)| Some(*id) != current && draft.input.focus_handle(cx).is_focused(window))
+    }
+
     fn draft(&self, cx: &App) -> Option<&Draft> {
         self.model.read(cx).current.and_then(|id| self.drafts.get(&id))
     }

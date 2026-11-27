@@ -348,7 +348,7 @@ impl Render for Shell {
         let changed = changes.read(cx).files();
         let shown = self.shown_terminals(cx);
         let changes_hidden = self.tab != 0 || self.layout.panel == Panel::Hidden || !changes.read(cx).shows_diff();
-        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window)) || (changes_hidden && changes.focus_handle(cx).contains_focused(window, cx));
+        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window)) || (changes_hidden && changes.focus_handle(cx).contains_focused(window, cx)) || changes.read(cx).hides_focus(window, cx);
         if hidden_focus || window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
@@ -1015,6 +1015,39 @@ mod tests {
         cx.run_until_parked();
         assert_eq!(shell.read_with(cx, |shell, _| shell.layout.panel), Panel::Expanded);
         assert!(cx.update_window(handle, |_, window, cx| shell.read(cx).changes.clone().unwrap().focus_handle(cx).contains_focused(window, cx)).unwrap());
+    }
+
+    #[gpui_kit::test]
+    fn switching_away_from_a_comment_draft_keeps_the_keys_working(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        cx.update(crate::keys::bind);
+        let repo = crate::changes_view::tests::repo(true);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                let first = Workspace { root: repo.clone(), kind: Kind::Folder, worktree: None, ..m.workspaces[0].clone() };
+                m.workspaces = vec![first.clone(), Workspace { id: 2, label: "other".into(), ..first }];
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.within(("diff-file", 0usize)).within(("new", 1usize)).click("source", cx);
+            window.render_frame(cx);
+            window.press("cmd-shift-down", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(model.read_with(cx, |m, _| m.current), Some(2));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.press("cmd-shift-up", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert_eq!(model.read_with(cx, |m, _| m.current), Some(1), "the window's shortcuts still reach the shell");
     }
 
     #[gpui_kit::test]
