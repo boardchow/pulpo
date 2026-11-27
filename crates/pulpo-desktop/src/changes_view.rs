@@ -141,7 +141,7 @@ impl ChangesView {
             return;
         }
         self.root = root;
-        (self.hovered, self.commit, self.commits, self.branch, self.branch_files) = (None, None, vec![], String::new(), 0);
+        (self.hovered, self.at_top, self.picked, self.commit, self.commits, self.branch, self.branch_files) = (None, None, false, None, vec![], String::new(), 0);
         self.show(String::new(), Ok(vec![]), cx);
         self.poll(cx);
     }
@@ -228,10 +228,15 @@ impl ChangesView {
                     let ix = viewing.and_then(|path| tree.index_of(&path));
                     tree.set_selected_index(ix, cx);
                 });
-                let anchor = self.draft(cx).filter(|_| self.commit.is_none()).map(|draft| DiffLinePosition::new(draft.comment.path.clone(), side(&draft.comment), draft.comment.last)).or(self.hovered.clone());
+                let selected = self.state.read(cx).selected_lines().filter(|_| self.draft(cx).is_none());
+                let end = selected.as_ref().map(|lines| DiffLinePosition::new(lines.path().clone(), lines.end_side(), lines.end()));
+                let anchor = self.draft(cx).filter(|_| self.commit.is_none()).map(|draft| DiffLinePosition::new(draft.comment.path.clone(), side(&draft.comment), draft.comment.last)).or(end.clone()).or(self.hovered.clone());
                 self.state.update(cx, |state, cx| {
                     state.set_files(files, cx);
-                    // shortcut: a refresh keeps the draft's or hovered line in view, not the exact scroll; fix when DiffState exposes its scroll offset.
+                    if end.is_some_and(|end| state.has_line(&end)) {
+                        state.set_selected_lines(selected, cx);
+                    }
+                    // shortcut: a refresh keeps the draft's, selected or hovered line in view, not the exact scroll; fix when DiffState exposes its scroll offset.
                     if let Some(line) = anchor.filter(|line| state.has_line(line) && !state.is_file_collapsed(line.path())) {
                         state.scroll_to_line(line, cx);
                     }
@@ -312,6 +317,7 @@ impl ChangesView {
             return;
         }
         let Some(Draft { comment, input, .. }) = self.close(window, cx) else { return };
+        self.state.update(cx, |state, cx| state.set_selected_lines(None, cx));
         let text = input.read(cx).value().to_string();
         if text.trim().is_empty() {
             return;
@@ -997,6 +1003,18 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_refresh_keeps_the_selected_lines(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (_, _, view, _) = open(cx, &[&repo]);
+        let (state, lines) = (view.read_with(cx, |view, _| view.state.clone()), DiffLineRange::new("a.txt", DiffSide::Modified, 2, 3));
+        cx.update(|cx| state.update(cx, |state, cx| state.set_selected_lines(Some(lines.clone()), cx)));
+        std::fs::write(repo.join("b.txt"), "new\nmore\n").unwrap();
+        cx.executor().advance_clock(CHANGES_POLL);
+        cx.run_until_parked();
+        assert_eq!(state.read_with(cx, |state, _| state.selected_lines()), Some(lines));
+    }
+
+    #[gpui_kit::test]
     fn a_workspace_switch_shows_the_other_changes(cx: &mut TestAppContext) {
         let (edited, clean) = (repo(true), repo(false));
         let (_, model, view, _) = open(cx, &[&edited, &clean]);
@@ -1051,6 +1069,7 @@ pub(crate) mod tests {
         let comment = Comment { id: 1, path: "a.txt".into(), deleted: false, first: 2, last: 3, text: "Rename this".into(), code: vec!["2".into(), "three".into()], outdated: false };
         assert_eq!(sent_comments(&sent), [vec![comment]]);
         assert_eq!(draft_text(cx, &view), None);
+        assert_eq!(view.read_with(cx, |v, cx| v.state.read(cx).selected_lines()), None);
     }
 
     #[gpui_kit::test]
