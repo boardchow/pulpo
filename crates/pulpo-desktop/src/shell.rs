@@ -5,7 +5,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Action, AnyElement, AnyView, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, ScrollHandle, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px};
-use pulpo_server::proto::{TermInfo, ToServer};
+use pulpo_server::proto::{ChatStatus, TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
 use crate::changes_view::ChangesView;
@@ -23,7 +23,7 @@ use crate::terminals;
 const TRAFFIC_LIGHTS_INSET: gpui_kit::Pixels = px(80.);
 
 const BRANCH_POLL: std::time::Duration = std::time::Duration::from_secs(3);
-const PULL_REQUEST_POLL: std::time::Duration = std::time::Duration::from_secs(30);
+const PULL_REQUEST_POLL: std::time::Duration = std::time::Duration::from_secs(10);
 
 const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, ""), ("Files", LucideIcon::Folder, "Arrives in slice 5"), ("Terminal", LucideIcon::SquareTerminal, "No terminals")];
 const TERMINAL: usize = 2;
@@ -40,6 +40,9 @@ pub struct Shell {
     log_key: Option<(u64, std::mem::Discriminant<Phase>)>,
     branch: Option<String>,
     pull_request: Option<(u64, String)>,
+    /// The branch gh was last asked about and when; cleared to ask again, as when a turn ends.
+    pull_request_asked: Option<(Option<String>, std::time::Instant)>,
+    busy: bool,
     branch_root: Option<PathBuf>,
     _branch_poll: Option<Task<()>>,
     focus: FocusHandle,
@@ -62,6 +65,10 @@ impl Shell {
                 layout::save(&this.layout);
             }
             this.refresh_has_log(cx);
+            let busy = model.read(cx).current_chat().is_some_and(|c| matches!(c.status, ChatStatus::Working | ChatStatus::Waiting));
+            if std::mem::replace(&mut this.busy, busy) && !busy {
+                this.pull_request_asked = None;
+            }
             this.watch_branch(cx);
             this.sync(cx);
             cx.notify();
@@ -79,6 +86,8 @@ impl Shell {
             log_key: None,
             branch: None,
             pull_request: None,
+            pull_request_asked: None,
+            busy: false,
             branch_root: None,
             _branch_poll: None,
             focus: cx.focus_handle(),
@@ -101,18 +110,24 @@ impl Shell {
             return;
         }
         self.branch_root = root.clone();
-        (self.branch, self.pull_request) = (None, None);
+        (self.branch, self.pull_request, self.pull_request_asked) = (None, None, None);
         self._branch_poll = root.map(|root| {
             cx.spawn(async move |this, cx| {
-                let mut asked: Option<(Option<String>, std::time::Instant)> = None;
                 loop {
                     let at = root.clone();
                     let head = cx.background_spawn(async move { pulpo_server::git::head(&at) }).await;
-                    // shortcut: asks gh for the pull request when the branch changes and every 30 s; slice 6's watcher replaces it.
-                    let stale = asked.as_ref().is_none_or(|(branch, at)| *branch != head || at.elapsed() >= PULL_REQUEST_POLL);
+                    // shortcut: asks gh for the pull request when the branch changes, when a turn ends and every 10 s; slice 6's watcher replaces it.
+                    let Ok(stale) = this.update(cx, |this, _| {
+                        let stale = this.pull_request_asked.as_ref().is_none_or(|(branch, at)| *branch != head || at.elapsed() >= PULL_REQUEST_POLL);
+                        if stale {
+                            this.pull_request_asked = Some((head.clone(), std::time::Instant::now()));
+                        }
+                        stale
+                    }) else {
+                        break;
+                    };
                     let pull_request = match stale {
                         true => {
-                            asked = Some((head.clone(), std::time::Instant::now()));
                             let at = root.clone();
                             Some(cx.background_spawn(async move { pulpo_server::git::pull_request(&at) }).await)
                         }
@@ -600,7 +615,7 @@ impl Render for Shell {
                             })
                             .when(self.tab == 0 && !expanded, |row| {
                                 row.child(
-                                    crate::theme::icon_button("toggle-tree", Icon::new(LucideIcon::ListTree).text_color(if self.layout.tree { theme.foreground } else { muted }))
+                                    crate::theme::icon_button("toggle-tree", Icon::new(LucideIcon::ListTree).text_color(muted))
                                         .tooltip_with_action(if self.layout.tree { "Hide changed files" } else { "Show changed files" }, &ToggleChangedFiles, None)
                                         .on_click(cx.listener(|this, _, _, cx| this.toggle_tree(cx))),
                                 )
@@ -1163,6 +1178,25 @@ mod tests {
         })
         .unwrap();
         assert_eq!(cx.opened_url(), Some(url));
+    }
+
+    #[gpui_kit::test]
+    fn the_end_of_a_turn_asks_for_the_pull_request_again(cx: &mut TestAppContext) {
+        let (_, shell) = open(cx, |_| Phase::Ready, None);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        let status = |cx: &mut TestAppContext, status| {
+            cx.update(|cx| model.update(cx, |m, cx| {
+                m.chats = vec![pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None }];
+                cx.notify();
+            }));
+            cx.run_until_parked();
+        };
+        status(cx, ChatStatus::Working);
+        cx.update(|cx| shell.update(cx, |shell, _| shell.pull_request_asked = Some((Some("fix".into()), std::time::Instant::now()))));
+        status(cx, ChatStatus::Working);
+        assert!(shell.read_with(cx, |shell, _| shell.pull_request_asked.is_some()));
+        status(cx, ChatStatus::ToRead);
+        assert!(shell.read_with(cx, |shell, _| shell.pull_request_asked.is_none()), "the agent may just have opened one");
     }
 
     #[gpui_kit::test]
