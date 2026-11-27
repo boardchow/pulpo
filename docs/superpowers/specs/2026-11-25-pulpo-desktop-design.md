@@ -421,7 +421,8 @@ What the build decided:
 
 ### Files tab
 
-- A tree of the workspace's folder, gitignore-aware, lazily loaded.
+- A tree of the workspace's whole folder, lazily loaded: gitignored entries show dimmed, only `.git` is hidden;
+  filtering and searching skip gitignored files.
 - One field above the tree, Claude Desktop's pattern: **"Filter, or ? to search"**.
   - Typing filters the tree to matching file names, fuzzy (nucleo, as in Pulpo's `search.rs`).
   - Starting with `?` searches inside files instead: matching lines grouped by file, each opening the file at
@@ -431,6 +432,19 @@ What the build decided:
 - Opening a file shows it in gpui-kit's `Editor` (highlighting, gutter). ⌘S saves. A file changed on disk while
   open and unmodified reloads; if modified, a bar offers to reload or keep.
 - Right-click on the tree: New file, New folder, Rename, Delete (to the macOS Trash).
+
+What the build decided:
+
+- The field and the tree sit in a 220 px column on the left of the tab, the open file fills the rest, the same
+  split as Changes with its tree shown. With no file open the right side says "Open a file from the tree".
+- The tree shows every file, as any editor does: gitignored ones (`.env`, `target/`) in the dim color, dotfiles
+  too; only `.git` never shows. Filtering and searching skip gitignored files, as VS Code does by default.
+- Filtering shows the best 500 matches as a fully expanded tree; Enter opens the best one. Searching needs 2
+  characters, is literal and smart-case (lowercase ignores case), stops at 500 lines, and skips binary files and
+  files over 1 MB.
+- A file over 1 MB, a binary file or one that isn't UTF-8 does not open in the editor; the right side names why.
+- The open file is kept per workspace while the app runs, not across restarts. Quitting with unsaved edits asks
+  first.
 
 ### Terminal tab
 

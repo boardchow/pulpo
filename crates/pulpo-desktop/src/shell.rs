@@ -2,7 +2,9 @@ use std::path::PathBuf;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::tooltip::Tooltip;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, TitleBar, h_flex, h_resizable, resizable_panel, v_flex};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, TitleBar, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Action, AnyElement, AnyView, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, ScrollHandle, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px};
 use pulpo_server::proto::{ChatStatus, TermInfo, ToServer};
@@ -10,7 +12,8 @@ use pulpo_server::workspaces::Phase;
 
 use crate::changes_view::ChangesView;
 use crate::chat_view::{ChatView, RunCommand};
-use crate::keys::{CloseTerminal, ExpandPanel, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, OpenPullRequest, ToggleChangedFiles, TogglePanel, ToggleSetupLog};
+use crate::files_view::FilesView;
+use crate::keys::{CloseTerminal, ExpandPanel, FindFile, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, OpenPullRequest, ToggleChangedFiles, TogglePanel, ToggleSetupLog};
 use crate::layout::{self, Layout, Panel};
 use crate::model::Model;
 use crate::new_workspace;
@@ -25,7 +28,7 @@ const TRAFFIC_LIGHTS_INSET: gpui_kit::Pixels = px(80.);
 const BRANCH_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 const PULL_REQUEST_POLL: std::time::Duration = std::time::Duration::from_secs(10);
 
-const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, ""), ("Files", LucideIcon::Folder, "Arrives in slice 5"), ("Terminal", LucideIcon::SquareTerminal, "No terminals")];
+const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, ""), ("Files", LucideIcon::Folder, ""), ("Terminal", LucideIcon::SquareTerminal, "No terminals")];
 const TERMINAL: usize = 2;
 const PANEL_BUTTONS: gpui_kit::Pixels = px(56.);
 const PANEL_BUTTON: gpui_kit::Pixels = px(26.);
@@ -53,6 +56,7 @@ pub struct Shell {
     scrolled_to: Option<u32>,
     chat: Entity<ChatView>,
     changes: Option<Entity<ChangesView>>,
+    files: Option<Entity<FilesView>>,
 }
 
 impl Shell {
@@ -98,6 +102,7 @@ impl Shell {
             scrolled_to: None,
             chat,
             changes: None,
+            files: None,
         };
         this.refresh_has_log(cx);
         this.watch_branch(cx);
@@ -227,7 +232,7 @@ impl Shell {
     /// The chat hides when the panel expands, and its focus would leave the window's keys with nowhere to go.
     fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let expand = self.layout.panel != Panel::Expanded;
-        let in_panel = self.model.read(cx).views.values().any(|view| view.focus_handle(cx).is_focused(window)) || self.changes.as_ref().is_some_and(|changes| changes.focus_handle(cx).contains_focused(window, cx));
+        let in_panel = self.model.read(cx).views.values().any(|view| view.focus_handle(cx).is_focused(window)) || self.changes.as_ref().is_some_and(|changes| changes.focus_handle(cx).contains_focused(window, cx)) || self.files.as_ref().is_some_and(|files| files.focus_handle(cx).contains_focused(window, cx));
         if expand && !in_panel {
             window.focus(&self.focus, cx);
         }
@@ -309,6 +314,30 @@ impl Shell {
         }
     }
 
+    fn quit(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let modified = self.files.as_ref().map_or(0, |files| files.read(cx).modified_files());
+        if modified == 0 {
+            cx.propagate();
+            return;
+        }
+        let text: SharedString = if modified == 1 { "1 file has unsaved changes.".into() } else { format!("{modified} files have unsaved changes.").into() };
+        window.open_dialog(cx, move |dialog, _, cx| {
+            dialog
+                .title(crate::theme::dialog_title("Quit with unsaved changes?"))
+                .centered()
+                .child(div().id("quit-body").test_support().aria_label(text.clone()).text_sm().text_color(cx.theme().muted_foreground).child(text.clone()))
+                .on_ok(|_, _, cx| {
+                    cx.quit();
+                    true
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().child(Button::new("quit-cancel").cursor_pointer().label("Cancel")))
+                        .child(DialogAction::new().child(Button::new("quit-confirm").cursor_pointer().danger().label("Quit"))),
+                )
+        });
+    }
+
     fn change(&mut self, cx: &mut Context<Self>, f: impl FnOnce(&mut Model)) {
         self.model.update(cx, |m, cx| {
             f(m);
@@ -383,10 +412,11 @@ impl Render for Shell {
                 changes
             }
         };
+        let files = self.files.get_or_insert_with(|| cx.new(|cx| FilesView::new(self.model.clone(), window, cx))).clone();
         let changed = changes.read(cx).files();
         let shown = self.shown_terminals(cx);
         let changes_hidden = self.tab != 0 || self.layout.panel == Panel::Hidden || !changes.read(cx).shows_diff();
-        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window)) || (changes_hidden && changes.focus_handle(cx).contains_focused(window, cx)) || changes.read(cx).hides_focus(window, cx);
+        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window)) || (changes_hidden && changes.focus_handle(cx).contains_focused(window, cx)) || changes.read(cx).hides_focus(window, cx) || ((self.tab != 1 || self.layout.panel == Panel::Hidden) && files.focus_handle(cx).contains_focused(window, cx));
         if hidden_focus || window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
@@ -631,6 +661,7 @@ impl Render for Shell {
             let content = match selected.filter(|_| self.tab == TERMINAL) {
                 Some(id) => terminals::pane(id, &self.model, cx),
                 None if self.tab == 0 => changes.into_any_element(),
+                None if self.tab == 1 => files.into_any_element(),
                 None => placeholder(TABS[self.tab].2, cx).into_any_element(),
             };
             let panel = v_flex().size_full().bg(theme.title_bar).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(content));
@@ -668,6 +699,13 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &CloseTerminal, window, cx| this.close_focused_terminal(window, cx)))
             .on_action(cx.listener(|this, _: &ShowChanges, _, cx| this.show_tab(0, cx)))
             .on_action(cx.listener(|this, _: &ShowFiles, _, cx| this.show_tab(1, cx)))
+            .on_action(cx.listener(|this, _: &FindFile, window, cx| {
+                this.show_tab(1, cx);
+                if let Some(files) = this.files.clone().filter(|_| this.form.is_none()) {
+                    files.update(cx, |files, cx| files.focus_filter(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &Quit, window, cx| this.quit(window, cx)))
             .on_action(cx.listener(|this, _: &ShowTerminal, window, cx| {
                 this.show_tab(TERMINAL, cx);
                 this.show_terminal(None, window, cx);
@@ -703,7 +741,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use gpui_kit::test::TestWindowExt;
+    use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
     use pulpo_server::workspaces::{Kind, Workspace};
     use gpui_kit::{Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
 
@@ -1197,6 +1235,81 @@ mod tests {
         assert!(shell.read_with(cx, |shell, _| shell.pull_request_asked.is_some()));
         status(cx, ChatStatus::ToRead);
         assert!(shell.read_with(cx, |shell, _| shell.pull_request_asked.is_none()), "the agent may just have opened one");
+    }
+
+    fn files_root(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle, shell: &Entity<Shell>) {
+        let root = layout::scratch("shell-files");
+        std::fs::write(root.join("a.txt"), "one\n").unwrap();
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.workspaces[0] = Workspace { root, kind: Kind::Folder, worktree: None, ..m.workspaces[0].clone() };
+                cx.notify();
+            })
+        });
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        cx.run_until_parked();
+    }
+
+    fn act<R>(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle, f: impl FnOnce(&mut Window, &mut App) -> R) -> R {
+        let result = cx.update_window(handle, |_, window, cx| f(window, cx)).unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        result
+    }
+
+    #[gpui_kit::test]
+    fn the_files_tab_shows_the_workspace_files(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        files_root(cx, handle, &shell);
+        act(cx, handle, |window, cx| window.click("tab-files", cx));
+        assert!(act(cx, handle, |window, _| window.try_find("files-filter").is_some() && window.try_find_by_label("a.txt").is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn cmd_p_opens_the_files_tab_and_focuses_the_filter(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        cx.update(crate::keys::bind);
+        files_root(cx, handle, &shell);
+        act(cx, handle, |window, cx| window.click("hide-panel", cx));
+        act(cx, handle, |window, cx| window.press("cmd-p", cx));
+        assert_eq!(shell.read_with(cx, |shell, _| shell.layout.panel), Panel::Shown);
+        assert_eq!(act(cx, handle, |window, _| (window.find("tab-files").selected(), window.find("files-filter").focused())), (Some(true), Some(true)));
+    }
+
+    #[gpui_kit::test]
+    fn a_hidden_files_view_gives_back_its_focus(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        files_root(cx, handle, &shell);
+        act(cx, handle, |window, cx| window.dispatch_action(Box::new(crate::keys::FindFile), cx));
+        assert_eq!(act(cx, handle, |window, _| window.find("files-filter").focused()), Some(true));
+        act(cx, handle, |window, cx| window.click("tab-changes", cx));
+        cx.run_until_parked();
+        assert!(cx.update_window(handle, |_, window, cx| shell.focus_handle(cx).is_focused(window)).unwrap());
+    }
+
+    #[gpui_kit::test]
+    fn quit_asks_while_a_file_has_unsaved_changes(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        let quit = std::rc::Rc::new(std::cell::Cell::new(false));
+        let quits = quit.clone();
+        cx.update(|cx| _ = cx.on_action(move |_: &crate::keys::Quit, _| quits.set(true)));
+        files_root(cx, handle, &shell);
+        act(cx, handle, |window, cx| window.click("tab-files", cx));
+        act(cx, handle, |window, cx| {
+            let at = window.find_by_label("a.txt").bounds().center();
+            window.drag(at, at, cx);
+        });
+        act(cx, handle, |window, cx| window.input("x", cx));
+        act(cx, handle, |window, cx| window.dispatch_action(Box::new(crate::keys::Quit), cx));
+        assert!(act(cx, handle, |window, cx| window.has_active_dialog(cx)));
+        assert_eq!(act(cx, handle, |window, _| window.find("quit-body").label().map(String::from)).as_deref(), Some("1 file has unsaved changes."));
+        assert!(!quit.get(), "the dialog stops the quit");
+        act(cx, handle, |window, cx| window.click("quit-cancel", cx));
+        act(cx, handle, |window, cx| window.dispatch_action(Box::new(crate::keys::SaveFile), cx));
+        act(cx, handle, |window, cx| window.dispatch_action(Box::new(crate::keys::Quit), cx));
+        assert!(!act(cx, handle, |window, cx| window.has_active_dialog(cx)));
+        assert!(quit.get(), "nothing unsaved, nothing asked");
     }
 
     #[gpui_kit::test]

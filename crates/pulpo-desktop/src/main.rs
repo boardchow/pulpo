@@ -2,9 +2,7 @@ mod actions;
 mod changes_view;
 mod chat_view;
 mod composer;
-#[cfg_attr(not(test), allow(dead_code))]
 mod files;
-#[cfg_attr(not(test), allow(dead_code))]
 mod files_view;
 mod keys;
 mod layout;

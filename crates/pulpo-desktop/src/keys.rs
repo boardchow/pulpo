@@ -2,7 +2,7 @@ use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, NoAction, actions};
 
 use crate::model::Model;
 
-actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ExpandPanel, ToggleSetupLog, ToggleChangedFiles, OpenPullRequest, FocusComposer, Stop, SaveFile, FindInFile]);
+actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ExpandPanel, ToggleSetupLog, ToggleChangedFiles, OpenPullRequest, FocusComposer, Stop, SaveFile, FindInFile, FindFile]);
 
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = pulpo, no_json)]
@@ -27,6 +27,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-b", ToggleChangedFiles, None),
         KeyBinding::new("cmd-shift-g", OpenPullRequest, None),
         KeyBinding::new("cmd-l", FocusComposer, None),
+        KeyBinding::new("cmd-p", FindFile, None),
         KeyBinding::new("escape", Stop, Some("Composer")),
         KeyBinding::new("cmd-s", SaveFile, Some("Files")),
         KeyBinding::new("cmd-f", FindInFile, Some("Files")),
@@ -57,6 +58,7 @@ pub fn bind(cx: &mut App) {
             items: vec![
                 MenuItem::action("Changes", ShowChanges),
                 MenuItem::action("Files", ShowFiles),
+                MenuItem::action("Find a file", FindFile),
                 MenuItem::action("Terminal", ShowTerminal),
                 MenuItem::separator(),
                 MenuItem::action("Show or hide the panel", TogglePanel),
