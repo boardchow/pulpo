@@ -8,6 +8,7 @@ license = "MIT"
 [dependencies]
 gpui-kit = { workspace = true, features = ["syntect"] }
 ignore.workspace = true
+nucleo-matcher.workspace = true
 pulpo-server = { path = "../pulpo-server" }
 serde.workspace = true
 serde_json.workspace = true
