@@ -1,6 +1,7 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::{fs, io};
+use std::ops::Range;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -16,10 +17,10 @@ use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, ScrollHandle, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
 
 use crate::changes_view::tree_items;
-use crate::files::{self, Entry, Hit, Search, Unopenable};
+use crate::files::{self, Entry, Search, Unopenable, MAX_HITS};
 use crate::keys::{FindInFile, SaveFile, SelectNext, SelectPrevious};
 use crate::model::Model;
 use crate::theme;
@@ -39,7 +40,9 @@ pub struct FilesView {
     // shortcut: files made outside the tree show in the filter only once it is emptied, relist on each poll if that bites.
     files: Arc<OnceLock<Vec<String>>>,
     matches: Vec<(String, Vec<u32>)>,
-    hits: Option<Vec<Hit>>,
+    hits: Option<Search>,
+    hit: Option<usize>,
+    hits_scroll: ScrollHandle,
     cancel: Arc<AtomicBool>,
     _search: Option<Task<()>>,
     _open: Option<Task<()>>,
@@ -69,7 +72,7 @@ struct OpenFile {
 struct Opening {
     id: u64,
     path: String,
-    line: Option<usize>,
+    at: Option<(usize, Range<usize>)>,
     focus: bool,
     stamp: Option<(SystemTime, u64)>,
     text: String,
@@ -99,7 +102,7 @@ impl FilesView {
                 _ => {}
             }),
         ];
-        let mut this = Self { model, focus: cx.focus_handle(), filter, items, folders: HashMap::new(), shown: None, note: None, dim: Rc::default(), files: Arc::default(), matches: vec![], hits: None, cancel: Arc::default(), _search: None, _open: None, _save: None, _poll: None, trash: files::trash, _subscriptions };
+        let mut this = Self { model, focus: cx.focus_handle(), filter, items, folders: HashMap::new(), shown: None, note: None, dim: Rc::default(), files: Arc::default(), matches: vec![], hits: None, hit: None, hits_scroll: ScrollHandle::new(), cancel: Arc::default(), _search: None, _open: None, _save: None, _poll: None, trash: files::trash, _subscriptions };
         this.watch(window, cx);
         this
     }
@@ -125,12 +128,12 @@ impl FilesView {
         self.shown.and_then(|id| self.folders.get_mut(&id)).and_then(|folder| folder.open.as_mut())
     }
 
-    fn open(&mut self, path: String, line: Option<usize>, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(&mut self, path: String, at: Option<(usize, Range<usize>)>, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, folder)) = self.shown.and_then(|id| Some((id, self.folders.get(&id)?))) else { return };
         if let Some(state) = folder.open.as_ref().filter(|open| open.path == path).map(|open| open.state.clone()) {
             self.note = None;
-            if let Some(line) = line {
-                state.update(cx, |state, cx| state.set_cursor_position(Position::new(line as u32, 0), window, cx));
+            if let Some(at) = &at {
+                state.update(cx, |state, cx| reveal(state, at, window, cx));
             }
             if focus {
                 state.update(cx, |state, cx| state.focus(window, cx));
@@ -142,11 +145,11 @@ impl FilesView {
         let read = cx.background_spawn(async move { (stamp(&full), files::read(&full)) });
         self._open = Some(cx.spawn_in(window, async move |this, cx| {
             let (stamp, text) = read.await;
-            this.update_in(cx, |this, window, cx| this.show(id, path, line, focus, stamp, text, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.show(id, path, at, focus, stamp, text, window, cx)).ok();
         }));
     }
 
-    fn show(&mut self, id: u64, path: String, line: Option<usize>, focus: bool, stamp: Option<(SystemTime, u64)>, text: Result<String, Unopenable>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show(&mut self, id: u64, path: String, at: Option<(usize, Range<usize>)>, focus: bool, stamp: Option<(SystemTime, u64)>, text: Result<String, Unopenable>, window: &mut Window, cx: &mut Context<Self>) {
         let text = match text {
             Ok(text) => text,
             Err(why) => {
@@ -159,7 +162,7 @@ impl FilesView {
                 return;
             }
         };
-        let opening = Opening { id, path, line, focus, stamp, text };
+        let opening = Opening { id, path, at, focus, stamp, text };
         match self.folders.get(&id).and_then(|folder| folder.open.as_ref()).filter(|open| open.modified) {
             Some(open) => self.ask(&open.path, opening, window, cx),
             None => self.install(&opening, window, cx),
@@ -195,7 +198,10 @@ impl FilesView {
         let Some(folder) = self.folders.get_mut(&id) else { return };
         let state = cx.new(|cx| EditorState::new(window, cx).language(language(&opening.path)).soft_wrap(false).default_value(text.clone()));
         state.update(cx, |state, cx| {
-            state.set_cursor_position(Position::new(opening.line.unwrap_or(0) as u32, 0), window, cx);
+            match &opening.at {
+                Some(at) => reveal(state, at, window, cx),
+                None => state.set_cursor_position(Position::new(0, 0), window, cx),
+            }
             if opening.focus {
                 state.focus(window, cx);
             }
@@ -399,6 +405,13 @@ impl FilesView {
 
     fn step(&mut self, by: isize, cx: &mut Context<Self>) {
         if self.filter.read(cx).value().starts_with('?') {
+            let Some(search) = &self.hits else { return };
+            let next = self.hit.map_or((by > 0).then_some(0), |at| at.checked_add_signed(by)).filter(|&at| at < search.hits.len());
+            if let Some(next) = next {
+                self.hits_scroll.scroll_to_item(child_ix(search, next));
+                self.hit = Some(next);
+                cx.notify();
+            }
             return;
         }
         let tree = self.items.read(cx);
@@ -418,7 +431,14 @@ impl FilesView {
 
     fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let filtered = !self.filter.read(cx).value().is_empty();
-        if self.filter.read(cx).value().starts_with('?') || (filtered && self.matches.is_empty()) {
+        if self.filter.read(cx).value().starts_with('?') {
+            let hit = self.hit.and_then(|ix| self.hits.as_ref()?.hits.get(ix)).map(|hit| (hit.path.clone(), (hit.line, hit.column.clone())));
+            if let Some((path, at)) = hit {
+                self.open(path, Some(at), true, window, cx);
+            }
+            return;
+        }
+        if filtered && self.matches.is_empty() {
             return;
         }
         let tree = self.items.read(cx);
@@ -486,7 +506,7 @@ impl FilesView {
                         let best = this.matches.first().and_then(|(path, _)| this.items.read(cx).index_of(&path.clone().into()));
                         this.select(best, cx);
                     }
-                    Some(Found::Hits(search)) => this.hits = Some(search.hits),
+                    Some(Found::Hits(search)) => (this.hits, this.hit) = (Some(search), Some(0)),
                     None => {}
                 }
                 cx.notify();
@@ -681,6 +701,24 @@ fn folder_items(folder: &Folder, dir: &str, dim: bool, quiet: &mut HashSet<Share
         .collect()
 }
 
+fn reveal(state: &mut EditorState, (line, column): &(usize, Range<usize>), window: &mut Window, cx: &mut Context<EditorState>) {
+    state.set_cursor_position(Position::new(*line as u32, 0), window, cx);
+    let start: usize = state.value().split('\n').take(*line).map(|text| text.len() + 1).sum();
+    state.set_selected_range(start + column.start..start + column.end, cx);
+}
+
+fn child_ix(search: &Search, ix: usize) -> usize {
+    let hits = &search.hits;
+    let mut child = 1;
+    for at in 0..=ix {
+        if at == 0 || hits[at - 1].path != hits[at].path {
+            child += 1 + usize::from(at > 0 && search.more.contains(&hits[at - 1].path));
+        }
+        child += usize::from(at < ix);
+    }
+    child
+}
+
 fn row_label(path: &str, label: &SharedString, marks: Option<&Vec<u32>>) -> AnyElement {
     let Some(marks) = marks else { return label.clone().into_any_element() };
     let offset = path.chars().count() - label.chars().count();
@@ -764,35 +802,73 @@ impl FilesView {
 
     fn results(&self, cx: &mut Context<Self>) -> AnyElement {
         let muted = cx.theme().muted_foreground;
-        let Some(hits) = &self.hits else { return div().into_any_element() };
-        if hits.is_empty() {
+        let Some(search) = &self.hits else { return div().into_any_element() };
+        if search.hits.is_empty() {
             return v_flex().size_full().items_center().justify_center().text_size(theme::text()).text_color(muted).child("No matches").into_any_element();
         }
-        let (view, mono) = (cx.entity().downgrade(), cx.theme().mono_font_family.clone());
-        let mut rows = vec![];
-        for (ix, hit) in hits.iter().enumerate() {
-            if ix == 0 || hits[ix - 1].path != hit.path {
-                rows.push(div().id(("files-header", ix)).test_support().role(Role::Heading).aria_label(hit.path.clone()).px_2().pt_2().text_size(theme::text()).truncate().child(hit.path.clone()).into_any_element());
+        let (view, mono, accent) = (cx.entity().downgrade(), cx.theme().mono_font_family.clone(), cx.theme().primary);
+        let style = gpui_kit::HighlightStyle { background_color: Some(theme::match_bg()), ..Default::default() };
+        let count: SharedString = match search.total {
+            1 => "1 match".into(),
+            MAX_HITS => format!("{MAX_HITS}+ matches").into(),
+            total => format!("{total} matches").into(),
+        };
+        let mut rows = vec![div().id("files-count").test_support().aria_label(count.clone()).px_2().pt_1().text_size(theme::text()).text_color(muted).child(count).into_any_element()];
+        let more = |path: &str| div().id(SharedString::from(format!("files-more-{path}"))).test_support().aria_label("More matches in this file.").px_2().text_size(theme::text()).text_color(muted).child("More matches in this file.").into_any_element();
+        for (ix, hit) in search.hits.iter().enumerate() {
+            if ix == 0 || search.hits[ix - 1].path != hit.path {
+                if ix > 0 && search.more.contains(&search.hits[ix - 1].path) {
+                    rows.push(more(&search.hits[ix - 1].path));
+                }
+                let (folder, name) = hit.path.rsplit_once('/').map_or(("", hit.path.as_str()), |(folder, name)| (folder, name));
+                rows.push(
+                    h_flex()
+                        .id(("files-header", ix))
+                        .test_support()
+                        .role(Role::Heading)
+                        .aria_label(hit.path.clone())
+                        .gap_2()
+                        .px_2()
+                        .pt_2()
+                        .items_center()
+                        .text_size(theme::text())
+                        .child(Icon::new(LucideIcon::File).size(theme::icon_size()).text_color(muted))
+                        .child(div().flex_shrink_0().child(name.to_string()))
+                        .child(div().min_w_0().truncate().text_color(muted).child(folder.to_string()))
+                        .into_any_element(),
+                );
             }
-            let (view, path, line) = (view.clone(), hit.path.clone(), hit.line);
+            let (view, selected, target) = (view.clone(), self.hit == Some(ix), (hit.path.clone(), (hit.line, hit.column.clone())));
             rows.push(
                 h_flex()
                     .id(SharedString::from(format!("files-hit-{ix}")))
                     .test_support()
                     .role(Role::Button)
-                    .aria_label(format!("{path} line {}", line + 1))
+                    .aria_selected(selected)
+                    .aria_label(format!("{} line {}", hit.path, hit.line + 1))
                     .gap_2()
                     .px_2()
+                    .rounded(px(6.))
+                    .border_1()
+                    .border_color(if selected { accent } else { gpui_kit::transparent_black() })
                     .cursor_pointer()
                     .on_click(move |_, window, cx| {
-                        view.update(cx, |this, cx| this.open(path.clone(), Some(line), false, window, cx)).ok();
+                        let (path, at) = target.clone();
+                        view.update(cx, |this, cx| {
+                            this.hit = Some(ix);
+                            this.open(path, Some(at), false, window, cx);
+                        })
+                        .ok();
                     })
-                    .child(div().text_size(theme::text()).text_color(muted).child((line + 1).to_string()))
-                    .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_size(theme::text()).child(hit.text.clone()))
+                    .child(div().text_size(theme::text()).text_color(muted).child((hit.line + 1).to_string()))
+                    .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_size(theme::text()).child(StyledText::new(hit.text.clone()).with_highlights([(hit.at.clone(), style)])))
                     .into_any_element(),
             );
         }
-        v_flex().id("files-hits").size_full().overflow_y_scroll().children(rows).into_any_element()
+        if search.hits.last().is_some_and(|hit| search.more.contains(&hit.path)) {
+            rows.push(more(&search.hits[search.hits.len() - 1].path));
+        }
+        v_flex().id("files-hits").track_scroll(&self.hits_scroll).size_full().overflow_y_scroll().children(rows).into_any_element()
     }
 
     fn file(&self, cx: &mut Context<Self>) -> AnyElement {
@@ -1016,6 +1092,44 @@ mod tests {
         act(cx, handle, |window, cx| window.press("escape", cx));
         type_filter(cx, handle, &view, "?n");
         assert!(act(cx, handle, |window, _| window.try_find("files-hit-0").is_none()), "one character searches nothing");
+    }
+
+    #[gpui_kit::test]
+    fn search_results_count_group_and_cap_hits(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", &"needle\n".repeat(7)), ("bin/run", "x needle\n")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        type_filter(cx, handle, &view, "?needle");
+        assert_eq!(label(cx, handle, "files-count").as_deref(), Some("8 matches"));
+        assert!(label(cx, handle, "files-more-a.txt").is_some());
+        assert_eq!(label(cx, handle, "files-hit-5").as_deref(), Some("bin/run line 1"));
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_hit_opens_it_with_the_match_selected(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", "x\n  find the needle\n")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        type_filter(cx, handle, &view, "?needle");
+        press(cx, handle, "enter");
+        let (line, picked) = view.read_with(cx, |view, cx| {
+            let state = view.open_file().unwrap().state.read(cx);
+            (state.cursor_position().line, state.selected_text().to_string())
+        });
+        assert_eq!((line, picked.as_str()), (1, "needle"));
+        assert!(focused_editor(cx, handle, &view));
+    }
+
+    #[gpui_kit::test]
+    fn down_and_up_move_between_hits(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", "needle\nneedle\n")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        type_filter(cx, handle, &view, "?needle");
+        press(cx, handle, "down");
+        assert_eq!(view.read_with(cx, |view, _| view.hit), Some(1));
+        press(cx, handle, "down");
+        assert_eq!(view.read_with(cx, |view, _| view.hit), Some(1), "stops at the last hit");
+        press(cx, handle, "up");
+        press(cx, handle, "enter");
+        assert_eq!(view.read_with(cx, |view, cx| view.open_file().unwrap().state.read(cx).cursor_position().line), 0);
     }
 
     #[gpui_kit::test]
