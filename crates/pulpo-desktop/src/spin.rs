@@ -64,7 +64,12 @@ struct Waving {
 
 fn square(pulses: f32) -> [(f32, f32); 4] {
     let moving = (pulses.fract() / (1. - STILL)).min(1.);
-    let reach = (1. - (std::f32::consts::TAU * moving).cos()) / 2.;
+    let ease = |t: f32| if t < 0.5 { 4. * t * t * t } else { 1. - (2. - 2. * t).powi(3) / 2. };
+    let reach = match moving {
+        t if t < 0.4 => ease(t / 0.4),
+        t if t < 0.6 => 1.,
+        t => ease((1. - t) / 0.4),
+    };
     let slash = pulses as u32 % 2 == 0;
     let corners = [(0., 0.), (1., 0.), (0., 1.), (1., 1.)];
     corners.map(|(x, y)| {
