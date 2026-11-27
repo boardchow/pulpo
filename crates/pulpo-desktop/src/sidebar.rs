@@ -57,10 +57,8 @@ pub fn pull_icon(pull: &PullInfo, cx: &App) -> Icon {
     let color = match (pull.state, pull.checks, pull.review) {
         (PullState::Merged, ..) => theme::pull_merged(),
         (PullState::Closed, ..) => cx.theme().muted_foreground,
-        (_, _, Some(Review::ChangesRequested)) => cx.theme().danger,
-        (_, Some(Checks::Failing), _) => theme::checks_failing(),
-        (_, Some(Checks::Passing) | None, Some(Review::Approved)) => cx.theme().success,
-        (PullState::Open, ..) => theme::pull_open(),
+        (_, Some(Checks::Failing), _) | (_, _, Some(Review::ChangesRequested)) => cx.theme().danger,
+        (_, _, Some(Review::Approved)) => cx.theme().success,
         _ => cx.theme().muted_foreground,
     };
     Icon::new(glyph).size(theme::icon_size()).text_color(color)
