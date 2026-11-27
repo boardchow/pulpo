@@ -452,6 +452,7 @@ impl FilesView {
             self.toggle(&event, window, cx);
             return self.show_tree(cx);
         }
+        // TreeItem clones share their expanded state.
         entry.item().clone().expanded(!expanded);
         let top = (0..).map_while(|ix| tree.entry(ix)).filter(|entry| entry.depth() == 0).map(|entry| entry.item().clone()).collect();
         self.set_items(top, cx);
@@ -469,7 +470,7 @@ impl FilesView {
 
     fn search(&mut self, cx: &mut Context<Self>) {
         self.cancel.store(true, Ordering::Relaxed);
-        (self._search, self.matches) = (None, vec![]);
+        (self._search, self.matches, self.hit) = (None, vec![], None);
         let query = self.filter.read(cx).value().to_string();
         if query.is_empty() {
             (self.files, self.hits) = (Arc::default(), None);
@@ -506,7 +507,10 @@ impl FilesView {
                         let best = this.matches.first().and_then(|(path, _)| this.items.read(cx).index_of(&path.clone().into()));
                         this.select(best, cx);
                     }
-                    Some(Found::Hits(search)) => (this.hits, this.hit) = (Some(search), Some(0)),
+                    Some(Found::Hits(search)) => {
+                        this.hits_scroll.scroll_to_item(child_ix(&search, 0));
+                        (this.hits, this.hit) = (Some(search), Some(0));
+                    }
                     None => {}
                 }
                 cx.notify();
@@ -1456,6 +1460,18 @@ mod tests {
         let root = root(&[("a.txt", "")]);
         let (handle, _, view) = open(cx, &[&root]);
         type_filter(cx, handle, &view, "a.txt");
+        act(cx, handle, |window, cx| {
+            window.input("x", cx);
+            window.press("enter", cx);
+        });
+        assert_eq!(open_path(cx, &view), None);
+    }
+
+    #[gpui_kit::test]
+    fn enter_waits_for_the_new_search_results(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", "needle\n")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        type_filter(cx, handle, &view, "?needle");
         act(cx, handle, |window, cx| {
             window.input("x", cx);
             window.press("enter", cx);
