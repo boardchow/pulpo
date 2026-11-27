@@ -564,7 +564,7 @@ What the build decided:
 - Every control that has a shortcut shows it in its tooltip, taken from the key bindings so it never drifts. The
   sidebar shows ⌘1–⌘9 on a workspace row when you hover it, and on all of them while ⌘ is held.
 - ⌘L focus the composer. ⌘P find a file (Files' filter), ⌘F find in the open file.
-- ⌘K the command palette, listing every action.
+- ⌘K the command palette, listing every action of the Workspace and View menus with its keys; picking one runs it like the menu does. Quit stays in the menu bar.
 
 Inside a terminal, keys go to the program except ⌘ shortcuts.
 

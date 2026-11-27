@@ -14,7 +14,7 @@ use pulpo_server::workspaces::Phase;
 use crate::changes_view::ChangesView;
 use crate::chat_view::{ChatView, RunCommand};
 use crate::files_view::FilesView;
-use crate::keys::{CloseTerminal, ExpandPanel, FindFile, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, OpenPullRequest, ToggleChangedFiles, TogglePanel, ToggleSetupLog, ToggleSidebar};
+use crate::keys::{CloseTerminal, CommandPalette, ExpandPanel, FindFile, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, OpenPullRequest, ToggleChangedFiles, TogglePanel, ToggleSetupLog, ToggleSidebar};
 use crate::layout::{self, Layout, Panel};
 use crate::model::Model;
 use crate::new_workspace;
@@ -779,6 +779,7 @@ impl Render for Shell {
                     this.chat.update(cx, |chat, cx| chat.focus_composer(window, cx));
                 }
             }))
+            .on_action(cx.listener(|this, _: &CommandPalette, window, cx| crate::keys::palette(this.focus.clone(), window, cx)))
             .on_modifiers_changed(cx.listener(|_, _, _, cx| cx.notify()))
             .size_full()
             .bg(cx.theme().background)

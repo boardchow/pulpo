@@ -1,9 +1,13 @@
+use std::rc::Rc;
+
 use gpui_kit::base::actions::Confirm;
-use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, NoAction, actions};
+use gpui_kit::component::WindowExt as _;
+use gpui_kit::component::command::{Command, CommandGroup, CommandItem, CommandState};
+use gpui_kit::{Action, App, AppContext as _, FocusHandle, KeyBinding, Menu, MenuItem, NoAction, ParentElement as _, SharedString, Window, actions, px};
 
 use crate::model::Model;
 
-actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ExpandPanel, ToggleSetupLog, ToggleChangedFiles, ToggleSidebar, OpenPullRequest, FocusComposer, Stop, SaveFile, FindInFile, FindFile, SelectPrevious, SelectNext, FocusDiff, FocusTree, CommentLines, OpenSelected]);
+actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ExpandPanel, ToggleSetupLog, ToggleChangedFiles, ToggleSidebar, OpenPullRequest, FocusComposer, Stop, SaveFile, FindInFile, FindFile, SelectPrevious, SelectNext, FocusDiff, FocusTree, CommentLines, OpenSelected, CommandPalette]);
 
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = pulpo, no_json)]
@@ -30,6 +34,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-shift-g", OpenPullRequest, None),
         KeyBinding::new("cmd-l", FocusComposer, None),
         KeyBinding::new("cmd-p", FindFile, None),
+        KeyBinding::new("cmd-k", CommandPalette, None),
         KeyBinding::new("escape", Stop, Some("Composer")),
         KeyBinding::new("cmd-s", SaveFile, Some("Files")),
         KeyBinding::new("cmd-f", FindInFile, Some("Files")),
@@ -47,7 +52,11 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("shift-tab", NoAction, Some("Terminal")),
     ]);
     cx.bind_keys(DIGITS.iter().enumerate().map(|(n, key)| KeyBinding::new(key, SelectWorkspace(n), None)));
-    cx.set_menus(vec![
+    cx.set_menus(menus());
+}
+
+fn menus() -> Vec<Menu> {
+    vec![
         Menu { name: "Pulpo".into(), items: vec![MenuItem::action("Quit", Quit)], disabled: false },
         Menu {
             name: "Workspace".into(),
@@ -79,7 +88,39 @@ pub fn bind(cx: &mut App) {
             ],
             disabled: false,
         },
-    ]);
+    ]
+}
+
+/// Lists every menu but the app's: Quit's handler is global, so the kit's dispatch and ours would both run it.
+pub fn palette(shell: FocusHandle, window: &mut Window, cx: &mut App) {
+    let groups: Rc<Vec<(SharedString, Vec<(SharedString, Box<dyn Action>)>)>> = Rc::new(
+        menus()
+            .into_iter()
+            .skip(1)
+            .map(|menu| {
+                let items = menu.items.into_iter().filter_map(|item| match item {
+                    MenuItem::Action { name, action, .. } => Some((name, action)),
+                    _ => None,
+                });
+                (menu.name, items.collect())
+            })
+            .collect(),
+    );
+    let state = cx.new(|cx| CommandState::new(window, cx));
+    let focus = state.clone();
+    window.open_dialog(cx, move |dialog, _, _| {
+        let (chosen, shell) = (groups.clone(), shell.clone());
+        let command = groups.iter().fold(Command::new(&state), |command, (name, items)| {
+            command.group(CommandGroup::new().label(name.clone()).items(items.iter().map(|(label, action)| CommandItem::new().label(label.clone()).action(action.boxed_clone()))))
+        });
+        // The dialog sits outside the shell, so the kit's own dispatch never reaches the shell's handlers.
+        let command = command.bordered(false).placeholder("Type a command").on_confirm(move |ix, window, cx| {
+            window.close_dialog(cx);
+            shell.dispatch_action(chosen[ix.section].1[ix.row].1.as_ref(), window, cx);
+        });
+        dialog.centered().close_button(false).w(px(520.)).child(command)
+    });
+    window.defer(cx, move |window, cx| focus.update(cx, |state, cx| state.focus(window, cx)));
 }
 
 impl Model {
@@ -163,6 +204,23 @@ mod tests {
         dispatch(cx, handle, PreviousWorkspace);
         dispatch(cx, handle, SelectWorkspace(0));
         assert_eq!(current(cx, &model), None);
+    }
+
+    #[gpui_kit::test]
+    fn the_palette_runs_the_picked_command_in_the_shell(cx: &mut TestAppContext) {
+        use gpui_kit::test::TestWindowExt as _;
+        let (handle, _) = open(cx, &[(1, "/a")], Some(1));
+        dispatch(cx, handle, CommandPalette);
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.input("sidebar", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.press("enter", cx)).unwrap();
+        cx.run_until_parked();
+        assert!(layout::load().hide_sidebar);
     }
 
     #[gpui_kit::test]
