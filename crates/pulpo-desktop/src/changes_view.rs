@@ -286,7 +286,7 @@ fn tree_order(path: &str) -> Vec<(bool, String)> {
     parts
 }
 
-fn tree_items(prefix: &str, paths: Vec<&str>) -> Vec<TreeItem> {
+pub(crate) fn tree_items(prefix: &str, paths: Vec<&str>) -> Vec<TreeItem> {
     let (mut folders, mut files) = (BTreeMap::<&str, Vec<&str>>::new(), vec![]);
     for path in paths {
         match path.split_once('/') {
