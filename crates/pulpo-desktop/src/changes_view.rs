@@ -117,7 +117,10 @@ impl ChangesView {
                     let (patch, files) = cx
                         .background_spawn(async move {
                             let patch = changes::patch(&at);
-                            let files = DiffFile::parse_with(&patch, DiffParseOptions::new().truncated_hunks(true));
+                            let files = DiffFile::parse_with(&patch, DiffParseOptions::new().truncated_hunks(true)).map(|mut files| {
+                                files.sort_by_cached_key(|file| tree_order(file.path()));
+                                files
+                            });
                             (patch, files)
                         })
                         .await;
@@ -267,6 +270,15 @@ impl ChangesView {
         let list = self.comments(cx).iter().filter(|c| c.id != id).cloned().collect();
         self.send(list, cx);
     }
+}
+
+/// Sorts paths as the tree lists them: a folder's folders before its files.
+fn tree_order(path: &str) -> Vec<(bool, String)> {
+    let mut parts: Vec<_> = path.split('/').map(|part| (false, part.to_string())).collect();
+    if let Some(file) = parts.last_mut() {
+        file.0 = true;
+    }
+    parts
 }
 
 fn tree_items(prefix: &str, paths: Vec<&str>) -> Vec<TreeItem> {
@@ -624,6 +636,9 @@ pub(crate) mod tests {
         let mut lines = vec![];
         rows(&tree_items("", vec!["src/a/b.rs", "src/a/c.rs", "README.md"]), 0, &mut lines);
         assert_eq!(lines, ["src/a/", "  b.rs", "  c.rs", "README.md"]);
+        let mut paths = vec!["README.md", "src/z.rs", "src/a/b.rs", "Cargo.toml", "docs/x.md"];
+        paths.sort_by_key(|p| tree_order(p));
+        assert_eq!(paths, ["docs/x.md", "src/a/b.rs", "src/z.rs", "Cargo.toml", "README.md"], "the diff follows the tree");
     }
 
     #[test]
