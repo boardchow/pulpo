@@ -228,7 +228,7 @@ impl ChatView {
                             .cursor_pointer()
                             .on_click(Self::toggle(this, ix..ix + 1, |view| &mut view.open))
                             .child(kind_icon(*kind).size(theme::icon_size()).text_color(muted))
-                            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title.clone()))
+                            .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title.split_whitespace().collect::<Vec<_>>().join(" ")))
                             .child(status),
                     )
                     .when(open && !content.is_empty(), |el| {
