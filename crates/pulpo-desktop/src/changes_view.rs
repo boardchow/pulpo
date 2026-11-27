@@ -5,7 +5,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use gpui_kit::assets::IconName as LucideIcon;
-use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffFile, DiffGutterMarker, DiffFileStatus, DiffHoverHighlight, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffParseError, DiffParseOptions, DiffSide, DiffState};
+use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffFile, DiffGutterMarker, DiffFileStatus, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffParseError, DiffParseOptions, DiffSide, DiffState};
 use gpui_kit::component::input::{Enter, Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::tree::{TreeItem, TreeState, tree};
@@ -441,7 +441,6 @@ impl ChangesView {
         let (view, font) = (cx.entity().downgrade(), cx.theme().font_family.clone());
         let (hover_view, headers) = (view.clone(), self.headers.clone());
         let diff = Diff::new(&self.state)
-            .hover_highlight(DiffHoverHighlight::Line)
             .hunk_separator(DiffHunkSeparator::LineInfo)
             .change_indicator(DiffChangeIndicator::Bars)
             .soft_wrap(true)
