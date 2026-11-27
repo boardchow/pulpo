@@ -1091,17 +1091,19 @@ impl Server {
     fn pulled(&mut self, workspace: u64, branch: Option<String>, answer: Option<Result<Option<Pull>, String>>) {
         let Some(schedule) = self.polls.get_mut(&workspace) else { return };
         let Some(answer) = answer else { return schedule.polled(Instant::now(), self.poll, false, true) };
-        if let Err(e) = &answer {
-            eprintln!("the pull request of workspace {workspace}: {e}");
-        }
-        let failed = answer.is_err();
-        let pull = answer.ok().flatten();
+        let pull = match answer {
+            Ok(pull) => pull,
+            Err(e) => {
+                eprintln!("the pull request of workspace {workspace}: {e}");
+                return schedule.polled(Instant::now(), self.poll, true, false);
+            }
+        };
         schedule.done = pull.as_ref().filter(|p| matches!(p.info.state, PullState::Merged | PullState::Closed)).and(branch);
         let watching = !self.store.off.contains(&workspace);
         let info = pull.as_ref().map(|p| PullInfo { workspace, watching, ..p.info.clone() });
         let old = self.pulls.iter().position(|p| p.workspace == workspace);
         let same = old.map(|i| &self.pulls[i]) == info.as_ref();
-        schedule.polled(Instant::now(), self.poll, failed, same);
+        schedule.polled(Instant::now(), self.poll, false, same);
         if !same {
             if let Some(i) = old {
                 self.pulls.remove(i);
@@ -1110,7 +1112,7 @@ impl Server {
             self.push_pulls();
         }
         let Some(pull) = pull else { return };
-        let Some(new) = self.store.fresh(workspace, &pull.items) else { return self.store.save() };
+        let Some(new) = self.store.fresh(workspace, &pull.info.url, &pull.items) else { return self.store.save() };
         if new.is_empty() {
             return;
         }

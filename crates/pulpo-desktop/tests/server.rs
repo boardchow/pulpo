@@ -1068,18 +1068,18 @@ fn pull_request(state: &Path, comments: &[&str]) {
     std::fs::rename(state.join("pull.json.new"), state.join("pull.json")).unwrap();
 }
 
-/// Its gh prints `pull.json`, or fails while `gh-fails` exists, and counts its calls in `gh-calls`.
+/// Its gh prints `pull.json`, or fails while `gh-fails` exists, and logs the folder of each call in `gh-calls`.
 fn watch_server(state: &Path) -> Child {
     let s = state.display();
-    common::tool(&state.join("bin"), "gh", &format!("echo >> {s}/gh-calls\n[ -e {s}/gh-fails ] && {{ echo 'not logged in' >&2; exit 1; }}\ncat {s}/pull.json"));
+    common::tool(&state.join("bin"), "gh", &format!("pwd >> {s}/gh-calls\n[ -e {s}/gh-fails ] && {{ echo 'not logged in' >&2; exit 1; }}\ncat {s}/pull.json"));
     let path = format!("{s}/bin:{}", std::env::var("PATH").unwrap_or_default());
     common::serve_command(state, &path).env("PULPO_DESKTOP_PR_POLL_SECS", "1").spawn().unwrap()
 }
 
-fn gh_calls(state: &Path, at_least: usize) -> usize {
+fn gh_calls(state: &Path, folder: &str, at_least: usize) -> usize {
     let started = Instant::now();
     loop {
-        let calls = std::fs::read_to_string(state.join("gh-calls")).unwrap_or_default().lines().count();
+        let calls = std::fs::read_to_string(state.join("gh-calls")).unwrap_or_default().lines().filter(|l| l.ends_with(folder)).count();
         if calls >= at_least {
             return calls;
         }
@@ -1147,7 +1147,7 @@ fn delivers_new_feedback_once_across_restarts() {
     let _kill = common::KillOnPanic(server.id());
     let mut conn = common::Conn::open(&common::sock(&state));
     seen(&state, ws, |c, p| ready(c) && p.is_some());
-    gh_calls(&state, gh_calls(&state, 0) + 2);
+    gh_calls(&state, "/shop", gh_calls(&state, "/shop", 0) + 2);
     let prompts = transcript(&mut conn, ws).into_iter().filter(|e| matches!(e, Entry::Prompt { .. })).count();
     assert_eq!(prompts, 1);
     kill(server, &state);
@@ -1200,15 +1200,25 @@ fn the_toggle_stops_deliveries_but_keeps_the_info() {
 fn a_failing_gh_shows_no_pull_request_and_backs_off() {
     let state = common::state();
     pull_request(&state, &["old"]);
+    std::fs::write(state.join("gh-fails"), "").unwrap();
     let server = watch_server(&state);
     let mut conn = common::Conn::open(&common::sock(&state));
     let ws = folder(&mut conn, &state).id;
-    seen(&state, ws, |_, p| p.is_some());
-    std::fs::write(state.join("gh-fails"), "").unwrap();
-    seen(&state, ws, |_, p| p.is_none());
-    let (failed, started) = (gh_calls(&state, 0), Instant::now());
-    gh_calls(&state, failed + 2);
+    gh_calls(&state, "/shop", 1);
+    let started = Instant::now();
+    gh_calls(&state, "/shop", 3);
     assert!(started.elapsed() >= Duration::from_secs(5), "asked again after {:?}", started.elapsed());
+    seen(&state, ws, |_, p| p.is_none());
+    std::fs::remove_file(state.join("gh-fails")).unwrap();
+    let repo = state.join("code/other");
+    std::fs::create_dir_all(&repo).unwrap();
+    common::git(&repo, &["init", "-q"]);
+    conn.send(&ToServer::Create { repo, name: String::new(), branch: None, isolated: false, agent: None });
+    let other = wait_for(&mut conn, |w| w.id != ws).id;
+    seen(&state, other, |_, p| p.is_some());
+    std::fs::write(state.join("gh-fails"), "").unwrap();
+    gh_calls(&state, "/other", gh_calls(&state, "/other", 0) + 2);
+    seen(&state, other, |_, p| p.is_some_and(|p| p.number == 7));
     conn.send(&ToServer::Rename { id: ws, label: "Still here".into() });
     wait_for(&mut conn, |w| w.label == "Still here");
     stop(server, conn, &state);

@@ -220,7 +220,8 @@ impl Schedule {
 /// What each workspace's agent was sent, and the workspaces whose feedback isn't sent.
 #[derive(Serialize, Deserialize, Default, Debug, PartialEq)]
 pub struct Store {
-    delivered: HashMap<u64, Vec<String>>,
+    /// The url of the pull request the ids belong to, and the ids.
+    delivered: HashMap<u64, (String, Vec<String>)>,
     pub off: Vec<u64>,
 }
 
@@ -239,21 +240,25 @@ impl Store {
         }
     }
 
-    /// The items not sent yet; the first time, `None`: everything already there counts as sent.
-    pub fn fresh(&mut self, workspace: u64, items: &[Item]) -> Option<Vec<Item>> {
-        let Some(sent) = self.delivered.get(&workspace) else {
-            self.mark(workspace, items);
-            return None;
-        };
-        Some(items.iter().filter(|i| !sent.contains(&i.id)).cloned().collect())
+    /// The items not sent yet; the first time a pull request is seen, `None`: everything already there counts as sent.
+    pub fn fresh(&mut self, workspace: u64, url: &str, items: &[Item]) -> Option<Vec<Item>> {
+        match self.delivered.get(&workspace) {
+            Some((seen, sent)) if seen == url => Some(items.iter().filter(|i| !sent.contains(&i.id)).cloned().collect()),
+            _ => {
+                self.delivered.insert(workspace, (url.into(), items.iter().map(|i| i.id.clone()).collect()));
+                None
+            }
+        }
     }
 
     pub fn mark(&mut self, workspace: u64, items: &[Item]) {
-        self.delivered.entry(workspace).or_default().extend(items.iter().map(|i| i.id.clone()));
+        if let Some((_, sent)) = self.delivered.get_mut(&workspace) {
+            sent.extend(items.iter().map(|i| i.id.clone()));
+        }
     }
 
     pub fn known(&self, workspace: u64) -> Vec<String> {
-        self.delivered.get(&workspace).cloned().unwrap_or_default()
+        self.delivered.get(&workspace).map(|(_, sent)| sent.clone()).unwrap_or_default()
     }
 
     /// Whether it dropped anything.
@@ -399,18 +404,23 @@ mod tests {
         fs::create_dir_all(paths::state_dir()).unwrap();
         let item = |id: &str| Item { id: id.into(), text: format!("text of {id}") };
         let mut store = Store::load();
-        assert_eq!(store.fresh(1, &[item("old")]), None, "what is there the first time is never sent");
-        assert_eq!(store.fresh(1, &[item("old"), item("new")]), Some(vec![item("new")]));
-        assert_eq!(store.fresh(1, &[item("old"), item("new")]), Some(vec![item("new")]), "held until it is marked sent");
+        let seven = "https://github.com/o/r/pull/7";
+        assert_eq!(store.fresh(1, seven, &[item("old")]), None, "what is there the first time is never sent");
+        assert_eq!(store.fresh(1, seven, &[item("old"), item("new")]), Some(vec![item("new")]));
+        assert_eq!(store.fresh(1, seven, &[item("old"), item("new")]), Some(vec![item("new")]), "held until it is marked sent");
         store.mark(1, &[item("new")]);
-        assert_eq!(store.fresh(1, &[item("old"), item("new")]), Some(vec![]));
+        assert_eq!(store.fresh(1, seven, &[item("old"), item("new")]), Some(vec![]));
         assert_eq!(store.known(1), ["old", "new"]);
+        let eight = "https://github.com/o/r/pull/8";
+        assert_eq!(store.fresh(1, eight, &[item("history")]), None, "another branch's pull request starts over");
+        assert_eq!(store.fresh(1, eight, &[item("history"), item("old")]), Some(vec![item("old")]));
+        assert_eq!(store.known(1), ["history"]);
         store.off.push(2);
         store.save();
         let mut back = Store::load();
         assert_eq!(back, store);
         assert!(!back.retain(|id| id < 3));
         assert!(back.retain(|id| id != 1));
-        assert_eq!((back.fresh(1, &[item("old")]), back.off), (None, vec![2]));
+        assert_eq!((back.fresh(1, eight, &[item("history")]), back.off), (None, vec![2]));
     }
 }
