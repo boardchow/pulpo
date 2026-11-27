@@ -591,7 +591,6 @@ impl Render for Composer {
             .id("context")
             .test_support()
             .aria_label(label.clone())
-            .when(!self.pickers.is_empty(), |el| el.ml(FOOTER_GAP - PICKER_CHROME))
             .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
             .child(ProgressCircle::new("context-ring").value(filled).size(theme::icon_size()));
         let watch = self.model.read(cx).pull(workspace).filter(|p| matches!(p.state, PullState::Open | PullState::Draft)).map(|pull| {
@@ -601,7 +600,7 @@ impl Render for Composer {
                 .test_support()
                 .aria_label("Watch PR")
                 .aria_selected(on)
-                .ml(FOOTER_GAP)
+                .when(!self.pickers.is_empty(), |el| el.ml(FOOTER_GAP - PICKER_CHROME))
                 .gap_1()
                 .cursor_pointer()
                 .text_size(theme::text())
@@ -609,8 +608,8 @@ impl Render for Composer {
                 .hover(|el| el.text_color(theme.foreground))
                 .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
                 .on_click(cx.listener(move |this, _, _, cx| this.model.read(cx).send(&ToServer::WatchPull { workspace, on: !on })))
-                .child(Icon::new(if on { LucideIcon::Eye } else { LucideIcon::EyeOff }).size(px(14.)))
                 .child("Watch PR")
+                .child(Icon::new(if on { LucideIcon::Eye } else { LucideIcon::EyeOff }).size(px(14.)))
         });
         div()
             .key_context("Composer")
@@ -630,7 +629,7 @@ impl Render for Composer {
                     .bg(theme.popover)
                     .when(!attachments.is_empty(), |el| el.child(div().px_3().pt_3().child(AttachmentGroup::new("attachments").children(attachments))))
                     .child(input)
-                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers).child(context).children(watch)).child(action)),
+                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers).children(watch)).child(h_flex().gap(FOOTER_GAP).child(context).child(action))),
             )
             .into_any_element()
     }

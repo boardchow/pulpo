@@ -525,7 +525,7 @@ What the build decided:
 - The first time a workspace sees a pull request (a new one, or another after a branch switch), everything
   already on it is recorded as delivered without sending: old reviews never flood an agent.
 - A delivery a chat can't take (no agent running, starting, read-only) waits for a later poll.
-- The toggle, "Send pull request feedback to the agent" in the sidebar menu and "Watch PR" with a 14px eye after the composer's context ring (shown while the pull request is open or draft; muted with eye-off when off), stops deliveries only; the badge,
+- The toggle, "Send pull request feedback to the agent" in the sidebar menu and "Watch PR" followed by a 14px eye after the composer's pickers (shown while the pull request is open or draft; muted with eye-off when off), stops deliveries only; the badge,
   title bar and notifications keep updating. Feedback that arrives while it is off is never sent later.
 - Delivered ids, the toggle and the last pull request seen per workspace live in `pulls.json` in the state
   folder, so a server restart or upgrade shows the badge at once. A detached HEAD (mid-rebase) keeps the last one.
