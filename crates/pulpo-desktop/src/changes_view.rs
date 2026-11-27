@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
 use std::path::PathBuf;
-use std::time::Duration;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffFile, DiffGutterMarker, DiffFileStatus, DiffHoverHighlight, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffParseError, DiffParseOptions, DiffSide, DiffState};
@@ -11,8 +11,8 @@ use gpui_kit::component::list::ListItem;
 use gpui_kit::component::tree::{TreeItem, TreeState, tree};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, Bounds, MouseButton, Pixels, Role, canvas, MouseMoveEvent, MouseUpEvent, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
-use pulpo_server::changes::{self, Comment};
+use gpui_kit::{AnyElement, App, Bounds, MouseButton, Pixels, Role, canvas, relative, MouseMoveEvent, MouseUpEvent, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
+use pulpo_server::changes::{self, Comment, Commit};
 use pulpo_server::proto::ToServer;
 
 use crate::model::{Model, NOT_CONNECTED};
@@ -41,6 +41,12 @@ pub struct ChangesView {
     pressed: Option<DiffLinePosition>,
     /// Saving a comment hands the keys to the composer, except in the expanded panel, which hides it.
     expanded: bool,
+    commits: Vec<Commit>,
+    /// The commit shown, `None` for All changes.
+    commit: Option<String>,
+    branch: String,
+    branch_files: usize,
+    commits_open: bool,
     _poll: Option<Task<()>>,
 }
 
@@ -56,13 +62,13 @@ impl ChangesView {
         cx.observe(&model, |this, _, cx| this.watch(cx)).detach();
         let state = cx.new(|cx| DiffState::new([], cx));
         let items = cx.new(|cx| TreeState::new(cx));
-        let mut this = Self { model, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, headers: Rc::default(), root: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, _poll: None };
+        let mut this = Self { model, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, headers: Rc::default(), root: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, _poll: None };
         this.watch(cx);
         this
     }
 
     pub fn files(&self) -> usize {
-        self.files
+        self.branch_files
     }
 
     pub fn shows_diff(&self) -> bool {
@@ -110,25 +116,44 @@ impl ChangesView {
         if root == self.root {
             return;
         }
-        self.root = root.clone();
-        self.hovered = None;
+        self.root = root;
+        (self.hovered, self.commit, self.commits, self.branch, self.branch_files) = (None, None, vec![], String::new(), 0);
         self.show(String::new(), Ok(vec![]), cx);
-        self._poll = root.map(|root| {
+        self.poll(cx);
+    }
+
+    fn select(&mut self, sha: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
+        self.commit = sha;
+        window.focus(&self.state.focus_handle(cx), cx);
+        self.poll(cx);
+    }
+
+    fn poll(&mut self, cx: &mut Context<Self>) {
+        self._poll = self.root.clone().map(|root| {
             cx.spawn(async move |this, cx| {
                 loop {
+                    let Ok(commit) = this.read_with(cx, |this, _| this.commit.clone()) else { break };
                     let at = root.clone();
-                    let (patch, files) = cx
+                    let (branch, commits, commit, patch, files, branch_files) = cx
                         .background_spawn(async move {
-                            let patch = changes::patch(&at);
-                            let files = DiffFile::parse_with(&patch, DiffParseOptions::new().truncated_hunks(true)).map(|mut files| {
+                            let parse = |patch: &str| DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true));
+                            let (branch, commits) = (changes::patch(&at), changes::commits(&at));
+                            let commit = commit.filter(|sha| commits.iter().any(|c| c.sha == *sha));
+                            let patch = commit.as_ref().map_or_else(|| branch.clone(), |sha| changes::commit_patch(&at, sha));
+                            let files = parse(&patch).map(|mut files| {
                                 files.sort_by_cached_key(|file| tree_order(file.path()));
                                 files
                             });
-                            (patch, files)
+                            let branch_files = if commit.is_some() { parse(&branch).ok().map(|files| files.len()) } else { files.as_ref().ok().map(Vec::len) };
+                            (branch, commits, commit, patch, files, branch_files)
                         })
                         .await;
                     let shown = this.update(cx, |this, cx| {
-                        this.follow(&patch, cx);
+                        if branch != this.branch || commits != this.commits {
+                            cx.notify();
+                        }
+                        this.follow(&branch, cx);
+                        (this.branch, this.commits, this.commit, this.branch_files) = (branch, commits, commit, branch_files.unwrap_or(this.branch_files));
                         this.show(patch, files, cx);
                     });
                     if shown.is_err() {
@@ -142,7 +167,7 @@ impl ChangesView {
 
     fn follow(&mut self, patch: &str, cx: &mut Context<Self>) {
         let mut list = self.comments(cx).to_vec();
-        if patch == self.patch && list == self.followed {
+        if patch == self.branch && list == self.followed {
             return;
         }
         if let Some(draft) = self.model.read(cx).current.and_then(|id| self.drafts.get_mut(&id)) {
@@ -326,6 +351,18 @@ fn file_at_top(order: &[SharedString], drawn: &[(SharedString, Pixels)], before:
     above.or(below.map(|ix| ix.saturating_sub(1))).and_then(|ix| order.get(ix).cloned())
 }
 
+fn ago(secs: i64) -> String {
+    let (count, unit) = match secs {
+        ..60 => return "now".into(),
+        ..3_600 => (secs / 60, "m"),
+        ..86_400 => (secs / 3_600, "h"),
+        ..2_592_000 => (secs / 86_400, "d"),
+        ..31_536_000 => (secs / 2_592_000, "mo"),
+        _ => (secs / 31_536_000, "y"),
+    };
+    format!("{count}{unit} ago")
+}
+
 fn side(comment: &Comment) -> DiffSide {
     if comment.deleted { DiffSide::Original } else { DiffSide::Modified }
 }
@@ -410,19 +447,75 @@ impl ChangesView {
         })
     }
 
+    fn commit_list(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        if self.commits.is_empty() {
+            return vec![];
+        }
+        let muted = cx.theme().muted_foreground;
+        let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64);
+        let header = h_flex()
+            .id("commits")
+            .test_support()
+            .aria_label("Commits")
+            .aria_expanded(self.commits_open)
+            .flex_shrink_0()
+            .h(px(28.))
+            .px_2()
+            .gap_1()
+            .text_size(theme::text())
+            .cursor_pointer()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.commits_open = !this.commits_open;
+                cx.notify();
+            }))
+            .child(Icon::new(if self.commits_open { IconName::ChevronDown } else { IconName::ChevronRight }).size(theme::icon_size()).text_color(muted))
+            .child(div().flex_1().child("Commits"))
+            .child(div().text_color(muted).child(self.commits.len().to_string()));
+        let row = |ix: usize, label: SharedString, sha: Option<String>, cx: &mut Context<Self>| {
+            let selected = self.commit == sha;
+            ListItem::new(("commit", ix)).accessibility_label(label).rounded(px(6.)).px_2().cursor_pointer().text_size(theme::text()).selected(selected).on_click(cx.listener(move |this, _, window, cx| this.select(sha.clone(), window, cx)))
+        };
+        let all = row(0, "All changes".into(), None, cx).child("All changes").into_any_element();
+        let rows: Vec<_> = self
+            .commits
+            .iter()
+            .enumerate()
+            .map(|(ix, commit)| {
+                let meta = div().truncate().text_color(muted).child(format!("{} \u{b7} {} \u{b7} {}", commit.sha, commit.author, ago(now - commit.time)));
+                row(ix + 1, commit.subject.clone().into(), Some(commit.sha.clone()), cx).child(v_flex().w_full().child(div().truncate().child(commit.subject.clone())).child(meta)).into_any_element()
+            })
+            .collect();
+        let list = v_flex().id("commit-list").flex_shrink_0().max_h(relative(0.5)).overflow_y_scroll().child(all).children(rows);
+        [header.into_any_element()].into_iter().chain(self.commits_open.then(|| list.into_any_element())).collect()
+    }
+
     fn body(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let note = |text: SharedString| v_flex().size_full().items_center().justify_center().text_size(theme::text()).text_color(cx.theme().muted_foreground).child(text).into_any_element();
+        let note = |text: SharedString, cx: &App| v_flex().size_full().items_center().justify_center().text_size(theme::text()).text_color(cx.theme().muted_foreground).child(text).into_any_element();
         if self.root.is_none() {
             return div().into_any_element();
         }
         if let Some(error) = self.error.clone() {
-            return note(error);
+            return note(error, cx);
         }
-        if self.files == 0 {
-            return note("No changes".into());
+        if self.files == 0 && (!self.tree || self.commits.is_empty()) {
+            return note("No changes".into(), cx);
         }
+        let diff = if self.files == 0 { note("No changes".into(), cx) } else { self.diff(window, cx) };
+        if !self.tree {
+            let Some(shown) = self.commits.iter().find(|c| self.commit.as_ref() == Some(&c.sha)) else { return diff };
+            let line = div().flex_shrink_0().px_3().py_1().truncate().text_size(theme::text()).text_color(cx.theme().muted_foreground).child(format!("{} {}", shown.sha, shown.subject));
+            return v_flex().size_full().child(line).child(div().flex_1().min_h_0().w_full().child(diff)).into_any_element();
+        }
+        let column = v_flex().w(px(220.)).h_full().flex_shrink_0().p_1().border_r_1().border_color(cx.theme().border).child(div().flex_1().min_h_0().child(self.file_tree(cx))).children(self.commit_list(cx));
+        h_flex().size_full().child(column).child(div().flex_1().min_w_0().h_full().child(diff)).into_any_element()
+    }
+
+    fn diff(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut comments = self.comments(cx).to_vec();
         comments.extend(self.draft(cx).filter(|draft| draft.comment.id == 0).map(|draft| draft.comment.clone()));
+        if self.commit.is_some() {
+            comments.clear();
+        }
         let first_file = self.state.read(cx).files()[0].path().clone();
         let has_file = |path: &str| self.state.read(cx).files().iter().any(|f| f.path() == path);
         let annotations: Vec<DiffAnnotation> = comments
@@ -488,7 +581,7 @@ impl ChangesView {
                     None => row.child(comment_row(comment, in_prompt, view.clone(), cx)).into_any_element(),
                 }
             })
-            .gutter_markers(self.hovered.iter().map(|line| DiffGutterMarker::new("add-comment", line.clone())))
+            .gutter_markers(self.hovered.iter().filter(|_| self.commit.is_none()).map(|line| DiffGutterMarker::new("add-comment", line.clone())))
             .render_gutter_marker({
                 let view = hover_view.clone();
                 move |marker, _, cx| {
@@ -532,7 +625,7 @@ impl ChangesView {
         let top = Rc::new(Cell::new(Bounds::default()));
         let order: Vec<SharedString> = self.state.read(cx).files().iter().map(|f| f.path().clone()).collect();
         let (seen_top, headers, tracker) = (top.clone(), self.headers.clone(), cx.entity().downgrade());
-        let diff = div()
+        div()
             .id("changes-diff")
             .relative()
             .size_full()
@@ -574,11 +667,7 @@ impl ChangesView {
                 .absolute()
                 .size_0(),
             )
-            .into_any_element();
-        if !self.tree {
-            return diff;
-        }
-        h_flex().size_full().child(div().w(px(220.)).h_full().flex_shrink_0().p_1().border_r_1().border_color(cx.theme().border).child(self.file_tree(cx))).child(div().flex_1().min_w_0().h_full().child(diff)).into_any_element()
+            .into_any_element()
     }
 }
 
@@ -597,9 +686,13 @@ pub(crate) mod tests {
     use crate::model::Model;
     use crate::model::tests::ws;
 
+    fn git(repo: &Path, args: &[&str]) {
+        assert!(std::process::Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).current_dir(repo).output().unwrap().status.success());
+    }
+
     pub(crate) fn repo(edited: bool) -> PathBuf {
         let repo = crate::layout::scratch("changes");
-        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).current_dir(&repo).output().unwrap().status.success());
+        let git = |args: &[&str]| git(&repo, args);
         git(&["init", "-q", "-b", "main"]);
         std::fs::write(repo.join("a.txt"), "one\ntwo\nthree\n").unwrap();
         git(&["add", "."]);
@@ -695,6 +788,35 @@ pub(crate) mod tests {
         let (_, _, view, _) = open(cx, &[&repo]);
         assert_eq!(view.read_with(cx, |view, _| view.files()), 2);
         assert_eq!(paths(cx, &view), ["a.txt", "b.txt"]);
+    }
+
+    #[test]
+    fn time_ago_is_short() {
+        assert_eq!([ago(5), ago(60), ago(3_599), ago(7_200), ago(86_400 * 3), ago(86_400 * 45), ago(86_400 * 800)], ["now", "1m ago", "59m ago", "2h ago", "3d ago", "1mo ago", "2y ago"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_selected_commit_shows_only_its_files(cx: &mut TestAppContext) {
+        let repo = repo(false);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&repo, &["checkout", "-qb", "feat"]);
+        std::fs::write(repo.join("c.txt"), "c\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "add c"]);
+        std::fs::write(repo.join("b.txt"), "new\n").unwrap();
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        let commits = view.read_with(cx, |view, _| view.commits.clone());
+        assert_eq!(commits.len(), 1);
+        assert_eq!(view.read_with(cx, |view, _| view.files()), 2);
+        assert_eq!(paths(cx, &view), ["b.txt", "c.txt"]);
+        cx.update_window(handle, |_, window, cx| view.update(cx, |view, cx| view.select(Some(commits[0].sha.clone()), window, cx))).unwrap();
+        cx.run_until_parked();
+        assert_eq!(paths(cx, &view), ["c.txt"]);
+        assert_eq!(view.read_with(cx, |view, _| view.files()), 2, "the tab still counts the branch");
+        git(&repo, &["commit", "--amend", "-qm", "other"]);
+        cx.executor().advance_clock(CHANGES_POLL);
+        cx.run_until_parked();
+        assert_eq!(paths(cx, &view), ["b.txt", "c.txt"], "a vanished commit goes back to All changes");
     }
 
     #[gpui_kit::test]
