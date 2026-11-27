@@ -9,7 +9,6 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Enter, InlineToken, InlineTokenContext, InputContent, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
-use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -21,7 +20,7 @@ use pulpo_server::proto::{ChatInfo, ChatStatus, ToClient, ToServer};
 use pulpo_server::changes::{self, Comment};
 use pulpo_server::transcript;
 
-use crate::keys::{FocusComposer, Stop};
+use crate::keys::Stop;
 use crate::model::Model;
 use crate::theme;
 
@@ -501,7 +500,6 @@ impl Render for Composer {
         let input = div()
             .id("composer-input")
             .test_support()
-            .tooltip(|window, cx| Tooltip::new("Composer").action(&FocusComposer, None).build(window, cx))
             .capture_action(cx.listener(|this, _: &MoveUp, _, cx| this.step(-1, cx)))
             .capture_action(cx.listener(|this, _: &MoveDown, _, cx| this.step(1, cx)))
             .child(Textarea::new(&self.input).appearance(false).cursor_text().token(command_token).on_paste(move |item, window, cx| {
