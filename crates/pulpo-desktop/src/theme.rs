@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::{Icon, Sizable as _, Size, Theme, ThemeMode};
@@ -55,13 +57,17 @@ pub fn quiet() -> Hsla {
     rgb(0x595A5C).into()
 }
 
-/// Pulpo's ANSI green and red at 0x26 over the panel color.
+pub fn code() -> Hsla {
+    rgb(0x17181B).into()
+}
+
+/// The diff's success and danger tint, 20% over the code surface.
 pub fn added() -> Hsla {
-    rgb(0x182822).into()
+    rgb(0x223830).into()
 }
 
 pub fn removed() -> Hsla {
-    rgb(0x301A1C).into()
+    rgb(0x412527).into()
 }
 
 pub fn terminal_selection() -> Hsla {
@@ -80,7 +86,41 @@ pub fn apply(cx: &mut App) {
         theme.radius = px(8.);
         // The kit sizes its text at 0.875 rem: this makes it 13px, like the rest.
         theme.font_size = text() / 0.875;
-        theme.mono_font_size = px(12.);
+        theme.mono_font_size = text();
+        let mut highlight = (*theme.highlight_theme).clone();
+        highlight.style.editor_background = Some(code());
+        highlight.style.syntax = serde_json::from_value(serde_json::json!({
+            "attribute": {"color": "#BB9AF7"},
+            "boolean": {"color": "#FF9E64"},
+            "comment": {"color": "#6E7280"},
+            "comment.doc": {"color": "#6E7280"},
+            "constant": {"color": "#FF9E64"},
+            "constructor": {"color": "#E5C07B"},
+            "emphasis": {"font_style": "italic"},
+            "emphasis.strong": {"font_weight": 700},
+            "enum": {"color": "#E5C07B"},
+            "function": {"color": "#C3A6FF"},
+            "keyword": {"color": "#7AA2F7"},
+            "label": {"color": "#F7768E"},
+            "link_text": {"color": "#7AA2F7"},
+            "link_uri": {"color": "#7AA2F7"},
+            "number": {"color": "#FF9E64"},
+            "operator": {"color": "#89DDFF"},
+            "preproc": {"color": "#7AA2F7"},
+            "property": {"color": "#F7768E"},
+            "string": {"color": "#9ECE6A"},
+            "string.escape": {"color": "#89DDFF"},
+            "string.regex": {"color": "#89DDFF"},
+            "string.special": {"color": "#9ECE6A"},
+            "string.special.symbol": {"color": "#9ECE6A"},
+            "tag": {"color": "#F7768E"},
+            "text.literal": {"color": "#9ECE6A"},
+            "title": {"color": "#7AA2F7", "font_weight": 600},
+            "type": {"color": "#E5C07B"},
+            "variable.special": {"color": "#F7768E"}
+        }))
+        .expect("Pulpo's syntax colors parse");
+        theme.highlight_theme = Arc::new(highlight);
         let t = &mut theme.colors;
         t.background = rgb(0x090909).into();
         for c in [&mut t.sidebar, &mut t.popover, &mut t.title_bar, &mut t.tab_bar] {
@@ -124,7 +164,8 @@ mod tests {
             assert_eq!(cx.theme().primary, gpui_kit::rgb(0x5E6AD2).into());
             assert_eq!(cx.theme().overlay.a, 0.);
             assert_eq!(cx.theme().font_size * 0.875, text());
-            assert_eq!(cx.global::<gpui_kit::base::Theme>().tokens.typography.mono_md.size, px(12.));
+            assert_eq!(cx.global::<gpui_kit::base::Theme>().tokens.typography.mono_md.size, text());
+            assert_eq!(cx.theme().highlight_theme.style.editor_background, Some(code()));
         });
     }
 

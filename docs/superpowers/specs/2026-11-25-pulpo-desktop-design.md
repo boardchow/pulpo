@@ -534,7 +534,8 @@ Pulpo Dark, from Pulpo's `theme.rs`:
 | Role | Color |
 |---|---|
 | background | `#090909` |
-| panels and editors | `#101012` |
+| panels | `#101012` |
+| code (the Changes diff, the Files editor) | `#17181B` |
 | borders | `#232429` |
 | accent | `#5E6AD2` |
 | text | `#E3E4E7` |
@@ -542,13 +543,18 @@ Pulpo Dark, from Pulpo's `theme.rs`:
 | dim | `#595A5C` |
 | hover | `#1E2025` |
 
-- The ANSI palette is the same as Pulpo's. Added and removed backgrounds are mixed as in `theme.rs`.
+- The ANSI palette is the same as Pulpo's. Added and removed lines carry the success (`#4CB782`) or danger
+  (`#EB5757`) color at 20% over the code surface, with a 3px bar of the full color at their left edge.
+- Code is colored by one syntax palette, set in `theme.rs` over the kit's highlight theme: keywords `#7AA2F7`,
+  fields and `self` `#F7768E`, numbers and constants `#FF9E64`, strings `#9ECE6A`, types `#E5C07B`, functions
+  `#C3A6FF`, operators and escapes `#89DDFF`, comments `#6E7280`. Claude Code desktop's diff is the reference
+  for how readable code should be.
 - Built as a gpui-kit theme.
 - Modern UI elements: rounded panes, quiet borders, compact cards, the system font for UI, a monospace for code
   and terminals.
 - One UI text size: 13px in the system font everywhere (titles, rows, project names, tabs, buttons, dialogs,
   hints); hierarchy comes from color (text, muted, dim), dialog titles only add weight. Monospace only for
-  code-like content: terminals at 13px, the one text size; the live log, Changes and Files at 12px.
+  code-like content (terminals, the live log, Changes, Files, chat code and tool output), at the same 13px.
 - One icon size: 16px for every icon. Sidebar rows are 28px with 6px corners; the selected row takes the hover
   color, not the accent. Borders are 1px and quiet. Dialogs open centered, without animation and without dimming
   the window behind them.

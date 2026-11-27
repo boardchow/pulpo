@@ -462,7 +462,7 @@ impl ChangesView {
                     .children(counts(file.additions(), file.deletions(), cx))
                     .children(status.map(|status| div().text_color(muted).child(status)))
             })
-            .bg(cx.theme().title_bar)
+            .bg(theme::code())
             .border_0()
             .annotations(annotations)
             .decorations(decorations)

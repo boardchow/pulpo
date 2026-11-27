@@ -11,6 +11,7 @@ use pulpo_server::scripts;
 use pulpo_server::workspaces::{Kind, Phase, Workspace, without_escapes};
 
 use crate::spin::Spin;
+use crate::theme;
 
 const MAX_LINES: usize = 5000;
 const MAX_READ: u64 = 1 << 20;
@@ -144,7 +145,7 @@ impl Render for LogView {
             let text = this.lines.get(ix).unwrap_or(&this.partial).clone();
             div().w_full().min_h_4().child(text).into_any_element()
         };
-        div().size_full().px_3().py_2().font_family(cx.theme().mono_font_family.clone()).text_size(px(12.)).child(list(self.state.clone(), cx.processor(row)).size_full())
+        div().size_full().px_3().py_2().font_family(cx.theme().mono_font_family.clone()).text_size(theme::text()).child(list(self.state.clone(), cx.processor(row)).size_full())
     }
 }
 

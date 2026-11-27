@@ -577,7 +577,8 @@ fn render_diff(
     state.set_window(window.window_handle().window_id());
     state.ensure_presentation(cx);
     let rem = window.rem_size();
-    let font_size = rem * (f32::from(cx.theme().mono_font_size) / 16.);
+    // Pulpo: the theme's code size as is, not scaled by a rem that isn't 16px.
+    let font_size = cx.theme().mono_font_size;
     let font_family = cx.theme().mono_font_family.clone();
     let row_height = font_size * 1.6;
     let digits = state
@@ -2031,7 +2032,8 @@ fn code_line(
         .text_size(code.font_size)
         .line_height(code.row_height)
         .when(changed && code.change_background, |this| {
-            this.bg(status.opacity(0.12))
+            // Pulpo: a tint that shows on a dark surface.
+            this.bg(status.opacity(0.2))
         })
         // An overlay, so the change background shows through a translucent fill.
         .when_some(decoration, |this, background| {

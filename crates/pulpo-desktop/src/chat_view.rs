@@ -213,7 +213,7 @@ impl ChatView {
                                 .border_t_1()
                                 .border_color(border)
                                 .font_family(theme.mono_font_family.clone())
-                                .text_size(px(12.))
+                                .text_size(theme::text())
                                 .children(content.iter().filter_map(|content| tool_output(content, muted))),
                         )
                     })

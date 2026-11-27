@@ -709,7 +709,7 @@ impl FilesView {
                         view.update(cx, |this, cx| this.open(path.clone(), Some(line), window, cx)).ok();
                     })
                     .child(div().text_size(theme::text()).text_color(muted).child((line + 1).to_string()))
-                    .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_size(px(12.)).child(hit.text.clone()))
+                    .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_size(theme::text()).child(hit.text.clone()))
                     .into_any_element(),
             );
         }
@@ -742,7 +742,7 @@ impl FilesView {
                 .when(matches!(on_disk, OnDisk::Changed), |bar| bar.child(Button::new("files-reload").cursor_pointer().label("Reload").on_click(cx.listener(|this, _, window, cx| this.reload(window, cx)))))
                 .child(Button::new("files-keep").cursor_pointer().label("Keep").on_click(cx.listener(|this, _, _, cx| this.keep(cx))))
         });
-        let editor = Editor::new(&open.state).bordered(false).h_full().text_size(px(12.)).cursor_text();
+        let editor = Editor::new(&open.state).bordered(false).h_full().cursor_text();
         v_flex().size_full().children(bar).child(div().id("files-editor").test_support().flex_1().min_h_0().child(editor)).into_any_element()
     }
 }
