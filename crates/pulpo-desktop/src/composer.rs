@@ -8,7 +8,9 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Enter, InlineToken, InlineTokenContext, InputContent, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
+use gpui_kit::component::progress::ProgressCircle;
 use gpui_kit::component::select::{Select, SelectEvent, SelectItem, SelectState};
+use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
@@ -461,6 +463,15 @@ const SEND: gpui_kit::Pixels = px(28.);
 /// The dropdown's padding around its label.
 const PICKER_CHROME: gpui_kit::Pixels = px(20.);
 
+fn tokens(n: u64) -> String {
+    let (value, unit) = match n {
+        1_000_000.. => (n as f64 / 1e6, "M"),
+        1_000.. => (n as f64 / 1e3, "K"),
+        _ => return n.to_string(),
+    };
+    format!("{}{unit}", (value * 10.).round() / 10.)
+}
+
 fn text_width(text: &SharedString, window: &mut Window, cx: &App) -> gpui_kit::Pixels {
     let run = TextRun { len: text.len(), font: gpui_kit::font(cx.theme().font_family.clone()), color: Default::default(), background_color: None, underline: None, strikethrough: None };
     window.text_system().shape_line(text.clone(), theme::text(), &[run], None).width
@@ -571,6 +582,16 @@ impl Render for Composer {
                     .menu_width(px(240.))
             })
             .collect();
+        let context = chat.usage.as_ref().filter(|u| u.size > 0).map(|u| {
+            let label: SharedString = format!("Context {} / {} ({}%)", tokens(u.used), tokens(u.size), (u.used * 100 + u.size / 2) / u.size).into();
+            div()
+                .id("context")
+                .test_support()
+                .aria_label(label.clone())
+                .ml_2()
+                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+                .child(ProgressCircle::new("context-ring").value(u.used as f32 * 100. / u.size as f32).size(theme::icon_size()))
+        });
         div()
             .key_context("Composer")
             .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
@@ -589,7 +610,7 @@ impl Render for Composer {
                     .bg(theme.popover)
                     .when(!attachments.is_empty(), |el| el.child(div().px_3().pt_3().child(AttachmentGroup::new("attachments").children(attachments))))
                     .child(input)
-                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers)).child(action)),
+                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers).children(context)).child(action)),
             )
             .into_any_element()
     }
@@ -611,7 +632,7 @@ mod tests {
     use crate::model::tests::ws;
 
     fn chat(status: ChatStatus) -> ChatInfo {
-        ChatInfo { workspace: 1, agent: "Claude".into(), status, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None }
+        ChatInfo { workspace: 1, agent: "Claude".into(), status, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None }
     }
 
     fn options() -> WindowOptions {
@@ -816,6 +837,17 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert!(window.try_find("mode").is_none() && window.try_find("option-model").is_none());
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn shows_how_full_the_context_is(cx: &mut TestAppContext) {
+        let usage = serde_json::from_value(json!({"used": 195_600, "size": 1_000_000})).unwrap();
+        let (handle, _, _) = open(cx, ChatInfo { usage: Some(usage), ..chat(ChatStatus::Quiet) }, Path::new("/a"));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("context").label(), Some("Context 195.6K / 1M (20%)"));
         })
         .unwrap();
     }

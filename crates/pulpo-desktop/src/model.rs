@@ -43,7 +43,6 @@ pub struct Model {
     pub chats: Vec<ChatInfo>,
     /// Workspaces whose agent waits for the user, the latest to start waiting first.
     pub attention: Vec<u64>,
-    pub upgrade_waiting: u32,
     pub transcript: Option<(u64, Transcript)>,
     pub skipped: usize,
     /// None until this connection asks for a chat; Some(None) asks for none.
@@ -148,8 +147,8 @@ impl Model {
                     self.comments.insert(workspace, list);
                 }
             }
-            Event::Message(ToClient::Chats { list, upgrade_waiting }) => {
-                (self.chats, self.upgrade_waiting) = (list, upgrade_waiting);
+            Event::Message(ToClient::Chats { list, .. }) => {
+                self.chats = list;
                 self.track_attention();
             }
             Event::Message(ToClient::Transcript { workspace, entries, skipped }) => {
@@ -276,7 +275,7 @@ pub(crate) mod tests {
 
     #[test]
     fn a_workspace_that_starts_waiting_goes_to_the_top_of_its_project() {
-        let chat = |workspace, status| ChatInfo { workspace, agent: "Claude".into(), status, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None };
+        let chat = |workspace, status| ChatInfo { workspace, agent: "Claude".into(), status, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None };
         let mut m = Model { workspaces: (1..=4).map(|id| ws(id, "/a")).collect(), ..Default::default() };
         let order = |m: &mut Model, chats| {
             m.chats = chats;

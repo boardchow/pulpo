@@ -41,6 +41,8 @@ pub struct SavedChat {
     pub commands: Vec<acp::AvailableCommand>,
     #[serde(default)]
     pub unread: bool,
+    #[serde(default)]
+    pub usage: Option<acp::UsageUpdate>,
 }
 
 struct Pending {
@@ -73,6 +75,7 @@ struct Slot {
     commands: Vec<acp::AvailableCommand>,
     modes: Option<acp::SessionModeState>,
     options: Vec<acp::SessionConfigOption>,
+    usage: Option<acp::UsageUpdate>,
     unsent: Vec<Entry>,
 }
 
@@ -154,6 +157,7 @@ impl Slot {
             commands: Vec::new(),
             modes: None,
             options: Vec::new(),
+            usage: None,
             unsent: Vec::new(),
         }
     }
@@ -238,7 +242,7 @@ impl Slot {
             self.agent = agent.name.clone();
             save(self.ws.id, &self.agent, self.session.as_deref());
         }
-        (self.commands, self.modes, self.options, self.read_only) = Default::default();
+        (self.commands, self.modes, self.options, self.usage, self.read_only) = Default::default();
         let log = dir(self.ws.id).join("agent.log");
         make_dir(self.ws.id)?;
         server::write_private(&log, b"")?;
@@ -275,6 +279,7 @@ impl Chats {
                 commands: s.commands.clone(),
                 modes: s.modes.clone(),
                 options: s.options.clone(),
+                usage: s.usage.clone(),
                 resume: s.found.as_ref().zip(s.session.as_ref()).and_then(|(agent, session)| agent.resume_command(session)),
             })
             .collect()
@@ -327,6 +332,7 @@ impl Chats {
                 options: slot.options.clone(),
                 commands: slot.commands.clone(),
                 unread: slot.unread,
+                usage: slot.usage.clone(),
             });
         }
         saved
@@ -348,7 +354,7 @@ impl Chats {
         let Some(ws) = list.iter().find(|w| w.id == id) else { return };
         let mut slot = Slot::new(ws.clone(), saved.agent, Some(saved.session));
         slot.found = agents::find(&slot.agent).ok();
-        (slot.chat, slot.ready, slot.modes, slot.options, slot.commands, slot.unread) = (Some(chat), true, saved.modes, saved.options, saved.commands, saved.unread);
+        (slot.chat, slot.ready, slot.modes, slot.options, slot.commands, slot.unread, slot.usage) = (Some(chat), true, saved.modes, saved.options, saved.commands, saved.unread, saved.usage);
         self.slots.push(slot);
     }
 
@@ -497,6 +503,7 @@ impl Chats {
                 }
             }
             ChatEvent::Info(acp::SessionUpdate::ConfigOptionUpdate(update)) => slot.options = update.config_options,
+            ChatEvent::Info(acp::SessionUpdate::UsageUpdate(update)) => slot.usage = Some(update),
             ChatEvent::Info(_) => {}
             ChatEvent::Entry(entry) => {
                 match &entry {

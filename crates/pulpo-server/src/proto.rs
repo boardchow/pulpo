@@ -105,6 +105,8 @@ pub struct ChatInfo {
     pub options: Vec<acp::SessionConfigOption>,
     /// The agent's CLI command on this session, from `agents.toml`'s `resume`.
     pub resume: Option<String>,
+    #[serde(default)]
+    pub usage: Option<acp::UsageUpdate>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

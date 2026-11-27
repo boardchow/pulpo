@@ -150,8 +150,8 @@ Pulpo.app
 - **An upgrade waits until every chat is idle** *(my call)*: no turn running, no permission request pending, no
   partial message on the pipe. An ACP connection mid-turn has protocol state (open requests both ways) that
   can't be handed over, but an idle one is just two pipes: the new server builds a fresh connection over the
-  same fds. While an upgrade is pending, the app shows "Update pending: waiting for N agents to finish" in the
-  title bar. The upgrade runs as soon as they're all idle. In the self-hosting case (an agent runs `make
+  same fds. The app shows nothing while an upgrade is pending (the owner found it confusing, 2026-11-27). The
+  upgrade runs as soon as they're all idle. In the self-hosting case (an agent runs `make
   install` inside its turn), it lands seconds after that turn ends. The server protocol stays
   backward-compatible across adjacent builds, so a newer app works with the older server meanwhile.
   This means the chats slice uses the `agent-client-protocol` crate as it is.

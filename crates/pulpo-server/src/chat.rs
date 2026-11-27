@@ -170,7 +170,7 @@ async fn handle(
                 async move |notification: acp::SessionNotification, _cx| {
                     use acp::SessionUpdate as U;
                     match notification.update {
-                        info @ (U::AvailableCommandsUpdate(_) | U::CurrentModeUpdate(_) | U::ConfigOptionUpdate(_)) => emit(ChatEvent::Info(info)),
+                        info @ (U::AvailableCommandsUpdate(_) | U::CurrentModeUpdate(_) | U::ConfigOptionUpdate(_) | U::UsageUpdate(_)) => emit(ChatEvent::Info(info)),
                         _ if replaying.load(Ordering::SeqCst) => {}
                         update => emit(ChatEvent::Entry(Entry::Update { update })),
                     }

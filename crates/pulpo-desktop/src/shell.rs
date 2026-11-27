@@ -553,13 +553,11 @@ impl Render for Shell {
         let show_panel = hidden.then(|| {
             crate::theme::icon_button("show-panel", Icon::new(IconName::PanelRightOpen).text_color(muted)).tooltip_with_action("Show panel", &TogglePanel, None).on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Shown, cx)))
         });
-        let waiting = m.upgrade_waiting;
-        let update_pending = (waiting > 0).then(|| div().text_size(crate::theme::text()).text_color(muted).child(format!("Update pending: waiting for {waiting} agent{} to finish", if waiting == 1 { "" } else { "s" })));
         let hide_sidebar = self.layout.hide_sidebar;
         let show_sidebar = hide_sidebar.then(|| {
             crate::theme::icon_button("show-sidebar", Icon::new(LucideIcon::PanelLeftOpen).text_color(muted)).tooltip_with_action("Show sidebar", &ToggleSidebar, None).on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
         });
-        let main_row = TitleBar::new().pl(if hide_sidebar { TRAFFIC_LIGHTS_INSET } else { px(12.) }).pr_2().bg(cx.theme().background).child(h_flex().gap_2().children(show_sidebar).child(title)).child(h_flex().gap_2().children(update_pending).children(status).children(setup_log_tab).children(open_in_terminal).children(show_panel));
+        let main_row = TitleBar::new().pl(if hide_sidebar { TRAFFIC_LIGHTS_INSET } else { px(12.) }).pr_2().bg(cx.theme().background).child(h_flex().gap_2().children(show_sidebar).child(title)).child(h_flex().gap_2().children(status).children(setup_log_tab).children(open_in_terminal).children(show_panel));
         let body = if let Some(form) = self.form.clone() {
             let page_row = TitleBar::new().pl_3().bg(cx.theme().background).child(div().text_size(crate::theme::text()).child("New workspace"));
             let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(cx.theme().sidebar).border_b_0())).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, self.files.clone(), cx)));
@@ -1198,7 +1196,7 @@ mod tests {
         let repo = crate::changes_view::tests::repo(true);
         let model = shell.read_with(cx, |shell, _| shell.model.clone());
         let (link, sent) = pulpo_server::client::recorder();
-        let chat = pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status: pulpo_server::proto::ChatStatus::Quiet, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None };
+        let chat = pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status: pulpo_server::proto::ChatStatus::Quiet, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None };
         cx.update(|cx| {
             model.update(cx, |m, cx| {
                 m.workspaces[0] = Workspace { root: repo.clone(), kind: Kind::Folder, worktree: None, ..m.workspaces[0].clone() };
@@ -1295,7 +1293,7 @@ mod tests {
         let model = shell.read_with(cx, |shell, _| shell.model.clone());
         let status = |cx: &mut TestAppContext, status| {
             cx.update(|cx| model.update(cx, |m, cx| {
-                m.chats = vec![pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None }];
+                m.chats = vec![pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None }];
                 cx.notify();
             }));
             cx.run_until_parked();

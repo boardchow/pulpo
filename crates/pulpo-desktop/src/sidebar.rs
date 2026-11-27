@@ -326,7 +326,7 @@ mod tests {
     fn only_a_working_or_waiting_agent_shows_a_dot(cx: &mut TestAppContext) {
         let (handle, model) = open(cx, Kind::Folder, Phase::Ready);
         use pulpo_server::proto::{ChatInfo, ChatStatus};
-        let chat = |workspace, status| ChatInfo { workspace, agent: "Claude".into(), status, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None };
+        let chat = |workspace, status| ChatInfo { workspace, agent: "Claude".into(), status, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None };
         for (status, dot) in [(ChatStatus::Quiet, None), (ChatStatus::Starting, None), (ChatStatus::Waiting, Some("Waiting for you")), (ChatStatus::Working, Some("Working"))] {
             cx.update(|cx| model.update(cx, |m, cx| {
                 m.chats = vec![chat(1, status)];
