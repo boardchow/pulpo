@@ -347,7 +347,7 @@ The mockup the owner approved is `docs/superpowers/mockups/layout.html`.
 - **Sidebar** (left): "+ New workspace" on top, then the workspaces grouped by repository.
   - Each row: a state dot in plain colors (working: the accent, blinking; waiting for a decision: vivid magenta; failed: red; to read: soft pink; quiet: grey), the name, a PR
     badge (`#88`, approved, changes requested, merged, closed, CI failing).
-  - Right-click, or the "⋯" button a row shows on hover and while selected: rename, open in Finder, delete.
+  - Right-click a row: rename, open in Finder, delete. On hover (or while ⌘ is held) its ⌘1-⌘9 shows left of the state dot, which stays at the far right.
   - Each row starts with its kind: a worktree icon for an isolated workspace, a folder for one in the repo folder.
   - A project's header (its name, small and muted, then a chevron) folds or unfolds its workspaces; the folded
     projects are remembered.

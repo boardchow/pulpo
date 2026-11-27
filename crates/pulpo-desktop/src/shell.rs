@@ -778,7 +778,7 @@ mod tests {
     use std::time::Duration;
 
     use super::*;
-    use gpui_kit::test::{TestQueryExt as _, TestWindowExt};
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt};
     use pulpo_server::workspaces::{Kind, Workspace};
     use gpui_kit::{Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
 
@@ -1412,7 +1412,11 @@ mod tests {
     fn deleting_a_workspace_names_its_unsaved_file(cx: &mut TestAppContext) {
         let (handle, _) = edit_a_file(cx);
         let body = |cx: &mut TestAppContext| {
-            act(cx, handle, |window, cx| window.click("more-1", cx));
+            act(cx, handle, |window, cx| {
+                let at = window.find("workspace-1").bounds().center();
+                window.pointer_down(at, gpui_kit::MouseButton::Right, cx);
+                window.pointer_up(at, gpui_kit::MouseButton::Right, cx);
+            });
             act(cx, handle, |window, cx| {
                 let at = window.find_by_label("Delete").bounds().center();
                 window.drag(at, at, cx);

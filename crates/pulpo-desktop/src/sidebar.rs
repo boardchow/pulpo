@@ -2,7 +2,7 @@ use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
 use gpui_kit::component::Collapsible;
-use gpui_kit::component::menu::{ContextMenuExt as _, DropdownMenu as _, PopupMenu, PopupMenuItem};
+use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem};
 use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, h_flex, v_flex};
@@ -83,19 +83,8 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, files: &Op
     let muted = cx.theme().muted_foreground;
     let row_model = model.clone();
     let group: SharedString = format!("workspace-{id}").into();
-    let open = window.use_keyed_state(format!("menu-open-{id}"), cx, |_, _| false);
-    let shown = active || *open.read(cx);
     let digit = model.read(cx).order().iter().position(|w| *w == id).filter(|n| *n < 9).map(|n| n + 1);
     let held = window.modifiers().platform;
-    let more = theme::icon_button(format!("more-{id}"), Icon::new(IconName::Ellipsis))
-        .accessibility_label("More")
-        .dropdown_menu(menu(ws, model, files))
-        .on_open_change(move |is_open, _, cx| {
-            open.update(cx, |open, cx| {
-                *open = *is_open;
-                cx.notify();
-            })
-        });
     row(group.clone(), active, cx)
         .group(group.clone())
         .test_support()
@@ -105,6 +94,17 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, files: &Op
         .on_click(move |_, _, cx| select(&row_model, id, cx))
         .child(badge(format!("{kind}-{id}"), kind_text, svg().path(kind_icon).size(theme::icon_size()).text_color(muted), None))
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ws.label.clone()))
+        .when_some(digit, |el, digit| {
+            el.child(
+                div()
+                    .id(format!("workspace-shortcut-{id}"))
+                    .test_support()
+                    .aria_label(format!("\u{2318}{digit}"))
+                    .text_color(muted)
+                    .when(!held, |el| el.invisible().group_hover(group, |style| style.visible()))
+                    .child(format!("\u{2318}{digit}")),
+            )
+        })
         .when_some(status, |el, status| {
             el.child(match status {
                 Status::Busy(text) => badge(format!("status-{id}"), text, Spin::new(format!("spin-{id}"), Size::Size(theme::icon_size()), muted), None).into_any_element(),
@@ -123,18 +123,6 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, files: &Op
                 }
             })
         })
-        .when_some(digit, |el, digit| {
-            el.child(
-                div()
-                    .id(format!("workspace-shortcut-{id}"))
-                    .test_support()
-                    .aria_label(format!("\u{2318}{digit}"))
-                    .text_color(muted)
-                    .when(!held, |el| el.invisible().group_hover(group.clone(), |style| style.visible()))
-                    .child(format!("\u{2318}{digit}")),
-            )
-        })
-        .child(div().id(format!("row-menu-{id}")).test_support().when(!shown, |el| el.invisible().group_hover(group, |style| style.visible())).child(more))
         .context_menu(menu(ws, model, files))
 }
 
@@ -222,7 +210,7 @@ pub fn render(model: &Entity<Model>, collapsed: &[PathBuf], files: Option<Entity
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::test::TestWindowExt as _;
+    use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
     use gpui_kit::{AppContext as _, Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
     use pulpo_server::workspaces::{Kind, Phase, Workspace};
 
@@ -297,18 +285,22 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn the_more_button_shows_on_the_selected_or_hovered_row_and_opens_the_menu(cx: &mut TestAppContext) {
-        let (handle, model) = open(cx, Kind::Isolated, Phase::Ready);
+    fn a_right_click_opens_a_rows_menu_and_its_status_comes_last(cx: &mut TestAppContext) {
+        let (handle, model) = open(cx, Kind::Isolated, Phase::Creating { pid: 1 });
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.find("row-menu-1").visible());
-            assert!(!window.find("row-menu-2").visible());
-            window.hover("workspace-2", cx);
-            assert!(window.find("row-menu-2").visible());
-            assert!(window.try_find("popup-menu").is_none());
-            window.click("more-2", cx);
+            let (shortcut, status) = (window.find("workspace-shortcut-2").bounds(), window.find("status-2").bounds());
+            assert!(shortcut.right() <= status.left(), "the shortcut sits left of the status: {shortcut:?} {status:?}");
+            assert!(window.find_all_by_label("Rename").is_empty());
+            let at = window.find("workspace-2").bounds().center();
+            window.pointer_down(at, gpui_kit::MouseButton::Right, cx);
+            window.pointer_up(at, gpui_kit::MouseButton::Right, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
-            assert!(window.try_find("popup-menu").is_some());
+            assert_eq!(window.find_all_by_label("Rename").len(), 1);
         })
         .unwrap();
         assert_eq!(model.read_with(cx, |m, _| m.current), Some(1));
