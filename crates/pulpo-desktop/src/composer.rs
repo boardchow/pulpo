@@ -582,16 +582,17 @@ impl Render for Composer {
                     .menu_width(px(240.))
             })
             .collect();
-        let context = chat.usage.as_ref().filter(|u| u.size > 0).map(|u| {
-            let label: SharedString = format!("Context {} / {} ({}%)", tokens(u.used), tokens(u.size), (u.used * 100 + u.size / 2) / u.size).into();
-            div()
-                .id("context")
-                .test_support()
-                .aria_label(label.clone())
-                .ml_2()
-                .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-                .child(ProgressCircle::new("context-ring").value(u.used as f32 * 100. / u.size as f32).size(theme::icon_size()))
-        });
+        let (label, filled): (SharedString, f32) = match chat.usage.as_ref().filter(|u| u.size > 0) {
+            Some(u) => (format!("Context {} / {} ({}%)", tokens(u.used), tokens(u.size), (u.used * 100 + u.size / 2) / u.size).into(), u.used as f32 * 100. / u.size as f32),
+            None => ("Context 0%".into(), 0.),
+        };
+        let context = div()
+            .id("context")
+            .test_support()
+            .aria_label(label.clone())
+            .ml_2()
+            .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
+            .child(ProgressCircle::new("context-ring").value(filled).size(theme::icon_size()));
         div()
             .key_context("Composer")
             .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
@@ -610,7 +611,7 @@ impl Render for Composer {
                     .bg(theme.popover)
                     .when(!attachments.is_empty(), |el| el.child(div().px_3().pt_3().child(AttachmentGroup::new("attachments").children(attachments))))
                     .child(input)
-                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers).children(context)).child(action)),
+                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers).child(context)).child(action)),
             )
             .into_any_element()
     }
@@ -848,6 +849,16 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("context").label(), Some("Context 195.6K / 1M (20%)"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn shows_an_empty_context_before_the_first_message(cx: &mut TestAppContext) {
+        let (handle, _, _) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("context").label(), Some("Context 0%"));
         })
         .unwrap();
     }
