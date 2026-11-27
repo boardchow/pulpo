@@ -118,6 +118,7 @@ impl ChangesView {
         let root = self.model.read(cx).current().map(|ws| ws.root.clone());
         if root == self.root {
             if switched && self.commit.take().is_some() {
+                self.hovered = None;
                 self.poll(cx);
                 cx.notify();
             }
@@ -867,6 +868,30 @@ pub(crate) mod tests {
         }));
         act(cx, handle, |window, cx| window.render_frame(cx));
         assert!(cx.update_window(handle, |_, window, _| window.try_find(("commit", 0usize)).is_some()).unwrap(), "All changes stays reachable");
+    }
+
+    #[gpui_kit::test]
+    fn a_switch_to_a_workspace_on_the_same_folder_shows_all_changes(cx: &mut TestAppContext) {
+        let repo = repo(false);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&repo, &["checkout", "-qb", "feat"]);
+        std::fs::write(repo.join("c.txt"), "c\n").unwrap();
+        git(&repo, &["add", "."]);
+        git(&repo, &["commit", "-qm", "add c"]);
+        std::fs::write(repo.join("b.txt"), "new\n").unwrap();
+        let (handle, model, view, _) = open(cx, &[&repo, &repo]);
+        let sha = view.read_with(cx, |view, _| view.commits[0].sha.clone());
+        act(cx, handle, |window, cx| view.update(cx, |view, cx| view.select(Some(sha), window, cx)));
+        assert_eq!(paths(cx, &view), ["c.txt"]);
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.current = Some(2);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(view.read_with(cx, |view, _| view.commit.clone()), None);
+        assert_eq!(paths(cx, &view), ["b.txt", "c.txt"]);
     }
 
     #[gpui_kit::test]
