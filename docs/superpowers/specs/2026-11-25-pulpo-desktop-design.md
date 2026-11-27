@@ -520,7 +520,8 @@ What the build decided:
 - Bots are authors GitHub types as `Bot` or whose login ends in `[bot]` (Copilot and github-actions come as
   `Bot` with association `CONTRIBUTOR`).
 - All new items found in one poll go to the agent as one message, so a review with ten comments is one turn.
-  A failing GitHub Actions check carries the last 40 lines of its failed log.
+  A failing GitHub Actions check carries the last 15 lines its failed log printed, without GitHub's echo of the
+  step's script, timestamps and color codes.
 - The first time a workspace sees a pull request (a new one, or another after a branch switch), everything
   already on it is recorded as delivered without sending: old reviews never flood an agent.
 - A delivery a chat can't take (no agent running, starting, read-only) waits for a later poll.

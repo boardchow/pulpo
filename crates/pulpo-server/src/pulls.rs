@@ -55,10 +55,37 @@ pub fn fetch(root: &Path, branch: Option<&str>, known: impl Fn(&str) -> bool) ->
     let answer = gh(root, &["api", "graphql", "-f", &format!("query={QUERY}"), "-F", "owner={owner}", "-F", "repo={repo}", "-f", &format!("branch={branch}")])?;
     parse(&answer, known, |job| {
         let log = gh(root, &["run", "view", "--job", &job.to_string(), "--log-failed"]).ok()?;
-        let log = String::from_utf8_lossy(&log);
-        let lines: Vec<&str> = log.lines().collect();
-        Some(lines[lines.len().saturating_sub(40)..].join("\n"))
+        Some(clean_log(&String::from_utf8_lossy(&log)))
     })
+}
+
+/// What a failed job printed, from `gh run view --log-failed` lines (`<job>\t<step>\t<timestamp> <text>`).
+// shortcut: the last 15 lines only, a long failure is one click away through the job link.
+fn clean_log(raw: &str) -> String {
+    let mut lines = vec![];
+    let mut grouped = false;
+    for line in raw.lines() {
+        let text = line.splitn(3, '\t').nth(2).unwrap_or(line).replace('\u{feff}', "");
+        let (stamp, rest) = text.split_once(' ').unwrap_or((&text, ""));
+        let text = if stamp.starts_with(|c: char| c.is_ascii_digit()) && stamp.contains('T') && stamp.ends_with('Z') { rest } else { &text };
+        let mut plain = String::new();
+        let mut chars = text.chars();
+        while let Some(c) = chars.next() {
+            match c {
+                '\x1b' if chars.next() == Some('[') => _ = chars.find(|c| ('@'..='~').contains(c)),
+                '\x1b' => {}
+                c => plain.push(c),
+            }
+        }
+        if plain.starts_with("##[group]") {
+            grouped = true;
+        } else if grouped {
+            grouped = !plain.starts_with("##[endgroup]");
+        } else if !plain.trim().is_empty() {
+            lines.push(plain.strip_prefix("##[error]").map_or(plain.clone(), |error| format!("Error: {error}")));
+        }
+    }
+    lines[lines.len().saturating_sub(15)..].join("\n")
 }
 
 fn gh(root: &Path, args: &[&str]) -> Result<Vec<u8>, String> {
@@ -273,6 +300,25 @@ impl Store {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cleans_a_failed_log() {
+        let raw = [
+            "\u{feff}2026-11-27T19:13:16.6755299Z ##[group]Run set -eu",
+            "2026-11-27T19:13:16.6765011Z \x1b[36;1mset -eu\x1b[0m",
+            "2026-11-27T19:13:16.6765522Z \x1b[36;1mcase \"$(cat .github/fake-feedback)\" in\x1b[0m",
+            "2026-11-27T19:13:16.6766128Z \x1b[36;1mesac\x1b[0m",
+            "2026-11-27T19:13:16.6767001Z shell: /usr/bin/bash -e {0}",
+            "2026-11-27T19:13:16.6767540Z ##[endgroup]",
+            "2026-11-27T19:13:16.7012345Z mode: fail",
+            "2026-11-27T19:13:16.7013456Z \x1b[31mschema check: usage_records has no index on recorded_at\x1b[0m",
+            "2026-11-27T19:13:16.7014567Z ",
+            "2026-11-27T19:13:16.7120000Z ##[error]Process completed with exit code 1.",
+        ]
+        .map(|line| format!("feedback\tAct on .github/fake-feedback\t{line}"))
+        .join("\n");
+        assert_eq!(clean_log(&raw), "mode: fail\nschema check: usage_records has no index on recorded_at\nError: Process completed with exit code 1.");
+    }
 
     fn pull(json: &str) -> Pull {
         parse(json.as_bytes(), |_| false, |_| None).unwrap().unwrap()
