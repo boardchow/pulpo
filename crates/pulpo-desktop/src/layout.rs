@@ -21,6 +21,7 @@ pub struct Layout {
     pub collapsed: Vec<PathBuf>,
     pub panel: Panel,
     pub tree: bool,
+    pub hide_sidebar: bool,
 }
 
 /// A development app run from one of our terminals keeps its own, like its server.

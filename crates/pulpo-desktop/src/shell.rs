@@ -14,7 +14,7 @@ use pulpo_server::workspaces::Phase;
 use crate::changes_view::ChangesView;
 use crate::chat_view::{ChatView, RunCommand};
 use crate::files_view::FilesView;
-use crate::keys::{CloseTerminal, ExpandPanel, FindFile, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, OpenPullRequest, ToggleChangedFiles, TogglePanel, ToggleSetupLog};
+use crate::keys::{CloseTerminal, ExpandPanel, FindFile, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, OpenPullRequest, ToggleChangedFiles, TogglePanel, ToggleSetupLog, ToggleSidebar};
 use crate::layout::{self, Layout, Panel};
 use crate::model::Model;
 use crate::new_workspace;
@@ -204,6 +204,12 @@ impl Shell {
             self.log_open = !self.log_open;
             cx.notify();
         }
+    }
+
+    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        self.layout.hide_sidebar = !self.layout.hide_sidebar;
+        layout::save(&self.layout);
+        cx.notify();
     }
 
     fn set_panel(&mut self, panel: Panel, cx: &mut Context<Self>) {
@@ -549,7 +555,11 @@ impl Render for Shell {
         });
         let waiting = m.upgrade_waiting;
         let update_pending = (waiting > 0).then(|| div().text_size(crate::theme::text()).text_color(muted).child(format!("Update pending: waiting for {waiting} agent{} to finish", if waiting == 1 { "" } else { "s" })));
-        let main_row = TitleBar::new().pl_3().pr_2().bg(cx.theme().background).child(title).child(h_flex().gap_2().children(update_pending).children(status).children(setup_log_tab).children(open_in_terminal).children(show_panel));
+        let hide_sidebar = self.layout.hide_sidebar;
+        let show_sidebar = hide_sidebar.then(|| {
+            crate::theme::icon_button("show-sidebar", Icon::new(LucideIcon::PanelLeftOpen).text_color(muted)).tooltip_with_action("Show sidebar", &ToggleSidebar, None).on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)))
+        });
+        let main_row = TitleBar::new().pl(if hide_sidebar { TRAFFIC_LIGHTS_INSET } else { px(12.) }).pr_2().bg(cx.theme().background).child(h_flex().gap_2().children(show_sidebar).child(title)).child(h_flex().gap_2().children(update_pending).children(status).children(setup_log_tab).children(open_in_terminal).children(show_panel));
         let body = if let Some(form) = self.form.clone() {
             let page_row = TitleBar::new().pl_3().bg(cx.theme().background).child(div().text_size(crate::theme::text()).child("New workspace"));
             let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(cx.theme().sidebar))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, self.files.clone(), cx)));
@@ -691,7 +701,8 @@ impl Render for Shell {
                 None => placeholder(TABS[self.tab].2, cx).into_any_element(),
             };
             let panel = v_flex().size_full().bg(theme.title_bar).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(content));
-            let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(theme.sidebar))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, self.files.clone(), cx)));
+            let hide = crate::theme::icon_button("hide-sidebar", Icon::new(LucideIcon::PanelLeftClose).text_color(muted)).tooltip_with_action("Hide sidebar", &ToggleSidebar, None).on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)));
+            let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(theme.sidebar).child(hide))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, self.files.clone(), cx)));
             let chat = v_flex().size_full().child(top("main-header", main_row)).child(div().flex_1().min_h_0().child(chat));
             let size = |ix: usize| self.layout.divider.get(ix).copied().filter(|_| self.layout.divider.len() == 3).map(px);
             let shell = cx.entity();
@@ -702,13 +713,13 @@ impl Render for Shell {
                     .on_resize(move |state, _, cx| {
                         let divider = state.read(cx).sizes().iter().map(|size| size.as_f32()).collect();
                         shell.update(cx, |this, _| {
-                            if this.layout.panel == Panel::Shown {
+                            if this.layout.panel == Panel::Shown && !this.layout.hide_sidebar {
                                 this.layout.divider = divider;
                                 layout::save(&this.layout);
                             }
                         });
                     })
-                    .child(resizable_panel().size(size(0).unwrap_or(px(220.))).fixed().child(sidebar))
+                    .child(resizable_panel().visible(!hide_sidebar).size(size(0).unwrap_or(px(220.))).fixed().child(sidebar))
                     .child(resizable_panel().when_some(size(1), |panel, size| panel.size(size)).child(chat))
                     .child(resizable_panel().visible(self.layout.panel == Panel::Shown).when_some(size(2), |panel, size| panel.size(size)).child(panel))
                     .into_any_element()
@@ -739,6 +750,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ExpandPanel, window, cx| this.toggle_expanded(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSetupLog, _, cx| this.toggle_setup_log(cx)))
             .on_action(cx.listener(|this, _: &ToggleChangedFiles, _, cx| this.toggle_tree(cx)))
+            .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &OpenPullRequest, _, cx| {
                 if let Some((_, url)) = &this.pull_request {
                     cx.open_url(url);
@@ -996,6 +1008,30 @@ mod tests {
         click(cx, handle, "expand-panel");
         assert_eq!(seen(cx, handle), (true, true, false));
         assert_eq!(layout::load().panel, Panel::Shown);
+    }
+
+    #[gpui_kit::test]
+    fn the_sidebar_hides_and_stays_so(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        let seen = |cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                (window.try_find("sidebar-new-workspace").is_some(), window.try_find("show-sidebar").map(|b| b.bounds().left()))
+            })
+            .unwrap()
+        };
+        assert_eq!(seen(cx, handle), (true, None));
+        cx.update_window(handle, |_, window, cx| window.click("hide-sidebar", cx)).unwrap();
+        let (sidebar, button) = seen(cx, handle);
+        assert!(!sidebar && button.is_some_and(|left| left >= TRAFFIC_LIGHTS_INSET), "the show button clears the traffic lights: {button:?}");
+        assert!(layout::load().hide_sidebar);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) })), ..Default::default() };
+        let restarted = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| Shell::new(model, cx))).unwrap()).0;
+        assert!(!seen(cx, restarted).0);
+        cx.update_window(handle, |_, window, cx| window.dispatch_action(Box::new(ToggleSidebar), cx)).unwrap();
+        assert_eq!(seen(cx, handle), (true, None));
+        assert!(!layout::load().hide_sidebar);
     }
 
     #[gpui_kit::test]
