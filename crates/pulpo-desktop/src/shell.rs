@@ -576,7 +576,7 @@ impl Render for Shell {
                 let mark = if t.working {
                     Some(("Working", div().rounded_full().bg(theme.title_bar).child(Spin::new(SharedString::from(format!("terminal-spin-{}", t.id)), Size::Size(px(10.)), muted)).into_any_element()))
                 } else if t.unread {
-                    Some(("Unread", div().size(px(10.)).rounded_full().border_2().border_color(theme.title_bar).bg(crate::theme::unread()).into_any_element()))
+                    Some(("Unread", div().size(px(10.)).rounded_full().border_2().border_color(theme.title_bar).bg(crate::theme::attention()).into_any_element()))
                 } else {
                     None
                 };

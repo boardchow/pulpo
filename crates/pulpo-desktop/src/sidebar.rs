@@ -112,8 +112,8 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, files: &Op
                 Status::Chat(status) => {
                     let (text, color) = match status {
                         ChatStatus::Working => ("Working", cx.theme().primary),
-                        ChatStatus::Waiting => ("Waiting for you", theme::waiting()),
-                        ChatStatus::ToRead => ("To read", theme::unread()),
+                        ChatStatus::Waiting => ("Waiting for you", theme::attention()),
+                        ChatStatus::ToRead => ("To read", theme::attention()),
                         ChatStatus::Starting | ChatStatus::Quiet => ("Quiet", theme::quiet()),
                         ChatStatus::Failed => ("The agent failed", cx.theme().danger),
                     };

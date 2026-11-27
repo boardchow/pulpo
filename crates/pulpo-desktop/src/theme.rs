@@ -40,13 +40,9 @@ pub fn raised() -> Hsla {
     rgb(0x2E3037).into()
 }
 
-/// An agent waiting for the owner's decision: louder than one at work.
-pub fn waiting() -> Hsla {
-    rgb(0xFF7A1F).into()
-}
-
-pub fn unread() -> Hsla {
-    rgb(0xF1ADE0).into()
+/// Something needs the owner: a decision, or output not read yet. Louder than work going on.
+pub fn attention() -> Hsla {
+    rgb(0xF2559E).into()
 }
 
 pub fn working() -> Hsla {
