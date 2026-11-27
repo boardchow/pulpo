@@ -18,7 +18,7 @@ use gpui_kit::{
     Subscription, Task, TestSupportExt as _, TextRun, Window, div, px,
 };
 use pulpo_server::acp;
-use pulpo_server::proto::{ChatInfo, ChatStatus, ToClient, ToServer};
+use pulpo_server::proto::{ChatInfo, ChatStatus, PullState, ToClient, ToServer};
 use pulpo_server::changes::{self, Comment};
 use pulpo_server::transcript;
 
@@ -593,6 +593,11 @@ impl Render for Composer {
             .ml_2()
             .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
             .child(ProgressCircle::new("context-ring").value(filled).size(theme::icon_size()));
+        let watch = self.model.read(cx).pull(workspace).filter(|p| matches!(p.state, PullState::Open | PullState::Draft)).map(|pull| {
+            let on = pull.watching;
+            let (icon, color, tip) = if on { (LucideIcon::Eye, theme.foreground, format!("Watching #{}: its feedback goes to the agent", pull.number)) } else { (LucideIcon::EyeOff, muted, format!("Not watching #{}", pull.number)) };
+            theme::icon_button("watch-pull", Icon::new(icon).text_color(color)).ml_1().tooltip(tip).on_click(cx.listener(move |this, _, _, cx| this.model.read(cx).send(&ToServer::WatchPull { workspace, on: !on })))
+        });
         div()
             .key_context("Composer")
             .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
@@ -611,7 +616,7 @@ impl Render for Composer {
                     .bg(theme.popover)
                     .when(!attachments.is_empty(), |el| el.child(div().px_3().pt_3().child(AttachmentGroup::new("attachments").children(attachments))))
                     .child(input)
-                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers).child(context)).child(action)),
+                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers).child(context).children(watch)).child(action)),
             )
             .into_any_element()
     }
@@ -625,7 +630,7 @@ mod tests {
     use gpui_kit::test::TestWindowExt as _;
     use gpui_kit::{AnyWindowHandle, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
     use pulpo_server::client;
-    use pulpo_server::proto::{ChatInfo, ChatStatus, ToClient, ToServer};
+    use pulpo_server::proto::{ChatInfo, ChatStatus, PullInfo, PullState, ToClient, ToServer};
     use serde_json::json;
 
     use super::*;
@@ -687,6 +692,25 @@ mod tests {
     fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
         cx.update_window(handle, |_, window, cx| window.press(key, cx)).unwrap();
         cx.run_until_parked();
+    }
+
+    #[gpui_kit::test]
+    fn the_eye_watches_an_open_pull_request_only(cx: &mut TestAppContext) {
+        let (handle, composer, sent) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
+        let set = |cx: &mut TestAppContext, pull: PullInfo| cx.update(|cx| composer.read(cx).model.clone().update(cx, |m, _| m.pulls = vec![pull]));
+        set(cx, crate::model::tests::pull(1, 12));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("watch-pull", cx);
+        })
+        .unwrap();
+        assert!(sent.lock().unwrap().contains(&ToServer::WatchPull { workspace: 1, on: false }));
+        set(cx, PullInfo { state: PullState::Merged, ..crate::model::tests::pull(1, 12) });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert!(window.try_find("watch-pull").is_none());
+        })
+        .unwrap();
     }
 
     #[gpui_kit::test]
