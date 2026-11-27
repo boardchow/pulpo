@@ -1,6 +1,7 @@
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 
+use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::Collapsible;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::sidebar::{Sidebar, SidebarItem};
@@ -8,7 +9,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{App, ClickEvent, Context, Div, ElementId, Entity, InteractiveElement as _, IntoElement, ParentElement as _, Role, SharedString, Stateful, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, Window, div, px, svg};
-use pulpo_server::proto::ChatStatus;
+use pulpo_server::proto::{ChatStatus, Checks, PullInfo, PullState, Review, ToServer};
 use pulpo_server::workspaces::{Kind, Phase, Workspace};
 
 use crate::files_view::FilesView;
@@ -35,14 +36,58 @@ pub fn select(model: &Entity<Model>, id: u64, cx: &mut App) {
     })
 }
 
-fn badge(id: String, tooltip: &'static str, icon: impl IntoElement, select_on_click: Option<(u64, Entity<Model>)>) -> impl IntoElement {
+fn badge(id: String, tooltip: impl Into<SharedString>, icon: impl IntoElement, select_on_click: Option<(u64, Entity<Model>)>) -> impl IntoElement {
+    let tooltip = tooltip.into();
     div()
         .id(id)
         .test_support()
-        .aria_label(tooltip)
-        .tooltip(move |window, cx| Tooltip::new(tooltip).build(window, cx))
+        .aria_label(tooltip.clone())
+        .tooltip(move |window, cx| Tooltip::new(tooltip.clone()).build(window, cx))
         .when_some(select_on_click, |el, (id, model)| el.cursor_pointer().on_click(move |_, _, cx| select(&model, id, cx)))
         .child(icon)
+}
+
+pub fn pull_icon(pull: &PullInfo, cx: &App) -> Icon {
+    let glyph = match pull.state {
+        PullState::Open => LucideIcon::GitPullRequest,
+        PullState::Draft => LucideIcon::GitPullRequestDraft,
+        PullState::Merged => LucideIcon::GitMerge,
+        PullState::Closed => LucideIcon::GitPullRequestClosed,
+    };
+    let color = match (pull.state, pull.checks, pull.review) {
+        (PullState::Merged, ..) => cx.theme().primary,
+        (PullState::Closed, ..) => cx.theme().muted_foreground,
+        (_, Some(Checks::Failing), _) => cx.theme().danger,
+        (_, _, Some(Review::ChangesRequested)) => theme::attention(),
+        (_, Some(Checks::Passing) | None, Some(Review::Approved)) => cx.theme().success,
+        _ => cx.theme().muted_foreground,
+    };
+    Icon::new(glyph).size(theme::icon_size()).text_color(color)
+}
+
+fn pull_tooltip(pull: &PullInfo) -> String {
+    let state = match pull.state {
+        PullState::Open => "open",
+        PullState::Draft => "draft",
+        PullState::Merged => "merged",
+        PullState::Closed => "closed",
+    };
+    let review = pull.review.map(|review| match review {
+        Review::Approved => "approved",
+        Review::ChangesRequested => "changes requested",
+    });
+    let checks = pull.checks.map(|checks| match checks {
+        Checks::Pending => "checks pending",
+        Checks::Passing => "checks passing",
+        Checks::Failing => "checks failing",
+    });
+    let unresolved = match pull.unresolved {
+        0 => None,
+        1 => Some("1 unresolved comment".to_string()),
+        n => Some(format!("{n} unresolved comments")),
+    };
+    let parts: Vec<String> = std::iter::once(format!("#{} {state}", pull.number)).chain(review.into_iter().chain(checks).map(String::from)).chain(unresolved).collect();
+    parts.join(", ")
 }
 
 fn row(id: impl Into<ElementId>, active: bool, cx: &App) -> Stateful<Div> {
@@ -52,7 +97,8 @@ fn row(id: impl Into<ElementId>, active: bool, cx: &App) -> Stateful<Div> {
 
 fn menu(ws: &Workspace, model: &Entity<Model>, files: &Option<Entity<FilesView>>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
     let (ws, model, files) = (ws.clone(), model.clone(), files.clone());
-    move |menu, _, _| {
+    move |menu, _, cx| {
+        let (id, toggle, watching) = (ws.id, model.clone(), model.read(cx).pull(ws.id).map(|pull| pull.watching));
         let item = |label: &'static str, run: fn(&Workspace, Entity<Model>, &mut Window, &mut App)| {
             let (ws, model) = (ws.clone(), model.clone());
             PopupMenuItem::new(label).on_click(move |_, window, cx| run(&ws, model.clone(), window, cx))
@@ -62,7 +108,12 @@ fn menu(ws: &Workspace, model: &Entity<Model>, files: &Option<Entity<FilesView>>
             let unsaved = files.as_ref().and_then(|files| files.read(cx).unsaved(ws.id));
             actions::delete(&ws, model.clone(), unsaved, window, cx);
         });
-        menu.item(item("Rename", actions::rename)).item(item("Open in Finder", |ws, _, _, _| actions::open_in_finder(ws))).separator().item(delete)
+        let menu = menu.item(item("Rename", actions::rename)).item(item("Open in Finder", |ws, _, _, _| actions::open_in_finder(ws)));
+        let menu = match watching {
+            Some(on) => menu.item(PopupMenuItem::new("Send pull request feedback to the agent").checked(on).on_click(move |_, _, cx| toggle.read(cx).send(&ToServer::WatchPull { workspace: id, on: !on }))),
+            None => menu,
+        };
+        menu.separator().item(delete)
     }
 }
 
@@ -94,6 +145,7 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, files: &Op
         .on_click(move |_, _, cx| select(&row_model, id, cx))
         .child(badge(format!("{kind}-{id}"), kind_text, svg().path(kind_icon).size(theme::icon_size()).text_color(muted), None))
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ws.label.clone()))
+        .when_some(model.read(cx).pull(id), |el, pull| el.child(badge(format!("pull-{id}"), pull_tooltip(pull), pull_icon(pull, cx), None)))
         .when_some(digit, |el, digit| {
             el.child(
                 div()
@@ -303,6 +355,54 @@ mod tests {
         })
         .unwrap();
         assert_eq!(model.read_with(cx, |m, _| m.current), Some(1));
+    }
+
+    #[gpui_kit::test]
+    fn a_pull_request_shows_a_badge_that_says_its_state(cx: &mut TestAppContext) {
+        use pulpo_server::proto::{Checks, PullInfo, PullState, Review};
+        let (handle, model) = open(cx, Kind::Isolated, Phase::Ready);
+        let open_one = PullInfo { review: Some(Review::Approved), checks: Some(Checks::Passing), unresolved: 2, ..crate::model::tests::pull(1, 12) };
+        let draft = PullInfo { state: PullState::Draft, unresolved: 1, ..crate::model::tests::pull(1, 13) };
+        for (pull, tooltip) in [(open_one, "#12 open, approved, checks passing, 2 unresolved comments"), (draft, "#13 draft, 1 unresolved comment")] {
+            cx.update(|cx| model.update(cx, |m, cx| {
+                m.pulls = vec![pull];
+                cx.notify();
+            }));
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                assert_eq!(window.find("pull-1").label(), Some(tooltip));
+                assert!(window.try_find("pull-2").is_none());
+            })
+            .unwrap();
+        }
+    }
+
+    #[gpui_kit::test]
+    fn the_menu_toggles_sending_feedback(cx: &mut TestAppContext) {
+        let (handle, model) = open(cx, Kind::Isolated, Phase::Ready);
+        let (link, sent) = pulpo_server::client::recorder();
+        cx.update(|cx| model.update(cx, |m, _| (m.link, m.pulls) = (Some(link), vec![crate::model::tests::pull(1, 12)])));
+        let toggle = |cx: &mut TestAppContext, row: &'static str| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let at = window.find(row).bounds().center();
+                window.pointer_down(at, gpui_kit::MouseButton::Right, cx);
+                window.pointer_up(at, gpui_kit::MouseButton::Right, cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                let item = window.try_find_by_label("Send pull request feedback to the agent")?;
+                window.drag(item.bounds().center(), item.bounds().center(), cx);
+                item.checked()
+            })
+            .unwrap()
+        };
+        assert_eq!(toggle(cx, "workspace-1"), Some(true));
+        assert_eq!(*sent.lock().unwrap(), vec![pulpo_server::proto::ToServer::WatchPull { workspace: 1, on: false }]);
+        cx.update_window(handle, |_, window, cx| window.press("escape", cx)).unwrap();
+        assert_eq!(toggle(cx, "workspace-2"), None, "no pull request, no toggle");
     }
 
     #[gpui_kit::test]

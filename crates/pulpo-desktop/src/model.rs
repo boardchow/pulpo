@@ -7,7 +7,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, SystemNotification, Window};
 use pulpo_server::changes::Comment;
 use pulpo_server::client::{self, Event, Link};
-use pulpo_server::proto::{ChatInfo, ChatStatus, TermInfo, ToClient, ToServer};
+use pulpo_server::proto::{ChatInfo, ChatStatus, Checks, PullInfo, PullState, Review, TermInfo, ToClient, ToServer};
 use pulpo_server::transcript::{Change, Transcript};
 use pulpo_server::workspaces::Workspace;
 
@@ -48,6 +48,7 @@ pub struct Model {
     /// None until this connection asks for a chat; Some(None) asks for none.
     pub shown_chat: Option<Option<u64>>,
     pub notified: HashMap<u64, Instant>,
+    pub pulls: Vec<PullInfo>,
 }
 
 impl EventEmitter<Change> for Model {}
@@ -94,6 +95,7 @@ impl Model {
             Event::Message(ToClient::Hello { protocol, exe, built, .. }) => {
                 self.connected = true;
                 self.chats.clear();
+                self.pulls.clear();
                 if let Ok(mine) = std::env::current_exe() {
                     if !self.upgraded && upgrade::should_upgrade(&exe, built, protocol, &mine, self.built) {
                         self.upgraded = true;
@@ -177,7 +179,25 @@ impl Model {
                 return;
             }
             Event::Message(unqueued @ ToClient::Unqueued { .. }) => cx.emit(unqueued),
-            Event::Message(ToClient::Pulls { .. }) => {}
+            Event::Message(ToClient::Pulls { list }) => {
+                let active = window.is_window_active();
+                for new in &list {
+                    let Some(old) = self.pull(new.workspace).filter(|old| old.number == new.number) else { continue };
+                    let news = if new.state == PullState::Merged && old.state != PullState::Merged {
+                        "was merged"
+                    } else if new.checks == Some(Checks::Failing) && old.checks != Some(Checks::Failing) {
+                        "has a failing check"
+                    } else if new.review == Some(Review::Approved) && old.review != Some(Review::Approved) {
+                        "was approved"
+                    } else if new.comments > old.comments {
+                        "has a new comment"
+                    } else {
+                        continue;
+                    };
+                    self.notify(new.workspace, format!("#{} {news}", new.number), active, cx);
+                }
+                self.pulls = list;
+            }
             Event::Screen(id, frame) => {
                 if let Some(view) = self.views.get(&id) {
                     view.update(cx, |view, cx| {
@@ -264,6 +284,10 @@ impl Model {
         self.workspaces.iter().find(|w| Some(w.id) == self.current)
     }
 
+    pub fn pull(&self, workspace: u64) -> Option<&PullInfo> {
+        self.pulls.iter().find(|p| p.workspace == workspace)
+    }
+
     pub fn current_chat(&self) -> Option<&ChatInfo> {
         self.chats.iter().find(|c| Some(c.workspace) == self.current)
     }
@@ -290,6 +314,10 @@ pub(crate) mod tests {
 
     pub(crate) fn ws(id: u64, repo: &str) -> Workspace {
         Workspace { id, label: format!("ws-{id}"), repo: repo.into(), root: repo.into(), kind: Kind::Isolated, phase: Phase::Ready, worktree: None }
+    }
+
+    pub(crate) fn pull(workspace: u64, number: u64) -> PullInfo {
+        PullInfo { workspace, number, url: format!("https://github.com/o/r/pull/{number}"), state: PullState::Open, review: None, checks: None, unresolved: 0, comments: 0, watching: true }
     }
 
     #[test]
@@ -342,6 +370,30 @@ pub(crate) mod tests {
         cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(hello), window, cx)));
         chats(cx, &[(1, ChatStatus::Waiting)]);
         assert_eq!(shown(cx).len(), 1);
+    }
+
+    #[gpui_kit::test]
+    fn notifies_on_pull_request_news(cx: &mut TestAppContext) {
+        cx.update(|cx| cx.set_app_identity("sh.pulpo.desktop", "Pulpo"));
+        let model = cx.new(|_| Model { workspaces: (1..=6).map(|id| ws(id, "/a")).collect(), ..Default::default() });
+        let cx = cx.add_empty_window();
+        let pulls = |cx: &mut VisualTestContext, list: Vec<PullInfo>| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(ToClient::Pulls { list }), window, cx)));
+        let shown = |cx: &mut VisualTestContext| cx.shown_system_notifications().into_iter().map(|n| (n.tag.to_string(), n.body.to_string())).collect::<Vec<_>>();
+        let before: Vec<PullInfo> = (1..=5).map(|id| PullInfo { comments: 1, checks: Some(Checks::Pending), ..pull(id, 10 + id) }).collect();
+        cx.deactivate_window();
+        pulls(cx, before.clone());
+        assert_eq!(shown(cx), vec![]);
+        let after = vec![
+            PullInfo { comments: 2, ..before[0].clone() },
+            PullInfo { checks: Some(Checks::Failing), ..before[1].clone() },
+            PullInfo { review: Some(Review::Approved), checks: Some(Checks::Passing), ..before[2].clone() },
+            PullInfo { state: PullState::Merged, comments: 2, ..before[3].clone() },
+            PullInfo { comments: 0, unresolved: 3, ..before[4].clone() },
+            PullInfo { comments: 5, ..pull(6, 16) },
+        ];
+        pulls(cx, after);
+        let expected = [("workspace-1", "#11 has a new comment"), ("workspace-2", "#12 has a failing check"), ("workspace-3", "#13 was approved"), ("workspace-4", "#14 was merged")];
+        assert_eq!(shown(cx), expected.map(|(tag, body)| (tag.to_string(), body.to_string())));
     }
 
     #[gpui_kit::test]

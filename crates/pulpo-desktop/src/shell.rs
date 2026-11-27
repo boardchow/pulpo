@@ -8,7 +8,7 @@ use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, TitleBar, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Action, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, ScrollHandle, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px};
-use pulpo_server::proto::{ChatStatus, TermInfo, ToServer};
+use pulpo_server::proto::{Checks, PullState, Review, TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
 use crate::changes_view::ChangesView;
@@ -27,7 +27,6 @@ use crate::terminals;
 const TRAFFIC_LIGHTS_INSET: gpui_kit::Pixels = px(80.);
 
 const BRANCH_POLL: std::time::Duration = std::time::Duration::from_secs(3);
-const PULL_REQUEST_POLL: std::time::Duration = std::time::Duration::from_secs(10);
 
 const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, ""), ("Files", LucideIcon::Folder, ""), ("Terminal", LucideIcon::SquareTerminal, "No terminals")];
 const TERMINAL: usize = 2;
@@ -43,10 +42,6 @@ pub struct Shell {
     has_log: bool,
     log_key: Option<(u64, std::mem::Discriminant<Phase>)>,
     branch: Option<String>,
-    pull_request: Option<(u64, String)>,
-    /// The branch gh was last asked about and when; cleared to ask again, as when a turn ends.
-    pull_request_asked: Option<(Option<String>, std::time::Instant)>,
-    busy: bool,
     branch_root: Option<PathBuf>,
     _branch_poll: Option<Task<()>>,
     focus: FocusHandle,
@@ -71,10 +66,6 @@ impl Shell {
                 layout::save(&this.layout);
             }
             this.refresh_has_log(cx);
-            let busy = model.read(cx).current_chat().is_some_and(|c| matches!(c.status, ChatStatus::Working | ChatStatus::Waiting));
-            if std::mem::replace(&mut this.busy, busy) && !busy {
-                this.pull_request_asked = None;
-            }
             this.watch_branch(cx);
             this.sync(cx);
             cx.notify();
@@ -91,9 +82,6 @@ impl Shell {
             has_log: false,
             log_key: None,
             branch: None,
-            pull_request: None,
-            pull_request_asked: None,
-            busy: false,
             branch_root: None,
             _branch_poll: None,
             focus: cx.focus_handle(),
@@ -118,36 +106,15 @@ impl Shell {
             return;
         }
         self.branch_root = root.clone();
-        (self.branch, self.pull_request, self.pull_request_asked) = (None, None, None);
+        self.branch = None;
         self._branch_poll = root.map(|root| {
             cx.spawn(async move |this, cx| {
                 loop {
                     let at = root.clone();
                     let head = cx.background_spawn(async move { pulpo_server::git::head(&at) }).await;
-                    // shortcut: asks gh for the pull request when the branch changes, when a turn ends and every 10 s; slice 6's watcher replaces it.
-                    let Ok(stale) = this.update(cx, |this, _| {
-                        let stale = this.pull_request_asked.as_ref().is_none_or(|(branch, at)| *branch != head || at.elapsed() >= PULL_REQUEST_POLL);
-                        if stale {
-                            this.pull_request_asked = Some((head.clone(), std::time::Instant::now()));
-                        }
-                        stale
-                    }) else {
-                        break;
-                    };
-                    let pull_request = match stale {
-                        true => {
-                            let at = root.clone();
-                            Some(cx.background_spawn(async move { pulpo_server::git::pull_request(&at) }).await)
-                        }
-                        false => None,
-                    };
                     let Ok(()) = this.update(cx, |this, cx| {
                         if this.branch != head {
                             this.branch = head;
-                            cx.notify();
-                        }
-                        if let Some(pull_request) = pull_request.filter(|pr| *pr != this.pull_request) {
-                            this.pull_request = pull_request;
                             cx.notify();
                         }
                     }) else {
@@ -157,6 +124,11 @@ impl Shell {
                 }
             })
         });
+    }
+
+    fn pull_request(&self, cx: &App) -> Option<(u64, String)> {
+        let m = self.model.read(cx);
+        m.current.and_then(|id| m.pull(id)).filter(|pull| matches!(pull.state, PullState::Open | PullState::Draft)).map(|pull| (pull.number, pull.url.clone()))
     }
 
     fn refresh_has_log(&mut self, cx: &mut Context<Self>) {
@@ -546,6 +518,41 @@ impl Render for Shell {
                             .child(branch),
                     )
                 })
+                .when_some(m.pull(ws.id), |el, pull| {
+                    let (url, tip, open) = (pull.url.clone(), SharedString::from(format!("Open pull request #{}", pull.number)), matches!(pull.state, PullState::Open | PullState::Draft));
+                    let review = pull.review.map(|review| match review {
+                        Review::Approved => "Approved",
+                        Review::ChangesRequested => "Changes requested",
+                    });
+                    let checks = match pull.checks {
+                        Some(Checks::Failing) => Some("Checks failing"),
+                        Some(Checks::Pending) => Some("Checks pending"),
+                        _ => None,
+                    };
+                    let parts: Vec<String> = review.into_iter().chain(checks).map(String::from).chain((pull.unresolved > 0).then(|| format!("{} unresolved", pull.unresolved))).collect();
+                    let status = (!parts.is_empty()).then(|| parts.join(" \u{b7} "));
+                    el.child(
+                        h_flex()
+                            .id("pull-request")
+                            .test_support()
+                            .aria_label(format!("#{}", pull.number))
+                            .h(px(22.))
+                            .px_1p5()
+                            .gap_1()
+                            .rounded(px(6.))
+                            .bg(cx.theme().accent)
+                            .text_color(muted)
+                            .cursor_pointer()
+                            .tooltip(move |window, cx| {
+                                let tooltip = Tooltip::new(tip.clone());
+                                if open { tooltip.action(&OpenPullRequest, None) } else { tooltip }.build(window, cx)
+                            })
+                            .on_click(move |_, _, cx| cx.open_url(&url))
+                            .child(sidebar::pull_icon(pull, cx))
+                            .child(format!("#{}", pull.number)),
+                    )
+                    .when_some(status, |el, status| el.child(div().id("pull-request-status").test_support().aria_label(status.clone()).text_color(muted).child(status)))
+                })
             })
             .when(!m.connected, |el| el.child(div().text_color(muted).child("Connecting\u{2026}")));
         let hidden = self.layout.panel == Panel::Hidden;
@@ -648,6 +655,7 @@ impl Render for Shell {
                     .collect()
             };
             let expanded = self.layout.panel == Panel::Expanded;
+            let pull_request = self.pull_request(cx);
             let panel_row = TitleBar::new().pl(if expanded { TRAFFIC_LIGHTS_INSET } else { px(8.) }).pr_2().bg(theme.background).child(
                 // Positioned, so many tabs scroll instead of widening the bar: the kit sizes its row to the content.
                 div()
@@ -657,7 +665,7 @@ impl Render for Shell {
                         h_flex()
                             .absolute()
                             .inset_0()
-                            .right(PANEL_BUTTONS + PANEL_BUTTON * ((self.tab == 0 && !expanded) as u8 + self.pull_request.is_some() as u8) as f32)
+                            .right(PANEL_BUTTONS + PANEL_BUTTON * ((self.tab == 0 && !expanded) as u8 + pull_request.is_some() as u8) as f32)
                             .gap_0p5()
                             .child(h_flex().id("panel-tabs").test_support().min_w_0().overflow_x_scroll().track_scroll(&self.tab_scroll).gap_0p5().children(fixed).children(terminal_tabs))
                             .child(crate::theme::icon_button("new-terminal", Icon::new(IconName::Plus).text_color(muted)).flex_shrink_0().tooltip_with_action("New terminal", &NewTerminal, None).on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
@@ -669,7 +677,7 @@ impl Render for Shell {
                             .bottom_0()
                             .right_0()
                             .gap_0p5()
-                            .when_some(self.pull_request.clone(), |row, (number, url)| {
+                            .when_some(pull_request, |row, (number, url)| {
                                 row.child(
                                     crate::theme::icon_button("open-pull-request", Icon::new(LucideIcon::Github).text_color(muted))
                                         .tooltip_with_action(SharedString::from(format!("Open pull request #{number}")), &OpenPullRequest, None)
@@ -759,8 +767,8 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &ToggleChangedFiles, _, cx| this.toggle_tree(cx)))
             .on_action(cx.listener(|this, _: &ToggleSidebar, _, cx| this.toggle_sidebar(cx)))
             .on_action(cx.listener(|this, _: &OpenPullRequest, _, cx| {
-                if let Some((_, url)) = &this.pull_request {
-                    cx.open_url(url);
+                if let Some((_, url)) = this.pull_request(cx) {
+                    cx.open_url(&url);
                 }
             }))
             .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
@@ -1266,43 +1274,48 @@ mod tests {
             window.try_find("open-pull-request").is_none()
         })
         .unwrap(), "no pull request, no button");
-        let set = |cx: &mut TestAppContext, number: u64| {
-            let url = format!("https://github.com/o/r/pull/{number}");
-            cx.update(|cx| shell.update(cx, |shell, cx| {
-                shell.pull_request = Some((number, url.clone()));
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        let set = |cx: &mut TestAppContext, pull: pulpo_server::proto::PullInfo| {
+            cx.update(|cx| model.update(cx, |m, cx| {
+                m.pulls = vec![pull];
                 cx.notify();
             }));
-            url
         };
-        let url = set(cx, 88);
+        set(cx, crate::model::tests::pull(1, 88));
         cx.update_window(handle, |_, window, cx| window.press("cmd-shift-g", cx)).unwrap();
-        assert_eq!(cx.opened_url(), Some(url));
-        let url = set(cx, 89);
+        assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/r/pull/88"));
+        set(cx, crate::model::tests::pull(1, 89));
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             window.click("open-pull-request", cx);
         })
         .unwrap();
-        assert_eq!(cx.opened_url(), Some(url));
+        assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/r/pull/89"));
+        set(cx, pulpo_server::proto::PullInfo { state: PullState::Merged, ..crate::model::tests::pull(1, 90) });
+        assert!(cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.try_find("open-pull-request").is_none()
+        })
+        .unwrap(), "a merged one has no button");
     }
 
     #[gpui_kit::test]
-    fn the_end_of_a_turn_asks_for_the_pull_request_again(cx: &mut TestAppContext) {
-        let (_, shell) = open(cx, |_| Phase::Ready, None);
+    fn the_title_bar_shows_the_pull_request(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
         let model = shell.read_with(cx, |shell, _| shell.model.clone());
-        let status = |cx: &mut TestAppContext, status| {
-            cx.update(|cx| model.update(cx, |m, cx| {
-                m.chats = vec![pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None }];
-                cx.notify();
-            }));
-            cx.run_until_parked();
-        };
-        status(cx, ChatStatus::Working);
-        cx.update(|cx| shell.update(cx, |shell, _| shell.pull_request_asked = Some((Some("fix".into()), std::time::Instant::now()))));
-        status(cx, ChatStatus::Working);
-        assert!(shell.read_with(cx, |shell, _| shell.pull_request_asked.is_some()));
-        status(cx, ChatStatus::ToRead);
-        assert!(shell.read_with(cx, |shell, _| shell.pull_request_asked.is_none()), "the agent may just have opened one");
+        let pull = pulpo_server::proto::PullInfo { review: Some(Review::Approved), checks: Some(Checks::Failing), unresolved: 2, ..crate::model::tests::pull(1, 12) };
+        cx.update(|cx| model.update(cx, |m, cx| {
+            m.pulls = vec![pull];
+            cx.notify();
+        }));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("pull-request").label(), Some("#12"));
+            assert_eq!(window.find("pull-request-status").label(), Some("Approved \u{b7} Checks failing \u{b7} 2 unresolved"));
+            window.click("pull-request", cx);
+        })
+        .unwrap();
+        assert_eq!(cx.opened_url().as_deref(), Some("https://github.com/o/r/pull/12"));
     }
 
     fn files_root(cx: &mut TestAppContext, handle: gpui_kit::AnyWindowHandle, shell: &Entity<Shell>) {
