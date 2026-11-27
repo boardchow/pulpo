@@ -54,7 +54,7 @@ pub fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
             continue;
         }
         entries.push(Entry {
-            folder: entry.file_type()?.is_dir(),
+            folder: entry.path().is_dir(),
             ignored: !shown.contains(&file_name),
             name: file_name.to_string_lossy().into_owned(),
         });
@@ -188,6 +188,16 @@ mod tests {
             [entry("src", true, false), entry("target", true, true), entry(".env", false, true), entry(".gitignore", false, false), entry("a.rs", false, false)]
         );
         assert_eq!(list_dir(&root.join("src")).unwrap(), [entry("gen.rs", false, true), entry("main.rs", false, false)]);
+    }
+
+    #[test]
+    fn list_dir_lists_a_symlink_to_a_folder_among_the_folders() {
+        let root = crate::layout::scratch("files-symlink");
+        write(&root, "z/x", b"x");
+        write(&root, "c/x", b"x");
+        write(&root, "b.txt", b"x");
+        std::os::unix::fs::symlink(root.join("z"), root.join("a")).unwrap();
+        assert_eq!(list_dir(&root).unwrap(), [entry("a", true, false), entry("c", true, false), entry("z", true, false), entry("b.txt", false, false)]);
     }
 
     #[test]
