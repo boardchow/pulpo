@@ -54,6 +54,8 @@ pub fn head(root: &Path) -> Option<String> {
 
 /// The pull request of the checked-out branch, as its number and link, from `gh`.
 pub fn pull_request(root: &Path) -> Option<(u64, String)> {
+    // An app opened from Finder has launchd's bare PATH, without gh.
+    crate::scripts::capture_login_env();
     let out = Command::new("gh").args(["pr", "view", "--json", "number,url"]).current_dir(root).env("PATH", crate::scripts::path()).env("GH_PROMPT_DISABLED", "1").output().ok()?;
     out.status.success().then(|| parse_pull_request(&out.stdout)).flatten()
 }
