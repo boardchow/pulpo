@@ -52,8 +52,8 @@ mod actions {
     gpui::actions!(
         diff,
         [
-            ScrollUp,
-            ScrollDown,
+            MoveUp,
+            MoveDown,
             ScrollLeft,
             ScrollRight,
             PageUp,
@@ -68,8 +68,8 @@ mod actions {
 
 pub(crate) fn init(cx: &mut App) {
     cx.bind_keys([
-        KeyBinding::new("up", ScrollUp, Some("Diff")),
-        KeyBinding::new("down", ScrollDown, Some("Diff")),
+        KeyBinding::new("up", MoveUp, Some("Diff")),
+        KeyBinding::new("down", MoveDown, Some("Diff")),
         KeyBinding::new("left", ScrollLeft, Some("Diff")),
         KeyBinding::new("right", ScrollRight, Some("Diff")),
         KeyBinding::new("pageup", PageUp, Some("Diff")),
@@ -750,19 +750,17 @@ fn render_diff(
             MouseButton::Left,
             cx.listener(|this, _, _, cx| this.end_line_selection(cx)),
         )
-        .on_action(cx.listener(|this, _: &ScrollUp, window, cx| {
+        .on_action(cx.listener(|this, _: &MoveUp, window, cx| {
             if !body_focused(this, window, cx) {
                 return;
             }
-            this.list().scroll_by(-window.rem_size() * 1.5);
-            cx.notify();
+            this.keyboard_select(-1, false, window, cx)
         }))
-        .on_action(cx.listener(|this, _: &ScrollDown, window, cx| {
+        .on_action(cx.listener(|this, _: &MoveDown, window, cx| {
             if !body_focused(this, window, cx) {
                 return;
             }
-            this.list().scroll_by(window.rem_size() * 1.5);
-            cx.notify();
+            this.keyboard_select(1, false, window, cx)
         }))
         .on_action(cx.listener(|this, _: &ScrollLeft, window, cx| {
             if !body_focused(this, window, cx) {

@@ -1040,32 +1040,38 @@ impl DiffState {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        let Some((file, side)) = self.active_side(cx) else {
-            return;
-        };
-        let count = self.files[file].lines_count(side);
-        let ix = self
+        let rows = self.rows.clone();
+        let is_line = |ix: &usize| matches!(rows[*ix], DisplayRow::Code { .. });
+        let cursor = self
             .selection_cursor
             .as_ref()
-            .filter(|position| {
-                position.side() == side && self.file_ix(position.path()) == Some(file)
-            })
-            .and_then(|position| self.line_index(position))
-            .map(|ix| ix.saturating_add_signed(direction).min(count - 1))
-            .unwrap_or(0);
-        let position = self.position(file, side, ix);
+            .filter(|_| self.selected_lines.is_some())
+            .and_then(|cursor| self.source_row(cursor));
+        let row = match cursor {
+            None => (self.list.logical_scroll_top().item_ix..rows.len()).find(is_line),
+            Some(row) if direction > 0 => (row + 1..rows.len()).find(is_line),
+            Some(row) => (0..row).rev().find(is_line),
+        };
         let anchor = self
             .selection_anchor
             .clone()
-            .filter(|anchor| extend && anchor.path() == position.path())
-            .unwrap_or_else(|| position.clone());
+            .filter(|_| extend && cursor.is_some());
+        let Some((row, position)) = row
+            .filter(|row| {
+                anchor
+                    .as_ref()
+                    .is_none_or(|anchor| self.file_ix(anchor.path()) == Some(rows[*row].file()))
+            })
+            .and_then(|row| Some((row, self.row_position(row)?)))
+        else {
+            return;
+        };
+        let anchor = anchor.unwrap_or_else(|| position.clone());
         TextSelection::clear(window, cx);
         window.focus(&self.focus, cx);
-        let range = self.select_user_range(anchor, position.clone(), cx);
+        let range = self.select_user_range(anchor, position, cx);
         cx.emit(DiffEvent::SelectionEnded(range));
-        if let Some(row) = self.expand_line(&position) {
-            self.list.scroll_to_reveal_item(row);
-        }
+        self.list.scroll_to_reveal_item(row);
     }
 
     pub(crate) fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {

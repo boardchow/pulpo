@@ -489,6 +489,74 @@ fn user_line_selection_extends_on_one_side_and_replacement_resets_silently(
 }
 
 #[gpui::test]
+fn arrow_keys_move_a_line_cursor_through_drawn_lines(cx: &mut TestAppContext) {
+    let window = cx.open_window(size(px(640.), px(480.)), |_, _| Empty);
+    let state = cx.new(|cx| {
+        DiffState::new(
+            [
+                fixture::modified("a.txt", "one\ntwo\nthree\n", "one\n2\nthree\n"),
+                fixture::modified("b.txt", "", "new\n"),
+            ],
+            cx,
+        )
+    });
+    cx.update_window(window.into(), |_, window, cx| {
+        state.update(cx, |state, cx| {
+            state.keyboard_select(-1, false, window, cx);
+            assert_eq!(
+                state.selected_lines(),
+                Some(DiffLineRange::new("a.txt", DiffSide::Modified, 1, 1)),
+                "the first press selects the first line at the top"
+            );
+            state.keyboard_select(-1, false, window, cx);
+            assert_eq!(
+                state.selected_lines(),
+                Some(DiffLineRange::new("a.txt", DiffSide::Modified, 1, 1)),
+                "nothing moves above the first line"
+            );
+            state.keyboard_select(1, false, window, cx);
+            assert_eq!(
+                state.selected_lines(),
+                Some(DiffLineRange::new("a.txt", DiffSide::Original, 2, 2)),
+                "a deleted line is a stop"
+            );
+            state.keyboard_select(1, true, window, cx);
+            assert_eq!(
+                state.selected_lines(),
+                Some(
+                    DiffLineRange::new("a.txt", DiffSide::Original, 2, 2)
+                        .with_end_side(DiffSide::Modified)
+                )
+            );
+            state.keyboard_select(1, false, window, cx);
+            assert_eq!(
+                state.selected_lines(),
+                Some(DiffLineRange::new("a.txt", DiffSide::Modified, 3, 3))
+            );
+            state.keyboard_select(1, true, window, cx);
+            assert_eq!(
+                state.selected_lines(),
+                Some(DiffLineRange::new("a.txt", DiffSide::Modified, 3, 3)),
+                "Shift+Down stays in its file"
+            );
+            state.keyboard_select(1, false, window, cx);
+            assert_eq!(
+                state.selected_lines(),
+                Some(DiffLineRange::new("b.txt", DiffSide::Modified, 1, 1)),
+                "Down carries on into the next file"
+            );
+            state.keyboard_select(-1, false, window, cx);
+            assert_eq!(
+                state.selected_lines(),
+                Some(DiffLineRange::new("a.txt", DiffSide::Modified, 3, 3)),
+                "Up goes back into the previous file"
+            );
+        });
+    })
+    .unwrap();
+}
+
+#[gpui::test]
 fn patch_navigation_and_selection_use_supplied_source_coordinates(cx: &mut TestAppContext) {
     let document = DiffFile::parse(
         "--- a/review.txt\n+++ b/review.txt\n@@ -100,2 +100,2 @@ first\n context 100\n-old 101\n+new 101\n@@ -200,2 +200,2 @@ second\n context 200\n-old 201\n+new 201\n",
@@ -515,6 +583,7 @@ fn patch_navigation_and_selection_use_supplied_source_coordinates(cx: &mut TestA
             );
             state.keyboard_select(1, false, window, cx);
             assert_eq!(state.selected_lines().unwrap().start(), 100);
+            state.keyboard_select(1, true, window, cx);
             state.keyboard_select(1, true, window, cx);
             state.keyboard_select(1, true, window, cx);
             assert_eq!(
