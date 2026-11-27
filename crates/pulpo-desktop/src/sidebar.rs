@@ -145,7 +145,6 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, files: &Op
         .on_click(move |_, _, cx| select(&row_model, id, cx))
         .child(badge(format!("{kind}-{id}"), kind_text, svg().path(kind_icon).size(theme::icon_size()).text_color(muted), None))
         .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(ws.label.clone()))
-        .when_some(model.read(cx).pull(id), |el, pull| el.child(badge(format!("pull-{id}"), pull_tooltip(pull), pull_icon(pull, cx), None)))
         .when_some(digit, |el, digit| {
             el.child(
                 div()
@@ -157,6 +156,7 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, files: &Op
                     .child(format!("\u{2318}{digit}")),
             )
         })
+        .when_some(model.read(cx).pull(id), |el, pull| el.child(badge(format!("pull-{id}"), pull_tooltip(pull), pull_icon(pull, cx), None)))
         .when_some(status, |el, status| {
             el.child(match status {
                 Status::Busy(text) => badge(format!("status-{id}"), text, Spin::new(format!("spin-{id}"), Size::Size(theme::icon_size()), muted), None).into_any_element(),
