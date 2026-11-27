@@ -7,7 +7,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, Window};
 use pulpo_server::changes::Comment;
 use pulpo_server::client::{self, Event, Link};
-use pulpo_server::proto::{ChatInfo, TermInfo, ToClient, ToServer};
+use pulpo_server::proto::{ChatInfo, ChatStatus, TermInfo, ToClient, ToServer};
 use pulpo_server::transcript::{Change, Transcript};
 use pulpo_server::workspaces::Workspace;
 
@@ -41,6 +41,8 @@ pub struct Model {
     pub agents: Vec<String>,
     pub comments: HashMap<u64, Vec<Comment>>,
     pub chats: Vec<ChatInfo>,
+    /// Workspaces whose agent waits for the user, the latest to start waiting first.
+    pub attention: Vec<u64>,
     pub upgrade_waiting: u32,
     pub transcript: Option<(u64, Transcript)>,
     pub skipped: usize,
@@ -146,7 +148,10 @@ impl Model {
                     self.comments.insert(workspace, list);
                 }
             }
-            Event::Message(ToClient::Chats { list, upgrade_waiting }) => (self.chats, self.upgrade_waiting) = (list, upgrade_waiting),
+            Event::Message(ToClient::Chats { list, upgrade_waiting }) => {
+                (self.chats, self.upgrade_waiting) = (list, upgrade_waiting);
+                self.track_attention();
+            }
             Event::Message(ToClient::Transcript { workspace, entries, skipped }) => {
                 if self.shown_chat == Some(Some(workspace)) {
                     (self.transcript, self.skipped) = (Some((workspace, Transcript::from_entries(&entries))), skipped);
@@ -191,10 +196,21 @@ impl Model {
                 None => groups.push((ws.repo.clone(), vec![ws])),
             }
         }
+        groups.sort_by_cached_key(|(repo, _)| (crate::sidebar::repo_name(repo).to_lowercase(), repo.clone()));
         for (_, list) in &mut groups {
-            list.sort_by_key(|w| std::cmp::Reverse(w.id));
+            list.sort_by_key(|w| (self.attention.iter().position(|a| *a == w.id).unwrap_or(usize::MAX), std::cmp::Reverse(w.id)));
         }
         groups
+    }
+
+    fn track_attention(&mut self) {
+        let waiting: Vec<u64> = self.chats.iter().filter(|c| matches!(c.status, ChatStatus::Waiting | ChatStatus::ToRead)).map(|c| c.workspace).collect();
+        self.attention.retain(|id| waiting.contains(id));
+        for id in waiting {
+            if !self.attention.contains(&id) {
+                self.attention.insert(0, id);
+            }
+        }
     }
 
     pub fn send(&self, message: &ToServer) {
@@ -252,10 +268,24 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn groups_by_repo_newest_first() {
-        let m = Model { workspaces: vec![ws(1, "/a"), ws(2, "/b"), ws(3, "/a")], current: None, link: None, connected: true, upgraded: false, pending: None, ..Default::default() };
+    fn groups_by_repo_in_name_order_newest_first() {
+        let m = Model { workspaces: vec![ws(1, "/c"), ws(2, "/B"), ws(3, "/a"), ws(4, "/c")], current: None, link: None, connected: true, upgraded: false, pending: None, ..Default::default() };
         let g: Vec<(PathBuf, Vec<u64>)> = m.groups().into_iter().map(|(r, l)| (r, l.iter().map(|w| w.id).collect())).collect();
-        assert_eq!(g, vec![("/a".into(), vec![3, 1]), ("/b".into(), vec![2])]);
+        assert_eq!(g, vec![("/a".into(), vec![3]), ("/B".into(), vec![2]), ("/c".into(), vec![4, 1])]);
+    }
+
+    #[test]
+    fn a_workspace_that_starts_waiting_goes_to_the_top_of_its_project() {
+        let chat = |workspace, status| ChatInfo { workspace, agent: "Claude".into(), status, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None };
+        let mut m = Model { workspaces: (1..=4).map(|id| ws(id, "/a")).collect(), ..Default::default() };
+        let order = |m: &mut Model, chats| {
+            m.chats = chats;
+            m.track_attention();
+            m.groups()[0].1.iter().map(|w| w.id).collect::<Vec<_>>()
+        };
+        assert_eq!(order(&mut m, vec![chat(2, ChatStatus::Waiting)]), vec![2, 4, 3, 1]);
+        assert_eq!(order(&mut m, vec![chat(2, ChatStatus::ToRead), chat(3, ChatStatus::Waiting)]), vec![3, 2, 4, 1]);
+        assert_eq!(order(&mut m, vec![chat(2, ChatStatus::Quiet), chat(3, ChatStatus::Waiting)]), vec![3, 4, 2, 1]);
     }
 
     #[gpui_kit::test]
