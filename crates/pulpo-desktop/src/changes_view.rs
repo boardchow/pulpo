@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::diff::{Diff, DiffAnnotation, DiffChangeIndicator, DiffDecoration, DiffFile, DiffGutterMarker, DiffFileStatus, DiffHoverHighlight, DiffHunkSeparator, DiffLinePosition, DiffLineRange, DiffParseError, DiffParseOptions, DiffSide, DiffState};
-use gpui_kit::component::input::{Escape, InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Enter, Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::tree::{TreeItem, TreeState, tree};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, h_flex, v_flex};
@@ -471,11 +471,17 @@ impl ChangesView {
                 let row = div().mx_2().my_1().px_3().py_2().rounded(px(8.)).bg(cx.theme().background).font_family(font.clone()).text_size(theme::text());
                 match draft.as_ref().filter(|(id, _)| *id == comment.id) {
                     Some((_, input)) => {
-                        let view = view.clone();
+                        let (view, save) = (view.clone(), view.clone());
+                        let send = theme::icon_button("save-comment", Icon::new(LucideIcon::CornerDownLeft).text_color(cx.theme().muted_foreground))
+                            .flex_shrink_0()
+                            .tooltip_with_action("Add comment", &Enter { secondary: false, shift: false }, Some("Input"))
+                            .on_click(move |_, window, cx| {
+                                save.update(cx, |this, cx| this.save(window, cx)).ok();
+                            });
                         row.on_action(move |_: &Escape, window, cx| {
                             view.update(cx, |this, cx| this.close(window, cx)).ok();
                         })
-                        .child(Textarea::new(input).appearance(false).cursor_text())
+                        .child(h_flex().items_end().gap_2().child(div().flex_1().min_w_0().child(Textarea::new(input).appearance(false).cursor_text())).child(send))
                         .when(offline, |el| el.child(div().id("not-connected").test_support().aria_label(NOT_CONNECTED).text_color(cx.theme().danger).child(NOT_CONNECTED)))
                         .into_any_element()
                     }
@@ -764,6 +770,20 @@ pub(crate) mod tests {
         act(cx, handle, |window, cx| window.press("enter", cx));
         let comment = Comment { id: 1, path: "a.txt".into(), deleted: false, first: 2, last: 3, text: "Rename this".into(), code: vec!["2".into(), "three".into()], outdated: false };
         assert_eq!(sent_comments(&sent), [vec![comment]]);
+        assert_eq!(draft_text(cx, &view), None);
+    }
+
+    #[gpui_kit::test]
+    fn the_return_button_saves_the_comment(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, _, view, sent) = open(cx, &[&repo]);
+        draft_on(cx, handle, &view, 2, 2);
+        act(cx, handle, |window, cx| window.input("Rename this", cx));
+        act(cx, handle, |window, cx| {
+            window.render_frame(cx);
+            window.click("save-comment", cx);
+        });
+        assert_eq!(sent_comments(&sent).last().map(|list| list[0].text.as_str()), Some("Rename this"));
         assert_eq!(draft_text(cx, &view), None);
     }
 

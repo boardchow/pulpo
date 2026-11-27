@@ -49,7 +49,7 @@ fn main() -> ExitCode {
 
 struct Assets;
 
-icon_assets!(Icons, [Brain, Circle, CircleDot, FileDiff, GitBranch, Github, ListTree, Maximize, MessageSquare, Minimize, Pencil, Wrench]);
+icon_assets!(Icons, [Brain, Circle, CircleDot, CornerDownLeft, FileDiff, GitBranch, Github, ListTree, Maximize, MessageSquare, Minimize, Pencil, Wrench]);
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
