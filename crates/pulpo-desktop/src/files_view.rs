@@ -634,7 +634,9 @@ impl Focusable for FilesView {
 impl Render for FilesView {
     fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let body = if self.filter.read(cx).value().starts_with('?') { self.results(cx) } else { self.file_tree(cx).into_any_element() };
-        let column = v_flex().w(px(220.)).h_full().flex_shrink_0().border_r_1().border_color(cx.theme().border).child(div().p_1().child(Input::new(&self.filter).id("files-filter").cursor_text())).child(div().flex_1().min_h_0().p_1().child(body));
+        let shortcut = self.filter.read(cx).value().is_empty().then(|| div().id("files-filter-shortcut").test_support().aria_label("\u{2318}P").text_color(cx.theme().muted_foreground).child("\u{2318}P"));
+        let field = Input::new(&self.filter).id("files-filter").cursor_text().when_some(shortcut, |input, shortcut| input.suffix(shortcut));
+        let column = v_flex().w(px(220.)).h_full().flex_shrink_0().border_r_1().border_color(cx.theme().border).child(div().p_1().child(field)).child(div().flex_1().min_h_0().p_1().child(body));
         h_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -862,11 +864,18 @@ mod tests {
     fn typing_filters_the_tree_and_esc_clears_it(cx: &mut TestAppContext) {
         let root = root(&[("src/main.rs", ""), ("b.txt", ""), ("a.txt", "")]);
         let (handle, _, view) = open(cx, &[&root]);
+        let shortcut = |cx: &mut TestAppContext| act(cx, handle, |window, cx| {
+            window.render_frame(cx);
+            window.try_find("files-filter-shortcut").and_then(|s| s.label().map(String::from))
+        });
+        assert_eq!(shortcut(cx).as_deref(), Some("\u{2318}P"));
         type_filter(cx, handle, &view, "main");
         assert_eq!(rows(cx, &view), [(0, "src".into()), (1, "main.rs".into())]);
+        assert_eq!(shortcut(cx), None, "typed text takes the shortcut's place");
         act(cx, handle, |window, cx| window.press("escape", cx));
         assert_eq!(view.read_with(cx, |view, cx| view.filter.read(cx).value().to_string()), "");
         assert_eq!(rows(cx, &view), [(0, "src".into()), (0, "a.txt".into()), (0, "b.txt".into())]);
+        assert_eq!(shortcut(cx).as_deref(), Some("\u{2318}P"));
     }
 
     #[gpui_kit::test]
