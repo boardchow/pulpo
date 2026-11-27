@@ -399,6 +399,10 @@ Claude Desktop's model.
 - Refreshes live as the agent edits. The build polls git every 2 s instead of watching files, and parses the
   patch again only when it changed. *(Built that way.)*
 - The counter on the tab is the number of changed files.
+- **Commits**, as in Claude Code desktop: at the bottom of the tree's column, a folding "Commits" section with
+  the count on the right, then "All changes" (selected by default) and one row per commit since the base,
+  newest first: the subject on one line, then muted `77c8269 · Valentin · 1m ago`. Clicking a commit shows
+  only its diff; "All changes" goes back. The section hides with the tree and when the branch has no commits.
 
 What the build decided:
 
@@ -418,6 +422,12 @@ What the build decided:
   deleted one.
 - The file tree folds a folder that holds only one folder into one row, as Pulpo's TUI does. Its state is
   saved in the layout like the panel's.
+- Commits (owner, 2026-11-27): the same 2 s poll reads the branch patch (it moves comments and sets the tab
+  counter, whatever is selected), `git log base..HEAD -- .`, and the selected commit's `sha^..sha` diff with
+  the same flags and cap. A selected commit's diff is read-only: no +, no comment cards or tints; the comments
+  come back under All changes. A commit that vanished (amend, rebase) goes back to All changes, as does a
+  workspace switch. With the tree hidden, a muted line above the diff names the commit shown. The list scrolls
+  past half the column; whether it is folded is not saved. *(Folding and the line above are my calls.)*
 
 ### Files tab
 
