@@ -30,3 +30,6 @@ ttf-parser = { opt-level = 3 }
 # once gpui-kit offers that.
 [patch.crates-io]
 gpui-component = { path = "vendor/gpui-component" }
+# A local copy of gpui's macOS layer that sets the mouse cursor after each mouse event: macOS 27 puts the arrow
+# back on every move, so buttons and text never showed their cursor. Drop it once gpui-pre shows the cursor there.
+gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
