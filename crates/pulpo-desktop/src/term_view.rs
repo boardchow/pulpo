@@ -443,7 +443,7 @@ impl Focusable for TermView {
 impl Render for TermView {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let theme = cx.theme();
-        let colors = Colors { fg: theme.foreground, bg: theme.title_bar, family: theme.mono_font_family.clone() };
+        let colors = Colors { fg: theme.foreground, bg: theme.background, family: theme.mono_font_family.clone() };
         let (screen, focused, view) = (self.screen.clone(), self.focus.is_focused(window), cx.entity());
         let blink_on = cursor_shown(focused, self.typed.elapsed());
         if focused && let Some(model) = self.model.upgrade() {

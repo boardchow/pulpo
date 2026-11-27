@@ -380,11 +380,11 @@ mod tests {
         let runs = &s.lines[0].runs;
         assert_eq!(
             (runs[0].fg, runs[0].bg),
-            (Paint::Rgb(0x101012), Paint::Rgb(0xE3E4E7))
+            (Paint::Rgb(0x090909), Paint::Rgb(0xE3E4E7))
         );
         assert_eq!(
             (runs[1].fg, runs[1].bg),
-            (Paint::Rgb(0x101012), Paint::Rgb(0xEB5757))
+            (Paint::Rgb(0x090909), Paint::Rgb(0xEB5757))
         );
         assert!(runs[0].flags & INVERSE != 0);
     }

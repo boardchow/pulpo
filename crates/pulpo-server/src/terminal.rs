@@ -25,7 +25,7 @@ const ECHO: Duration = Duration::from_millis(400);
 const BLIP: Duration = Duration::from_millis(300);
 const TASK: Duration = Duration::from_secs(1);
 const FOREGROUND: u32 = 0xE3E4E7;
-const BACKGROUND: u32 = 0x101012;
+const BACKGROUND: u32 = 0x090909;
 
 fn rgb(hex: u32) -> Rgb {
     Rgb { r: (hex >> 16) as u8, g: (hex >> 8) as u8, b: hex as u8 }
@@ -363,7 +363,7 @@ mod tests {
     #[test]
     fn answers_a_background_color_query_from_the_palette() {
         let mut t = idle_terminal(5, 20);
-        assert_eq!(t.feed(b"\x1b]11;?\x07"), b"\x1b]11;rgb:1010/1010/1212\x07");
+        assert_eq!(t.feed(b"\x1b]11;?\x07"), b"\x1b]11;rgb:0909/0909/0909\x07");
     }
 
     #[test]
