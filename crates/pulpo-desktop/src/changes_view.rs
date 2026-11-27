@@ -34,6 +34,8 @@ pub struct ChangesView {
     error: Option<SharedString>,
     hovered: Option<DiffLinePosition>,
     viewing: Option<SharedString>,
+    /// The file last found at the top; only a change marks, so a pick the diff can't scroll to stays.
+    at_top: Option<SharedString>,
     /// Where each drawn file header sat this frame and the last, to find the file at the top of the scroll.
     headers: Rc<RefCell<[Vec<(SharedString, Pixels)>; 2]>>,
     root: Option<PathBuf>,
@@ -74,7 +76,7 @@ impl ChangesView {
         .detach();
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |this, window, cx| window.focus(&this.state.focus_handle(cx), cx)).detach();
-        let mut this = Self { model, focus, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, _poll: None };
+        let mut this = Self { model, focus, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, at_top: None, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, _poll: None };
         this.watch(cx);
         this
     }
@@ -731,7 +733,8 @@ impl ChangesView {
                         *before = std::mem::take(drawn);
                         if let Some(at_top) = at_top {
                             tracker.update(cx, |this, cx| {
-                                if this.viewing.as_ref() != Some(&at_top) {
+                                let moved = this.at_top.replace(at_top.clone()).as_ref() != Some(&at_top);
+                                if moved && this.viewing.as_ref() != Some(&at_top) {
                                     this.mark(at_top, cx);
                                 }
                             })
@@ -1166,6 +1169,24 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn a_tree_pick_the_diff_cannot_scroll_to_stays(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        with_tree(cx, handle, &view);
+        act(cx, handle, |window, cx| {
+            let row = window.within("entries").find_all(0usize)[0].bounds().center();
+            window.drag(row, row, cx);
+        });
+        press(cx, handle, "down");
+        act(cx, handle, |window, cx| {
+            window.render_frame(cx);
+            window.render_frame(cx);
+        });
+        assert_eq!(view.read_with(cx, |view, cx| view.items.read(cx).selected_item().map(|item| item.id.to_string())).as_deref(), Some("b.txt"));
+        assert_eq!(viewing(cx, &view).as_deref(), Some("b.txt"));
+    }
+
+    #[gpui_kit::test]
     fn enter_on_a_folder_row_folds_it(cx: &mut TestAppContext) {
         let repo = repo(true);
         std::fs::create_dir(repo.join("src")).unwrap();
@@ -1173,7 +1194,7 @@ pub(crate) mod tests {
         let (handle, _, view, _) = open(cx, &[&repo]);
         with_tree(cx, handle, &view);
         act(cx, handle, |window, cx| {
-            let row = window.within("entries").find_all(2usize)[0].bounds().center();
+            let row = window.within("entries").find_all(1usize)[0].bounds().center();
             window.drag(row, row, cx);
         });
         press(cx, handle, "up");
