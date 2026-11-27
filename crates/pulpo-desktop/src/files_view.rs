@@ -10,17 +10,17 @@ use std::time::{Duration, SystemTime};
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
-use gpui_kit::component::input::{Editor, EditorState, Input, InputEvent, InputState, Position};
+use gpui_kit::component::input::{Editor, EditorState, Escape, Input, InputEvent, InputState, Position};
 use gpui_kit::component::list::ListItem;
 use gpui_kit::component::menu::{ContextMenuExt as _, PopupMenu, PopupMenuItem};
 use gpui_kit::component::tree::{TreeEvent, TreeItem, TreeState, tree};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
+use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, TestSupportExt as _, WeakEntity, Window, div, px};
 
 use crate::changes_view::tree_items;
 use crate::files::{self, Entry, Hit, Search, Unopenable};
-use crate::keys::{FindInFile, SaveFile};
+use crate::keys::{FindInFile, SaveFile, SelectNext, SelectPrevious};
 use crate::model::Model;
 use crate::theme;
 
@@ -70,6 +70,7 @@ struct Opening {
     id: u64,
     path: String,
     line: Option<usize>,
+    focus: bool,
     stamp: Option<(SystemTime, u64)>,
     text: String,
 }
@@ -92,13 +93,9 @@ impl FilesView {
         let _subscriptions = [
             cx.observe_in(&model, window, |this, _, window, cx| this.watch(window, cx)),
             cx.subscribe_in(&items, window, |this, _, event: &TreeEvent, window, cx| this.toggle(event, window, cx)),
-            cx.subscribe_in(&filter, window, |this, filter, event: &InputEvent, window, cx| match event {
+            cx.subscribe_in(&filter, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => this.search(cx),
-                InputEvent::PressEnter { .. } if !filter.read(cx).value().starts_with('?') => {
-                    if let Some(path) = this.matches.first().map(|(path, _)| path.clone()) {
-                        this.open(path, None, window, cx);
-                    }
-                }
+                InputEvent::PressEnter { .. } => this.activate(window, cx),
                 _ => {}
             }),
         ];
@@ -128,12 +125,15 @@ impl FilesView {
         self.shown.and_then(|id| self.folders.get_mut(&id)).and_then(|folder| folder.open.as_mut())
     }
 
-    fn open(&mut self, path: String, line: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    fn open(&mut self, path: String, line: Option<usize>, focus: bool, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, folder)) = self.shown.and_then(|id| Some((id, self.folders.get(&id)?))) else { return };
         if let Some(state) = folder.open.as_ref().filter(|open| open.path == path).map(|open| open.state.clone()) {
             self.note = None;
             if let Some(line) = line {
                 state.update(cx, |state, cx| state.set_cursor_position(Position::new(line as u32, 0), window, cx));
+            }
+            if focus {
+                state.update(cx, |state, cx| state.focus(window, cx));
             }
             cx.notify();
             return;
@@ -142,11 +142,11 @@ impl FilesView {
         let read = cx.background_spawn(async move { (stamp(&full), files::read(&full)) });
         self._open = Some(cx.spawn_in(window, async move |this, cx| {
             let (stamp, text) = read.await;
-            this.update_in(cx, |this, window, cx| this.show(id, path, line, stamp, text, window, cx)).ok();
+            this.update_in(cx, |this, window, cx| this.show(id, path, line, focus, stamp, text, window, cx)).ok();
         }));
     }
 
-    fn show(&mut self, id: u64, path: String, line: Option<usize>, stamp: Option<(SystemTime, u64)>, text: Result<String, Unopenable>, window: &mut Window, cx: &mut Context<Self>) {
+    fn show(&mut self, id: u64, path: String, line: Option<usize>, focus: bool, stamp: Option<(SystemTime, u64)>, text: Result<String, Unopenable>, window: &mut Window, cx: &mut Context<Self>) {
         let text = match text {
             Ok(text) => text,
             Err(why) => {
@@ -159,7 +159,7 @@ impl FilesView {
                 return;
             }
         };
-        let opening = Opening { id, path, line, stamp, text };
+        let opening = Opening { id, path, line, focus, stamp, text };
         match self.folders.get(&id).and_then(|folder| folder.open.as_ref()).filter(|open| open.modified) {
             Some(open) => self.ask(&open.path, opening, window, cx),
             None => self.install(&opening, window, cx),
@@ -194,7 +194,12 @@ impl FilesView {
         let (id, text) = (opening.id, opening.text.clone());
         let Some(folder) = self.folders.get_mut(&id) else { return };
         let state = cx.new(|cx| EditorState::new(window, cx).language(language(&opening.path)).soft_wrap(false).default_value(text.clone()));
-        state.update(cx, |state, cx| state.set_cursor_position(Position::new(opening.line.unwrap_or(0) as u32, 0), window, cx));
+        state.update(cx, |state, cx| {
+            state.set_cursor_position(Position::new(opening.line.unwrap_or(0) as u32, 0), window, cx);
+            if opening.focus {
+                state.focus(window, cx);
+            }
+        });
         let _change = cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
             if let (InputEvent::Change, Some(open)) = (event, this.folders.get_mut(&id).and_then(|folder| folder.open.as_mut())) {
                 open.modified = state.read(cx).value() != open.saved.as_str();
@@ -383,6 +388,55 @@ impl FilesView {
         self.set_items(items, cx);
     }
 
+    fn select(&self, ix: Option<usize>, cx: &mut Context<Self>) {
+        self.items.update(cx, |tree, cx| {
+            tree.set_selected_index(ix, cx);
+            if let Some(ix) = ix {
+                tree.scroll_to_item(ix, ScrollStrategy::Nearest);
+            }
+        });
+    }
+
+    fn step(&mut self, by: isize, cx: &mut Context<Self>) {
+        if self.filter.read(cx).value().starts_with('?') {
+            return;
+        }
+        let tree = self.items.read(cx);
+        let mut ix = tree.selected_index();
+        loop {
+            ix = match ix {
+                Some(at) => at.checked_add_signed(by),
+                None => (by > 0).then_some(0),
+            };
+            match ix.and_then(|at| tree.entry(at)) {
+                None => return,
+                Some(entry) if entry.is_disabled() => {}
+                Some(_) => return self.select(ix, cx),
+            }
+        }
+    }
+
+    fn activate(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let filtered = !self.filter.read(cx).value().is_empty();
+        if self.filter.read(cx).value().starts_with('?') || (filtered && self.matches.is_empty()) {
+            return;
+        }
+        let tree = self.items.read(cx);
+        let Some(entry) = tree.selected_index().and_then(|ix| tree.entry(ix)) else { return };
+        let (id, expanded) = (entry.item().id.clone(), entry.is_expanded());
+        if !entry.is_folder() {
+            return self.open(id.to_string(), None, true, window, cx);
+        }
+        if !filtered {
+            let event = if expanded { TreeEvent::Collapsed(id) } else { TreeEvent::Expanded(id) };
+            self.toggle(&event, window, cx);
+            return self.show_tree(cx);
+        }
+        entry.item().clone().expanded(!expanded);
+        let top = (0..).map_while(|ix| tree.entry(ix)).filter(|entry| entry.depth() == 0).map(|entry| entry.item().clone()).collect();
+        self.set_items(top, cx);
+    }
+
     fn set_items(&mut self, items: Vec<TreeItem>, cx: &mut Context<Self>) {
         self.items.update(cx, |tree, cx| {
             let selected = tree.selected_item().map(|item| item.id.clone());
@@ -429,6 +483,8 @@ impl FilesView {
                         let items = tree_items("", found.iter().map(|(path, _)| path.as_str()).collect());
                         (this.matches, this.dim) = (found, Rc::default());
                         this.set_items(items, cx);
+                        let best = this.matches.first().and_then(|(path, _)| this.items.read(cx).index_of(&path.clone().into()));
+                        this.select(best, cx);
                     }
                     Some(Found::Hits(search)) => this.hits = Some(search.hits),
                     None => {}
@@ -517,7 +573,7 @@ impl FilesView {
                     }
                     this.relist(id, dir, entries, cx);
                     if from.is_none() && !folder && this.shown == Some(id) {
-                        this.open(to, None, window, cx);
+                        this.open(to, None, false, window, cx);
                     }
                 }
                 Err(e) => {
@@ -659,7 +715,7 @@ impl Render for FilesView {
                 .into_any_element()
         };
         let field = Input::new(&self.filter).id("files-filter").cursor_text().suffix(suffix);
-        let column = v_flex().size_full().child(div().p_1().child(field)).child(div().flex_1().min_h_0().p_1().child(body));
+        let column = v_flex().size_full().child(div().p_1().key_context("FilesFilter").on_action(cx.listener(|this, _: &SelectPrevious, _, cx| this.step(-1, cx))).on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step(1, cx))).child(field)).child(div().flex_1().min_h_0().p_1().child(body));
         h_flex()
             .size_full()
             .track_focus(&self.focus)
@@ -689,7 +745,7 @@ impl FilesView {
             row.cursor_pointer()
                 .when(!folder, |row| {
                     row.on_click(move |_, window, cx| {
-                        view.update(cx, |this, cx| this.open(id.to_string(), None, window, cx)).ok();
+                        view.update(cx, |this, cx| this.open(id.to_string(), None, false, window, cx)).ok();
                     })
                 })
                 .child(
@@ -729,7 +785,7 @@ impl FilesView {
                     .px_2()
                     .cursor_pointer()
                     .on_click(move |_, window, cx| {
-                        view.update(cx, |this, cx| this.open(path.clone(), Some(line), window, cx)).ok();
+                        view.update(cx, |this, cx| this.open(path.clone(), Some(line), false, window, cx)).ok();
                     })
                     .child(div().text_size(theme::text()).text_color(muted).child((line + 1).to_string()))
                     .child(div().flex_1().min_w_0().truncate().font_family(mono.clone()).text_size(theme::text()).child(hit.text.clone()))
@@ -768,7 +824,7 @@ impl FilesView {
                 .child(Button::new("files-keep").cursor_pointer().label("Keep").on_click(cx.listener(|this, _, _, cx| this.keep(cx))))
         });
         let editor = Editor::new(&open.state).bordered(false).h_full().cursor_text();
-        v_flex().size_full().children(bar).child(div().id("files-editor").test_support().flex_1().min_h_0().child(editor)).into_any_element()
+        v_flex().size_full().children(bar).child(div().id("files-editor").test_support().on_action(cx.listener(|this, _: &Escape, window, cx| this.focus_filter(window, cx))).flex_1().min_h_0().child(editor)).into_any_element()
     }
 }
 
@@ -799,6 +855,7 @@ mod tests {
         cx.update(|cx| {
             gpui_kit::init(cx);
             crate::theme::apply(cx);
+            crate::keys::bind(cx);
         });
         let workspaces = roots.iter().enumerate().map(|(ix, root)| ws(ix as u64 + 1, root.to_str().unwrap())).collect();
         let (link, _) = client::recorder();
@@ -840,6 +897,23 @@ mod tests {
             window.input(text, cx);
         });
         act(cx, handle, |window, cx| window.render_frame(cx));
+    }
+
+    fn press(cx: &mut TestAppContext, handle: AnyWindowHandle, key: &str) {
+        act(cx, handle, |window, cx| window.press(key, cx));
+        act(cx, handle, |window, cx| window.render_frame(cx));
+    }
+
+    fn selected(cx: &mut TestAppContext, view: &Entity<FilesView>) -> Option<String> {
+        view.read_with(cx, |view, cx| view.items.read(cx).selected_item().map(|item| item.id.to_string()))
+    }
+
+    fn focused_filter(cx: &mut TestAppContext, handle: AnyWindowHandle, view: &Entity<FilesView>) -> bool {
+        act(cx, handle, |window, cx| view.read(cx).filter.read(cx).focus_handle(cx).is_focused(window))
+    }
+
+    fn focused_editor(cx: &mut TestAppContext, handle: AnyWindowHandle, view: &Entity<FilesView>) -> bool {
+        act(cx, handle, |window, cx| view.read(cx).open_file().is_some_and(|open| open.state.focus_handle(cx).is_focused(window)))
     }
 
     #[gpui_kit::test]
@@ -1294,5 +1368,73 @@ mod tests {
         assert_eq!(menu(cx, Point::new(px(100.), px(500.))), [1, 1, 0, 0]);
         let row = act(cx, handle, |window, _| window.find_by_label("a.txt").bounds().center());
         assert_eq!(menu(cx, row), [1, 1, 1, 1], "one menu, not the root's too");
+    }
+
+    #[gpui_kit::test]
+    fn arrows_and_enter_in_the_field_open_a_file_and_esc_comes_back(cx: &mut TestAppContext) {
+        let root = root(&[("src/main.rs", "fn main() {}\n"), ("a.txt", "one\n")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        type_filter(cx, handle, &view, "");
+        press(cx, handle, "down");
+        assert_eq!(selected(cx, &view).as_deref(), Some("src"));
+        press(cx, handle, "enter");
+        assert_eq!(rows(cx, &view), [(0, "src".into()), (1, "main.rs".into()), (0, "a.txt".into())], "Enter opens the folder");
+        press(cx, handle, "down");
+        press(cx, handle, "enter");
+        assert_eq!(open_path(cx, &view).as_deref(), Some("src/main.rs"));
+        assert!(focused_editor(cx, handle, &view));
+        press(cx, handle, "escape");
+        assert!(focused_filter(cx, handle, &view));
+        assert_eq!(selected(cx, &view).as_deref(), Some("src/main.rs"));
+    }
+
+    #[gpui_kit::test]
+    fn a_new_filter_selects_the_best_match_and_arrows_stop_at_the_ends(cx: &mut TestAppContext) {
+        let root = root(&[("src/main.rs", ""), ("Makefile", "")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        type_filter(cx, handle, &view, "Makefile");
+        assert_eq!(selected(cx, &view).as_deref(), Some("Makefile"));
+        press(cx, handle, "down");
+        press(cx, handle, "down");
+        assert_eq!(selected(cx, &view).as_deref(), Some("Makefile"), "the last row stays selected");
+        assert_eq!(view.read_with(cx, |view, cx| view.filter.read(cx).value().to_string()), "Makefile", "the field keeps its text");
+    }
+
+    #[gpui_kit::test]
+    fn arrows_with_nothing_to_select_do_nothing(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", "")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        type_filter(cx, handle, &view, "zzz");
+        press(cx, handle, "down");
+        press(cx, handle, "enter");
+        assert_eq!(open_path(cx, &view), None);
+    }
+
+    #[gpui_kit::test]
+    fn esc_in_the_editor_closes_its_find_bar_first(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", "one\n")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        type_filter(cx, handle, &view, "a.txt");
+        press(cx, handle, "enter");
+        act(cx, handle, |window, cx| window.dispatch_action(Box::new(crate::keys::FindInFile), cx));
+        press(cx, handle, "escape");
+        assert!(!focused_filter(cx, handle, &view));
+        press(cx, handle, "escape");
+        assert!(focused_filter(cx, handle, &view));
+    }
+
+    #[gpui_kit::test]
+    fn enter_on_a_folder_in_the_filtered_tree_folds_it(cx: &mut TestAppContext) {
+        let root = root(&[("src/main.rs", ""), ("src/lib.rs", "")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        type_filter(cx, handle, &view, "rs");
+        press(cx, handle, "up");
+        press(cx, handle, "up");
+        assert_eq!(selected(cx, &view).as_deref(), Some("src"));
+        press(cx, handle, "enter");
+        assert_eq!(rows(cx, &view), [(0, "src".into())]);
+        assert_eq!(selected(cx, &view).as_deref(), Some("src"));
+        press(cx, handle, "enter");
+        assert_eq!(rows(cx, &view).len(), 3);
     }
 }
