@@ -1166,6 +1166,27 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn enter_on_a_folder_row_folds_it(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        std::fs::create_dir(repo.join("src")).unwrap();
+        std::fs::write(repo.join("src/e.txt"), "e\n").unwrap();
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        with_tree(cx, handle, &view);
+        act(cx, handle, |window, cx| {
+            let row = window.within("entries").find_all(2usize)[0].bounds().center();
+            window.drag(row, row, cx);
+        });
+        press(cx, handle, "up");
+        assert_eq!(view.read_with(cx, |view, cx| view.items.read(cx).selected_item().map(|item| item.id.to_string())).as_deref(), Some("src"));
+        let shown = |cx: &mut TestAppContext| view.read_with(cx, |view, cx| view.items.read(cx).index_of(&"src/e.txt".into()).is_some());
+        press(cx, handle, "enter");
+        assert!(!shown(cx));
+        assert!(tree_focused(cx, handle));
+        press(cx, handle, "enter");
+        assert!(shown(cx));
+    }
+
+    #[gpui_kit::test]
     fn shift_arrows_and_enter_comment_on_lines(cx: &mut TestAppContext) {
         let repo = repo(true);
         let (handle, _, view, sent) = open(cx, &[&repo]);

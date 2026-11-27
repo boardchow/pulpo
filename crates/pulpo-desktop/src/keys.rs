@@ -1,3 +1,4 @@
+use gpui_kit::base::actions::Confirm;
 use gpui_kit::{Action, App, KeyBinding, Menu, MenuItem, NoAction, actions};
 
 use crate::model::Model;
@@ -34,6 +35,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-f", FindInFile, Some("Files")),
         KeyBinding::new("up", SelectPrevious, Some("FilesFilter > Input")),
         KeyBinding::new("down", SelectNext, Some("FilesFilter > Input")),
+        KeyBinding::new("enter", Confirm { secondary: false }, Some("ChangesTree > Tree")),
         KeyBinding::new("enter", FocusDiff, Some("ChangesTree > Tree")),
         KeyBinding::new("escape", FocusTree, Some("Changes > Diff")),
         KeyBinding::new("enter", CommentLines, Some("Changes > Diff")),
