@@ -1,4 +1,5 @@
 use std::collections::{HashMap, HashSet};
+use std::ops::Range;
 use std::path::Path;
 use std::sync::Arc;
 use std::time::Instant;
@@ -43,6 +44,7 @@ pub struct ChatView {
     scroller: Entity<MessageScrollerState>,
     rows: Vec<Row>,
     open: HashSet<usize>,
+    groups: HashSet<usize>,
     seen: Option<u64>,
     busy_since: HashMap<u64, Instant>,
     composer: Option<Entity<Composer>>,
@@ -62,7 +64,7 @@ impl ChatView {
             cx.subscribe(&model, |this, _, change: &Change, cx| this.apply(*change, cx)),
         ];
         let scroller = cx.new(|cx| MessageScrollerState::new(0, cx));
-        let mut this = Self { model, scroller, rows: vec![], open: HashSet::new(), seen: None, busy_since: HashMap::new(), composer: None, _subscriptions };
+        let mut this = Self { model, scroller, rows: vec![], open: HashSet::new(), groups: HashSet::new(), seen: None, busy_since: HashMap::new(), composer: None, _subscriptions };
         this.apply(Change::Reset, cx);
         this
     }
@@ -96,6 +98,10 @@ impl ChatView {
                 let row = row(item.as_ref(), cx);
                 self.rows.push(row);
                 self.scroller.update(cx, |s, cx| s.append(1, cx));
+                let items = self.items(cx);
+                if let Some(run) = run(items, items.len().saturating_sub(1)) {
+                    self.scroller.update(cx, |s, cx| s.remeasure_items(run, cx));
+                }
             }
             Change::Updated(ix) => {
                 let markdown = match self.items(cx).get(ix) {
@@ -111,6 +117,7 @@ impl ChatView {
                 let items = self.items(cx).to_vec();
                 self.rows = items.iter().map(|item| row(Some(item), cx)).collect();
                 self.open.clear();
+                self.groups.clear();
                 let count = self.rows.len();
                 self.scroller.update(cx, |s, cx| s.reset(count, cx));
             }
@@ -118,14 +125,14 @@ impl ChatView {
         cx.notify();
     }
 
-    fn toggle(this: &Entity<Self>, ix: usize) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
+    fn toggle(this: &Entity<Self>, rows: Range<usize>, set: fn(&mut Self) -> &mut HashSet<usize>) -> impl Fn(&ClickEvent, &mut Window, &mut App) + 'static {
         let this = this.clone();
         move |_, _, cx| {
             this.update(cx, |view, cx| {
-                if !view.open.remove(&ix) {
-                    view.open.insert(ix);
+                if !set(view).remove(&rows.start) {
+                    set(view).insert(rows.start);
                 }
-                view.scroller.update(cx, |s, cx| s.remeasure_items(ix..ix + 1, cx));
+                view.scroller.update(cx, |s, cx| s.remeasure_items(rows.clone(), cx));
                 cx.notify();
             })
         }
@@ -133,10 +140,30 @@ impl ChatView {
 
     fn item(&self, this: &Entity<Self>, ix: usize, cx: &App) -> AnyElement {
         let m = self.model.read(cx);
-        let Some((workspace, item)) = m.transcript.as_ref().and_then(|(w, t)| Some((*w, t.items.get(ix)?))) else { return div().into_any_element() };
+        let Some((workspace, items)) = m.transcript.as_ref().map(|(w, t)| (*w, &t.items)) else { return div().into_any_element() };
+        let Some(item) = items.get(ix) else { return div().into_any_element() };
         let theme = cx.theme();
         let (muted, border) = (theme.muted_foreground, theme.border);
         let open = self.open.contains(&ix);
+        let run = run(items, ix);
+        let expanded = run.as_ref().is_none_or(|run| self.groups.contains(&run.start));
+        if run.as_ref().is_some_and(|run| run.start < ix) && !expanded {
+            return div().into_any_element();
+        }
+        let header = run.filter(|run| run.start == ix).map(|run| {
+            let summary = summary(&items[run.clone()]);
+            h_flex()
+                .id(SharedString::from(format!("tools-{ix}")))
+                .test_support()
+                .aria_label(summary.clone())
+                .aria_expanded(expanded)
+                .gap_1()
+                .text_color(muted)
+                .cursor_pointer()
+                .on_click(Self::toggle(this, run, |view| &mut view.groups))
+                .child(Icon::new(if expanded { IconName::ChevronDown } else { IconName::ChevronRight }).size(theme::icon_size()))
+                .child(summary)
+        });
         let card = || v_flex().rounded(px(8.)).border_1().border_color(border).bg(theme.popover).overflow_hidden();
         let note = skipped_note(m.skipped).filter(|_| ix == 0).map(|note| div().id("skipped").test_support().aria_label(note.clone()).text_color(muted).child(note));
         let element = match item {
@@ -175,7 +202,7 @@ impl ChatView {
                         .aria_expanded(open)
                         .gap_1()
                         .cursor_pointer()
-                        .on_click(Self::toggle(this, ix))
+                        .on_click(Self::toggle(this, ix..ix + 1, |view| &mut view.open))
                         .child(Icon::new(if open { IconName::ChevronDown } else { IconName::ChevronRight }).size(theme::icon_size()))
                         .child("Thinking"),
                 )
@@ -198,7 +225,7 @@ impl ChatView {
                             .px_3()
                             .gap_2()
                             .cursor_pointer()
-                            .on_click(Self::toggle(this, ix))
+                            .on_click(Self::toggle(this, ix..ix + 1, |view| &mut view.open))
                             .child(kind_icon(*kind).size(theme::icon_size()).text_color(muted))
                             .child(div().flex_1().min_w_0().overflow_hidden().whitespace_nowrap().text_ellipsis().child(title.clone()))
                             .child(status),
@@ -262,8 +289,42 @@ impl ChatView {
                 None => return div().into_any_element(),
             },
         };
-        column(v_flex().gap_4().children(note).child(element)).id(SharedString::from(format!("chat-item-{ix}"))).pb_4().into_any_element()
+        column(v_flex().gap_4().children(note).children(header).when(expanded, |el| el.child(element))).id(SharedString::from(format!("chat-item-{ix}"))).pb_4().into_any_element()
     }
+}
+
+/// The tool calls and thoughts in a row around `ix`, when they hold more than one tool call.
+fn run(items: &[Item], ix: usize) -> Option<Range<usize>> {
+    let step = |item: &Item| matches!(item, Item::Tool { .. } | Item::Thought { .. });
+    if !step(items.get(ix)?) {
+        return None;
+    }
+    let start = items[..ix].iter().rposition(|item| !step(item)).map_or(0, |at| at + 1);
+    let end = items[ix..].iter().position(|item| !step(item)).map_or(items.len(), |at| ix + at);
+    (items[start..end].iter().filter(|item| matches!(item, Item::Tool { .. })).count() > 1).then_some(start..end)
+}
+
+fn summary(items: &[Item]) -> String {
+    let mut counts: Vec<(&str, &str, usize)> = vec![];
+    for item in items {
+        let Item::Tool { kind, .. } = item else { continue };
+        let (verb, noun) = match kind {
+            acp::ToolKind::Read => ("read", "file"),
+            acp::ToolKind::Edit => ("edited", "file"),
+            acp::ToolKind::Delete => ("deleted", "file"),
+            acp::ToolKind::Move => ("moved", "file"),
+            acp::ToolKind::Search => ("searched", "pattern"),
+            acp::ToolKind::Execute => ("ran", "command"),
+            acp::ToolKind::Fetch => ("fetched", "page"),
+            _ => ("used", "tool"),
+        };
+        match counts.iter_mut().find(|(v, n, _)| (*v, *n) == (verb, noun)) {
+            Some((_, _, count)) => *count += 1,
+            None => counts.push((verb, noun, 1)),
+        }
+    }
+    let text = counts.iter().map(|(verb, noun, n)| format!("{verb} {n} {noun}{}", if *n == 1 { "" } else { "s" })).collect::<Vec<_>>().join(", ");
+    text[..1].to_uppercase() + &text[1..]
 }
 
 fn skipped_note(skipped: usize) -> Option<String> {
@@ -653,6 +714,31 @@ mod tests {
         assert_eq!(activity(&[user.clone(), tool("Edit spec.md", acp::ToolCallStatus::Pending)]), "Editing files");
         assert_eq!(activity(&[user.clone(), tool("Run ls", acp::ToolCallStatus::Completed), Item::Thought { text: "hm".into() }]), "Thinking");
         assert_eq!(activity(&[user, tool("Run ls", acp::ToolCallStatus::Completed), Item::Agent { markdown: "x".into() }]), "Writing");
+    }
+
+    #[test]
+    fn groups_tool_calls_in_a_row() {
+        let tool = |kind| Item::Tool { id: String::new(), title: String::new(), kind, status: acp::ToolCallStatus::Completed, content: vec![] };
+        let (user, thought) = (Item::User { text: "go".into(), images: vec![], files: vec![] }, Item::Thought { text: "hm".into() });
+        let items = [user.clone(), tool(acp::ToolKind::Execute), thought, tool(acp::ToolKind::Read), tool(acp::ToolKind::Execute), user, tool(acp::ToolKind::Execute)];
+        assert_eq!((run(&items, 0), run(&items, 3), run(&items, 6)), (None, Some(1..5), None), "a lone tool call stays as it is");
+        assert_eq!(summary(&items[1..5]), "Ran 2 commands, read 1 file");
+    }
+
+    #[gpui_kit::test]
+    fn folds_tool_calls_in_a_row_into_one_line(cx: &mut TestAppContext) {
+        let (handle, _, model, _) = open(cx, vec![chat(1, ChatStatus::Quiet)]);
+        let call = |id: &str| Entry::Update { update: serde_json::from_value(json!({"sessionUpdate": "tool_call", "toolCallId": id, "title": id, "kind": "execute", "status": "completed"})).unwrap() };
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![prompt("go"), call("ls"), call("pwd")], skipped: 0 });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("tools-1").label(), Some("Ran 2 commands"));
+            assert!(window.try_find("tool-1").is_none() && window.try_find("tool-2").is_none());
+            window.click("tools-1", cx);
+            window.render_frame(cx);
+            assert!(window.try_find("tool-1").is_some() && window.try_find("tool-2").is_some());
+        })
+        .unwrap();
     }
 
     #[test]
