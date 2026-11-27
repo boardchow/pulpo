@@ -66,8 +66,8 @@ fn cap(patch: &str) -> String {
 
 type Side = Vec<(usize, String)>;
 
-fn sides(patch: &str, wanted: impl Fn(&str) -> bool) -> HashMap<String, [Side; 2]> {
-    let mut files: HashMap<String, [Side; 2]> = HashMap::new();
+/// Each line of the wanted files in patch order: its path, its mark (`+`, `-` or ` `), its [new, old] numbers and its text.
+fn walk(patch: &str, wanted: impl Fn(&str) -> bool, mut visit: impl FnMut(&str, char, [usize; 2], &str)) {
     let (mut path, mut at, mut in_hunk) = (String::new(), [1, 1], false);
     for line in patch.lines() {
         if line.starts_with("diff --git ") {
@@ -75,9 +75,7 @@ fn sides(patch: &str, wanted: impl Fn(&str) -> bool) -> HashMap<String, [Side; 2
             if let Some(rest) = line.strip_prefix("diff --git a/") {
                 // No renames, so both names are the same.
                 path = rest[..rest.len().saturating_sub(3) / 2].to_string();
-                if wanted(&path) {
-                    files.entry(path.clone()).or_default();
-                } else {
+                if !wanted(&path) {
                     path.clear();
                 }
             }
@@ -86,27 +84,43 @@ fn sides(patch: &str, wanted: impl Fn(&str) -> bool) -> HashMap<String, [Side; 2
             at = [header.split('+').nth(1).map_or(1, start), start(header)];
             in_hunk = true;
         } else if in_hunk {
-            let [new, old] = files.get_mut(&path).expect("made with the header");
-            let text = line.get(1..).unwrap_or_default().to_string();
-            match line.chars().next() {
-                Some('+') => {
-                    new.push((at[0], text));
-                    at[0] += 1;
-                }
-                Some('-') => {
-                    old.push((at[1], text));
-                    at[1] += 1;
-                }
-                Some('\\') => {}
-                _ => {
-                    new.push((at[0], text.clone()));
-                    old.push((at[1], text));
-                    at = [at[0] + 1, at[1] + 1];
-                }
+            let mark = line.chars().next().unwrap_or(' ');
+            if mark == '\\' {
+                continue;
+            }
+            visit(&path, mark, at, line.get(1..).unwrap_or_default());
+            match mark {
+                '+' => at[0] += 1,
+                '-' => at[1] += 1,
+                _ => at = [at[0] + 1, at[1] + 1],
             }
         }
     }
+}
+
+fn sides(patch: &str, wanted: impl Fn(&str) -> bool) -> HashMap<String, [Side; 2]> {
+    let mut files: HashMap<String, [Side; 2]> = HashMap::new();
+    walk(patch, wanted, |path, mark, [new, old], text| {
+        let [new_side, old_side] = files.entry(path.to_string()).or_default();
+        if mark != '-' {
+            new_side.push((new, text.to_string()));
+        }
+        if mark != '+' {
+            old_side.push((old, text.to_string()));
+        }
+    });
     files
+}
+
+/// The new side's line that follows deleted line `old` of `path`.
+pub fn new_line_after(patch: &str, path: &str, old: usize) -> Option<usize> {
+    let mut found = None;
+    walk(patch, |p| p == path, |_, mark, [new, at], _| {
+        if mark == '-' && at == old && found.is_none() {
+            found = Some(new);
+        }
+    });
+    found
 }
 
 pub fn follow(comments: &mut [Comment], patch: &str) -> bool {
@@ -281,6 +295,15 @@ mod tests {
         assert!(follow(&mut comments, MOVED));
         assert_eq!((comments[0].first, comments[0].last, comments[0].outdated), (5, 6, false));
         assert!(!follow(&mut comments, MOVED));
+    }
+
+    #[test]
+    fn a_deleted_line_maps_to_the_new_line_after_it() {
+        let patch = "diff --git a/b.rs b/b.rs\n--- a/b.rs\n+++ b/b.rs\n@@ -1,1 +1,1 @@\n-z\n+z\ndiff --git a/a.rs b/a.rs\n--- a/a.rs\n+++ b/a.rs\n@@ -1,4 +1,4 @@\n one\n-two\n-three\n+deux\n+trois\n four\n";
+        assert_eq!(new_line_after(patch, "a.rs", 2), Some(2));
+        assert_eq!(new_line_after(patch, "a.rs", 3), Some(2));
+        assert_eq!(new_line_after(patch, "a.rs", 1), None, "line 1 was kept, not deleted");
+        assert_eq!(new_line_after(patch, "c.rs", 1), None);
     }
 
     #[test]

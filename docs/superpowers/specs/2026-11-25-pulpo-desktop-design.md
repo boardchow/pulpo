@@ -383,14 +383,18 @@ Claude Desktop's model.
 - Shows what the workspace's branch changed: against the merge-base with origin's default branch (Pulpo's
   `review::base`), plus uncommitted and untracked files. On the default branch itself, uncommitted changes
   only.
-- One scroll: each file as a header (path, +/− counts, collapse toggle) followed by its diff, unified, with
-  context lines and folded unchanged runs that expand on click. Syntax highlighted.
-- A file tree, hidden by default, toggled from the panel's header; clicking a file scrolls to it.
-- **Comments**: click a line (or drag across lines) to write a comment under it. Comments are drafts kept per
-  workspace while the server runs. When a file changes, a comment moves to where its lines went, or is marked
-  outdated.
-- **"Send N comments"** puts one message in the composer: each comment with its file, line numbers and the
-  quoted lines. The owner presses Enter. This matches Pulpo, where comments are pasted for the owner to send.
+- One scroll: each file as a header (path, +/− counts in green and red, collapse toggle) followed by its diff,
+  unified, with context lines and folded unchanged runs that expand on click. Syntax highlighted. Long lines
+  wrap; nothing scrolls sideways.
+- A file tree, hidden by default, toggled from the panel's header or ⌘⇧B; clicking a file scrolls to it. The
+  expanded panel always shows it, without the toggle. It marks the file being looked at.
+- **Comments**: click a line (or drag across line numbers) to write a comment under it. Comments are drafts
+  kept per workspace while the server runs. When a file changes, a comment moves to where its lines went, or
+  is marked outdated.
+- **Comments go straight to the prompt**, as Claude Desktop does: each saved comment shows as a card in the
+  composer and stays in the diff, labeled "Lines 33–35 · Added to prompt". Removing it from either place
+  removes it from both. Sending the message puts the comments first (each with its file, line numbers and the
+  quoted lines), then the typed text, and clears them.
 - Refreshes live as the agent edits. The build polls git every 2 s instead of watching files, and parses the
   patch again only when it changed. *(Built that way.)*
 - The counter on the tab is the number of changed files.
@@ -400,12 +404,13 @@ What the build decided:
 - Comments live in the server, per workspace, and survive app restarts and upgrades (not a server restart).
   The app keeps no copy: it sends the whole list on each change and shows what the server sends back.
   A draft being written stays with its workspace.
-- The Send bar shows whenever the workspace has comments, even when no changes are left, so an outdated
-  comment can still be sent. Sending clears the list.
 - The diff is gpui-kit's `Diff`. Added and removed lines use its success and danger tint, about one step off
   Pulpo's own added and removed colors.
 - A refresh keeps the line under the pointer in view instead of the exact scroll offset, since `DiffState`
-  does not expose its offset.
+  does not expose its offset. For the same reason the tree marks the file under the pointer (or the last one
+  picked in the tree), not the one at the top of the scroll.
+- A drag from deleted into added lines comments on the added side, from the line that replaced the first
+  deleted one.
 - The file tree folds a folder that holds only one folder into one row, as Pulpo's TUI does. Its state is
   saved in the layout like the panel's.
 

@@ -8,9 +8,9 @@ use gpui_kit::{Action, AnyElement, AnyView, App, AppContext as _, Context, Eleme
 use pulpo_server::proto::{TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
-use crate::changes_view::{ChangesEvent, ChangesView};
+use crate::changes_view::ChangesView;
 use crate::chat_view::{ChatView, RunCommand};
-use crate::keys::{CloseTerminal, ExpandPanel, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ToggleSetupLog};
+use crate::keys::{CloseTerminal, ExpandPanel, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, ToggleChangedFiles, TogglePanel, ToggleSetupLog};
 use crate::layout::{self, Layout, Panel};
 use crate::model::Model;
 use crate::new_workspace;
@@ -169,14 +169,25 @@ impl Shell {
         self.layout.panel = panel;
         layout::save(&self.layout);
         self.sync(cx);
+        self.show_tree(cx);
         cx.notify();
     }
 
     fn toggle_tree(&mut self, cx: &mut Context<Self>) {
+        if self.layout.panel == Panel::Expanded {
+            return;
+        }
         self.layout.tree = !self.layout.tree;
         layout::save(&self.layout);
+        self.show_tree(cx);
+        cx.notify();
+    }
+
+    /// The expanded panel has room for the tree, so it always shows there.
+    fn show_tree(&self, cx: &mut App) {
+        let shown = self.layout.tree || self.layout.panel == Panel::Expanded;
         if let Some(changes) = &self.changes {
-            changes.update(cx, |changes, cx| changes.set_tree(self.layout.tree, cx));
+            changes.update(cx, |changes, cx| changes.set_tree(shown, cx));
         }
     }
 
@@ -334,15 +345,9 @@ impl Render for Shell {
             Some(changes) => changes.clone(),
             None => {
                 let changes = cx.new(|cx| ChangesView::new(model, window, cx));
-                changes.update(cx, |changes, cx| changes.set_tree(self.layout.tree, cx));
-                cx.subscribe_in(&changes, window, |this, _, ChangesEvent::Send(workspace, text), window, cx| {
-                    if this.layout.panel == Panel::Expanded {
-                        this.set_panel(Panel::Shown, cx);
-                    }
-                    this.chat.update(cx, |chat, cx| chat.append_to_composer(*workspace, text, window, cx));
-                })
-                .detach();
-                self.changes.insert(changes).clone()
+                self.changes = Some(changes.clone());
+                self.show_tree(cx);
+                changes
             }
         };
         let changed = changes.read(cx).files();
@@ -556,7 +561,7 @@ impl Render for Shell {
                         h_flex()
                             .absolute()
                             .inset_0()
-                            .right(if self.tab == 0 { PANEL_BUTTONS_WITH_TREE } else { PANEL_BUTTONS })
+                            .right(if self.tab == 0 && !expanded { PANEL_BUTTONS_WITH_TREE } else { PANEL_BUTTONS })
                             .gap_0p5()
                             .child(h_flex().id("panel-tabs").test_support().min_w_0().overflow_x_scroll().track_scroll(&self.tab_scroll).gap_0p5().children(fixed).children(terminal_tabs))
                             .child(crate::theme::icon_button("new-terminal", Icon::new(IconName::Plus).text_color(muted)).flex_shrink_0().tooltip_with_action("New terminal", &NewTerminal, None).on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
@@ -568,10 +573,10 @@ impl Render for Shell {
                             .bottom_0()
                             .right_0()
                             .gap_0p5()
-                            .when(self.tab == 0, |row| {
+                            .when(self.tab == 0 && !expanded, |row| {
                                 row.child(
                                     crate::theme::icon_button("toggle-tree", Icon::new(LucideIcon::ListTree).text_color(if self.layout.tree { theme.foreground } else { muted }))
-                                        .tooltip("Show changed files")
+                                        .tooltip_with_action(if self.layout.tree { "Hide changed files" } else { "Show changed files" }, &ToggleChangedFiles, None)
                                         .on_click(cx.listener(|this, _, _, cx| this.toggle_tree(cx))),
                                 )
                             })
@@ -630,6 +635,7 @@ impl Render for Shell {
             .on_action(cx.listener(|this, _: &TogglePanel, _, cx| this.set_panel(if this.layout.panel == Panel::Hidden { Panel::Shown } else { Panel::Hidden }, cx)))
             .on_action(cx.listener(|this, _: &ExpandPanel, window, cx| this.toggle_expanded(window, cx)))
             .on_action(cx.listener(|this, _: &ToggleSetupLog, _, cx| this.toggle_setup_log(cx)))
+            .on_action(cx.listener(|this, _: &ToggleChangedFiles, _, cx| this.toggle_tree(cx)))
             .on_action(cx.listener(|this, _: &FocusComposer, window, cx| {
                 if this.log.is_none() && this.form.is_none() {
                     if this.layout.panel == Panel::Expanded {
@@ -894,6 +900,20 @@ mod tests {
         assert!(shell.read_with(cx, |shell, cx| shell.changes.as_ref().unwrap().read(cx).tree));
         click(cx, "toggle-tree");
         assert!(!layout::load().tree);
+        cx.update(crate::keys::bind);
+        let shows = |cx: &mut TestAppContext| shell.read_with(cx, |shell, cx| shell.changes.as_ref().unwrap().read(cx).tree);
+        cx.update_window(handle, |_, window, cx| window.press("cmd-shift-b", cx)).unwrap();
+        assert!(shows(cx), "the shortcut toggles it too");
+        cx.update_window(handle, |_, window, cx| window.press("cmd-shift-b", cx)).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            window.press("cmd-shift-e", cx);
+            window.render_frame(cx);
+        })
+        .unwrap();
+        assert!(shows(cx), "the expanded panel always shows the tree");
+        assert!(cx.update_window(handle, |_, window, _| window.try_find("toggle-tree").is_none()).unwrap());
+        cx.update_window(handle, |_, window, cx| window.press("cmd-shift-e", cx)).unwrap();
+        assert!(!shows(cx), "and gives it back to the toggle once restored");
     }
 
     #[gpui_kit::test]
@@ -1054,59 +1074,5 @@ mod tests {
     fn the_setup_log_button_needs_a_setup_log(cx: &mut TestAppContext) {
         let (handle, _) = open(cx, |_| Phase::Ready, None);
         assert_eq!(shown(cx, handle), (None, None));
-    }
-
-    #[gpui_kit::test]
-    fn send_puts_the_comments_in_the_composer_and_clears_them(cx: &mut TestAppContext) {
-        pulpo_server::paths::use_test_root(&layout::scratch("shell-send"));
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::theme::apply(cx);
-        });
-        let repo = crate::changes_view::tests::repo(true);
-        let comment = |id, first, text: &str| pulpo_server::changes::Comment { id, path: "a.txt".into(), deleted: false, first, last: first, text: text.into(), code: vec!["x".into()], outdated: false };
-        let list = vec![comment(1, 2, "Rename this"), comment(2, 3, "And this")];
-        let (link, sent) = pulpo_server::client::recorder();
-        let chat = pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status: pulpo_server::proto::ChatStatus::Quiet, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None };
-        let model = cx.update(|cx| {
-            cx.new(|_| Model { workspaces: vec![crate::model::tests::ws(1, repo.to_str().unwrap())], current: Some(1), link: Some(link), connected: true, chats: vec![chat], comments: [(1, list.clone())].into(), ..Default::default() })
-        });
-        let (handle, shell) = cx.update(|cx| {
-            let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) })), ..Default::default() };
-            let model = model.clone();
-            gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| Shell::new(model, cx))).unwrap()
-        });
-        cx.run_until_parked();
-        let has_send = |cx: &mut TestAppContext, read_only: bool| {
-            cx.update(|cx| model.update(cx, |m, _| m.chats[0].read_only = read_only));
-            cx.update_window(handle, |_, window, cx| {
-                window.refresh();
-                window.render_frame(cx);
-                window.try_find("send-comments").is_some()
-            })
-            .unwrap()
-        };
-        assert!(!has_send(cx, true), "a chat that takes no message gets no Send");
-        assert!(has_send(cx, false));
-        cx.update_window(handle, |_, window, cx| {
-            shell.update(cx, |shell, cx| shell.set_panel(Panel::Expanded, cx));
-            window.render_frame(cx);
-            window.click("send-comments", cx);
-            window.render_frame(cx);
-        })
-        .unwrap();
-        cx.run_until_parked();
-        assert_eq!(shell.read_with(cx, |shell, _| shell.layout.panel), Panel::Shown, "the chat shows the composer it fills");
-        let composer = shell.read_with(cx, |shell, cx| shell.chat.read(cx).composer.clone().unwrap());
-        assert_eq!(composer.read_with(cx, |c, cx| c.text(cx)), pulpo_server::changes::message(&list));
-        let sent = sent.lock().unwrap().clone();
-        assert!(sent.contains(&pulpo_server::proto::ToServer::Comments { workspace: 1, list: vec![] }));
-        assert!(!sent.iter().any(|m| matches!(m, pulpo_server::proto::ToServer::Prompt { .. })));
-        cx.update_window(handle, |_, window, cx| {
-            model.update(cx, |m, cx| m.apply(pulpo_server::client::Event::Message(pulpo_server::proto::ToClient::Comments { workspace: 1, list: vec![] }), window, cx));
-            window.render_frame(cx);
-        })
-        .unwrap();
-        assert!(cx.update_window(handle, |_, window, _| window.try_find("send-comments").is_none()).unwrap());
     }
 }

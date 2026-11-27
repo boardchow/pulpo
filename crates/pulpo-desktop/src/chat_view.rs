@@ -45,7 +45,7 @@ pub struct ChatView {
     open: HashSet<usize>,
     seen: Option<u64>,
     busy_since: HashMap<u64, Instant>,
-    pub(crate) composer: Option<Entity<Composer>>,
+    composer: Option<Entity<Composer>>,
     _subscriptions: [Subscription; 2],
 }
 
@@ -77,10 +77,6 @@ impl ChatView {
 
     pub fn focus_composer(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.composer(window, cx).update(cx, |composer, cx| composer.focus(window, cx));
-    }
-
-    pub fn append_to_composer(&mut self, workspace: u64, text: &str, window: &mut Window, cx: &mut Context<Self>) {
-        self.composer(window, cx).update(cx, |composer, cx| composer.append(workspace, text, &[], &[], window, cx));
     }
 
     fn composer(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Entity<Composer> {

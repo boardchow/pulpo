@@ -2,7 +2,8 @@ use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use gpui_kit::component::attachment::{Attachment, AttachmentContent, AttachmentGroup, AttachmentMedia, AttachmentTitle};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::attachment::{Attachment, AttachmentContent, AttachmentDescription, AttachmentGroup, AttachmentMedia, AttachmentTitle};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::input::{Enter, InlineToken, InlineTokenContext, InputContent, InputEvent, MoveDown, MoveUp, Textarea, TextareaState};
@@ -17,6 +18,7 @@ use gpui_kit::{
 };
 use pulpo_server::acp;
 use pulpo_server::proto::{ChatInfo, ChatStatus, ToClient, ToServer};
+use pulpo_server::changes::{self, Comment};
 use pulpo_server::transcript;
 
 use crate::keys::{FocusComposer, Stop};
@@ -116,7 +118,7 @@ impl Composer {
         Self { model, input, shown: None, draft: Draft::default(), drafts: HashMap::new(), pickers: vec![], _subscriptions }
     }
 
-    pub fn append(&mut self, workspace: u64, text: &str, files: &[PathBuf], images: &[transcript::Image], window: &mut Window, cx: &mut Context<Self>) {
+    fn append(&mut self, workspace: u64, text: &str, files: &[PathBuf], images: &[transcript::Image], window: &mut Window, cx: &mut Context<Self>) {
         let shown = self.shown == Some(workspace);
         let draft = if shown { &mut self.draft } else { self.drafts.entry(workspace).or_default() };
         for file in files {
@@ -137,11 +139,6 @@ impl Composer {
             draft.text = Some(appended(draft.text.take().unwrap_or_else(|| "".into()), text));
         }
         cx.notify();
-    }
-
-    #[cfg(test)]
-    pub(crate) fn text(&self, cx: &App) -> String {
-        self.input.read(cx).value().to_string()
     }
 
     pub fn focus(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -176,16 +173,31 @@ impl Composer {
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value();
+        let comments = self.comments(cx).to_vec();
         let draft = &mut self.draft;
-        if text.trim().is_empty() && draft.files.is_empty() && draft.images.is_empty() {
+        if text.trim().is_empty() && draft.files.is_empty() && draft.images.is_empty() && comments.is_empty() {
             return;
         }
         let m = self.model.read(cx);
         let Some(workspace) = m.current_chat().map(|c| c.workspace).filter(|ws| self.shown == Some(*ws) && m.link.is_some()) else { return };
         let images = draft.images.drain(..).map(|image| transcript::Image { mime: image.format.mime_type().into(), data: transcript::base64(&image.bytes) }).collect();
-        m.send(&ToServer::Prompt { workspace, text: text.trim_end().into(), images, files: std::mem::take(&mut draft.files) });
+        let text = [changes::message(&comments), text.trim_end().to_string()].into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
+        m.send(&ToServer::Prompt { workspace, text, images, files: std::mem::take(&mut draft.files) });
+        if !comments.is_empty() {
+            m.send(&ToServer::Comments { workspace, list: vec![] });
+        }
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
+    }
+
+    fn remove_comment(&self, id: u64, cx: &App) {
+        if let Some(workspace) = self.shown {
+            self.model.read(cx).send(&ToServer::Comments { workspace, list: self.comments(cx).iter().filter(|c| c.id != id).cloned().collect() });
+        }
+    }
+
+    fn comments<'a>(&self, cx: &'a App) -> &'a [Comment] {
+        self.shown.and_then(|ws| self.model.read(cx).comments.get(&ws)).map_or(&[], Vec::as_slice)
     }
 
     fn complete(&mut self, cx: &mut Context<Self>) {
@@ -359,7 +371,16 @@ impl Composer {
                 }))
                 .into_any_element()
         });
-        files.chain(images).collect()
+        let comments = self.comments(cx).iter().map(|comment| {
+            let id = comment.id;
+            let lines = if comment.first == comment.last { format!("{}:{}", comment.path, comment.first) } else { format!("{}:{}-{}", comment.path, comment.first, comment.last) };
+            chip(format!("comment-{id}"))
+                .media(AttachmentMedia::new().child(Icon::new(LucideIcon::MessageSquare).size(theme::icon_size())))
+                .content(AttachmentContent::new().title(AttachmentTitle::new(comment.text.clone())).description(AttachmentDescription::new(lines)))
+                .on_remove(cx.listener(move |this, _, _, cx| this.remove_comment(id, cx)))
+                .into_any_element()
+        });
+        comments.chain(files).chain(images).collect()
     }
 }
 
@@ -789,15 +810,33 @@ mod tests {
     }
 
     fn text(cx: &mut TestAppContext, composer: &Entity<Composer>) -> String {
-        composer.read_with(cx, |c, cx| c.text(cx))
+        composer.read_with(cx, |c, cx| c.input.read(cx).value().to_string())
     }
 
     #[gpui_kit::test]
-    fn appending_to_a_draft_keeps_what_was_typed(cx: &mut TestAppContext) {
-        let (handle, composer, _) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
-        type_in(cx, handle, "Also:");
-        cx.update_window(handle, |_, window, cx| composer.update(cx, |c, cx| c.append(1, "a.txt:2\nRename", &[], &[], window, cx))).unwrap();
-        assert_eq!(text(cx, &composer), "Also:\na.txt:2\nRename");
+    fn comments_ride_along_with_the_prompt_and_leave_with_it(cx: &mut TestAppContext) {
+        let (handle, composer, sent) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
+        let comment = |id, text: &str| Comment { id, path: "a.txt".into(), deleted: false, first: id as usize, last: id as usize, text: text.into(), code: vec!["x".into()], outdated: false };
+        let set = |cx: &mut TestAppContext, list: Vec<Comment>| {
+            composer.update(cx, |c, cx| c.model.update(cx, |m, cx| {
+                m.comments.insert(1, list);
+                cx.notify();
+            }));
+            cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        };
+        set(cx, vec![comment(1, "Rename this"), comment(2, "Drop this one")]);
+        assert!(cx.update_window(handle, |_, window, _| window.try_find((gpui_kit::ElementId::from("comment-2"), "remove")).is_some()).unwrap());
+        composer.read_with(cx, |c, cx| c.remove_comment(2, cx));
+        assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Comments { workspace: 1, list: vec![comment(1, "Rename this")] }), "removing a card removes the comment");
+        set(cx, vec![comment(1, "Rename this")]);
+        type_in(cx, handle, "Please fix");
+        press(cx, handle, "enter");
+        let text = format!("{}\n\nPlease fix", changes::message(&[comment(1, "Rename this")]));
+        assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text, images: vec![], files: vec![] }]);
+        assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Comments { workspace: 1, list: vec![] }), "sent comments leave the changes");
+        set(cx, vec![comment(3, "Alone")]);
+        press(cx, handle, "enter");
+        assert_eq!(prompts(&sent).len(), 2, "comments alone can be sent");
     }
 
     fn switch(cx: &mut TestAppContext, handle: AnyWindowHandle, composer: &Entity<Composer>, ws: u64) {

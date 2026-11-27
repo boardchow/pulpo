@@ -59,7 +59,7 @@ Deferred minor items from the slice 4 reviews (changes).
 - Changes: the `--no-index` call lacks `--no-ext-diff`; the `ls-files` output is trimmed, so a trailing space in the last name is lost; a huge untracked file is read whole before the cap.
 - Changes: names git still quotes (`"`, `\`, control characters) and non-UTF-8 paths have no sides, so their comments read outdated.
 - Changes: comments arriving while the workspace registry is unreadable are dropped silently; no test for comments of an unknown workspace.
-- Changes: a stale list sent by the follow between a save and its echo can drop the saved comment; a double click on Send before the echo appends the message twice.
+- Changes: a stale list sent by the follow between a save and its echo can drop the saved comment.
 - Changes: a stray click on code replaces a typed draft, and code lines show no pointer though they are clickable; a draft dropped on a workspace switch leaves the diff's selected lines set.
 - Changes: a workspace switch shows "No changes" briefly; the connectivity guard keys on the link only.
-- Changes tests missing for: the follow skip, the echo not triggering another send, the offline Send guard, a subfolder untracked file; the collapsed-file assertion in the unchanged-patch test proves nothing; the binary and UTF-8 test discards the follow result.
+- Changes tests missing for: the follow skip, the echo not triggering another send, a subfolder untracked file; the collapsed-file assertion in the unchanged-patch test proves nothing; the binary and UTF-8 test discards the follow result.
