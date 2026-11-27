@@ -71,7 +71,7 @@ pub fn open_in_finder(ws: &Workspace) {
     run(finder_command(&ws.root));
 }
 
-pub fn delete(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mut App) {
+pub fn delete(ws: &Workspace, model: Entity<Model>, unsaved: Option<String>, window: &mut Window, cx: &mut App) {
     let (id, label, folder) = (ws.id, ws.label.clone(), ws.kind == Kind::Folder);
     let worktree: Option<Worktree> = ws.worktree.clone().filter(|_| !folder);
     window.spawn(cx, async move |cx| {
@@ -80,6 +80,7 @@ pub fn delete(ws: &Workspace, model: Entity<Model>, window: &mut Window, cx: &mu
             None => (Vec::new(), None),
         };
         let mut lines = lost;
+        lines.extend(unsaved.map(|name| format!("{name} has unsaved changes.")));
         lines.extend(kept.map(|branch| format!("The branch {branch} is kept.")));
         lines.push(if folder { "Its folder stays." } else { "Its containers and database are removed." }.into());
         cx.update(|window, cx| open_delete_dialog(id, label, lines, model, window, cx)).ok();
@@ -180,7 +181,7 @@ mod tests {
     fn deleting_warns_about_what_would_be_lost(cx: &mut TestAppContext) {
         let (handle, model, sent) = open(cx);
         let ws = isolated(7, &dirty_repo());
-        cx.update_window(handle, |_, window, cx| delete(&ws, model, window, cx)).unwrap();
+        cx.update_window(handle, |_, window, cx| delete(&ws, model, None, window, cx)).unwrap();
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
@@ -197,7 +198,7 @@ mod tests {
         let (handle, model, _) = open(cx);
         let mut ws = isolated(8, &dirty_repo());
         ws.kind = Kind::Folder;
-        cx.update_window(handle, |_, window, cx| delete(&ws, model, window, cx)).unwrap();
+        cx.update_window(handle, |_, window, cx| delete(&ws, model, None, window, cx)).unwrap();
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);

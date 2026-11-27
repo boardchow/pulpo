@@ -55,6 +55,7 @@ pub fn list_dir(dir: &Path) -> io::Result<Vec<Entry>> {
             continue;
         }
         entries.push(Entry {
+            // shortcut: a symlinked folder lists as a folder, so New, Rename and Delete can reach outside the workspace, check the real path if agents link out.
             folder: entry.path().is_dir(),
             ignored: !shown.contains(&file_name),
             name: file_name.to_string_lossy().into_owned(),

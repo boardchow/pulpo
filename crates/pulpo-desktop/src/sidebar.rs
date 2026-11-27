@@ -11,6 +11,7 @@ use gpui_kit::{App, ClickEvent, Context, Div, ElementId, Entity, InteractiveElem
 use pulpo_server::proto::ChatStatus;
 use pulpo_server::workspaces::{Kind, Phase, Workspace};
 
+use crate::files_view::FilesView;
 use crate::model::Model;
 use crate::shell::Shell;
 use crate::spin::{Blink, Spin};
@@ -49,18 +50,23 @@ fn row(id: impl Into<ElementId>, active: bool, cx: &App) -> Stateful<Div> {
     h_flex().id(id).w_full().h(px(28.)).px_2().gap_2().rounded(px(6.)).text_size(theme::text()).cursor_pointer().map(|el| if active { el.bg(hover) } else { el.hover(move |el| el.bg(hover)) })
 }
 
-fn menu(ws: &Workspace, model: &Entity<Model>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
-    let (ws, model) = (ws.clone(), model.clone());
+fn menu(ws: &Workspace, model: &Entity<Model>, files: &Option<Entity<FilesView>>) -> impl Fn(PopupMenu, &mut Window, &mut Context<PopupMenu>) -> PopupMenu + 'static {
+    let (ws, model, files) = (ws.clone(), model.clone(), files.clone());
     move |menu, _, _| {
         let item = |label: &'static str, run: fn(&Workspace, Entity<Model>, &mut Window, &mut App)| {
             let (ws, model) = (ws.clone(), model.clone());
             PopupMenuItem::new(label).on_click(move |_, window, cx| run(&ws, model.clone(), window, cx))
         };
-        menu.item(item("Rename", actions::rename)).item(item("Open in Finder", |ws, _, _, _| actions::open_in_finder(ws))).separator().item(item("Delete", actions::delete))
+        let (ws, model, files) = (ws.clone(), model.clone(), files.clone());
+        let delete = PopupMenuItem::new("Delete").on_click(move |_, window, cx| {
+            let unsaved = files.as_ref().and_then(|files| files.read(cx).unsaved(ws.id));
+            actions::delete(&ws, model.clone(), unsaved, window, cx);
+        });
+        menu.item(item("Rename", actions::rename)).item(item("Open in Finder", |ws, _, _, _| actions::open_in_finder(ws))).separator().item(delete)
     }
 }
 
-fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, window: &mut Window, cx: &mut App) -> impl IntoElement {
+fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, files: &Option<Entity<FilesView>>, window: &mut Window, cx: &mut App) -> impl IntoElement {
     let id = ws.id;
     let (kind, kind_text, kind_icon) = match ws.kind {
         Kind::Isolated => ("worktree", "Isolated workspace", "worktree.svg"),
@@ -83,7 +89,7 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, window: &m
     let held = window.modifiers().platform;
     let more = theme::icon_button(format!("more-{id}"), Icon::new(IconName::Ellipsis))
         .accessibility_label("More")
-        .dropdown_menu(menu(ws, model))
+        .dropdown_menu(menu(ws, model, files))
         .on_open_change(move |is_open, _, cx| {
             open.update(cx, |open, cx| {
                 *open = *is_open;
@@ -129,7 +135,7 @@ fn workspace_row(ws: &Workspace, active: bool, model: &Entity<Model>, window: &m
             )
         })
         .child(div().id(format!("row-menu-{id}")).test_support().when(!shown, |el| el.invisible().group_hover(group, |style| style.visible())).child(more))
-        .context_menu(menu(ws, model))
+        .context_menu(menu(ws, model, files))
 }
 
 #[derive(Clone)]
@@ -138,6 +144,7 @@ pub struct Group {
     workspaces: Vec<Workspace>,
     current: Option<u64>,
     model: Entity<Model>,
+    files: Option<Entity<FilesView>>,
     first: bool,
     collapsed: bool,
     toggle: Rc<dyn Fn(&ClickEvent, &mut Window, &mut App)>,
@@ -172,12 +179,12 @@ impl SidebarItem for Group {
             .on_click(move |event, window, cx| toggle(event, window, cx))
             .child(name)
             .child(Icon::new(if self.collapsed { IconName::ChevronRight } else { IconName::ChevronDown }).size(theme::icon_size()));
-        let rows: Vec<_> = if self.collapsed { vec![] } else { self.workspaces.iter().map(|ws| workspace_row(ws, self.current == Some(ws.id), &self.model, window, cx).into_any_element()).collect() };
+        let rows: Vec<_> = if self.collapsed { vec![] } else { self.workspaces.iter().map(|ws| workspace_row(ws, self.current == Some(ws.id), &self.model, &self.files, window, cx).into_any_element()).collect() };
         v_flex().gap_px().when(!self.first, |el| el.pt_4()).child(header).children(rows)
     }
 }
 
-pub fn render(model: &Entity<Model>, collapsed: &[PathBuf], cx: &Context<Shell>) -> Sidebar<Group> {
+pub fn render(model: &Entity<Model>, collapsed: &[PathBuf], files: Option<Entity<FilesView>>, cx: &Context<Shell>) -> Sidebar<Group> {
     let m = model.read(cx);
     let new = model.clone();
     let new_row = row("sidebar-new-workspace", m.new_workspace, cx)
@@ -207,6 +214,7 @@ pub fn render(model: &Entity<Model>, collapsed: &[PathBuf], cx: &Context<Shell>)
             workspaces: list.into_iter().cloned().collect(),
             current: m.current.filter(|_| !m.new_workspace),
             model: model.clone(),
+            files: files.clone(),
             first: ix == 0,
         }
     }))

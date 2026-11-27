@@ -356,6 +356,7 @@ impl Shell {
     }
 }
 
+// shortcut: gpui's macOS platform has no applicationShouldTerminate:, so quitting from the Dock, logging out or restarting drops unsaved edits, hook it when gpui does.
 pub fn ask_before_quitting(handle: AnyWindowHandle, shell: Entity<Shell>, cx: &mut App) {
     let asks = move |window: &mut Window, cx: &mut App| shell.update(cx, |shell, cx| shell.asks_before_quit(window, cx));
     let closing = asks.clone();
@@ -551,7 +552,7 @@ impl Render for Shell {
         let main_row = TitleBar::new().pl_3().pr_2().bg(cx.theme().background).child(title).child(h_flex().gap_2().children(update_pending).children(status).children(setup_log_tab).children(open_in_terminal).children(show_panel));
         let body = if let Some(form) = self.form.clone() {
             let page_row = TitleBar::new().pl_3().bg(cx.theme().background).child(div().text_size(crate::theme::text()).child("New workspace"));
-            let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(cx.theme().sidebar))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, cx)));
+            let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(cx.theme().sidebar))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, self.files.clone(), cx)));
             let width = self.layout.divider.first().copied().filter(|_| self.layout.divider.len() == 3).map_or(px(220.), px);
             h_flex()
                 .size_full()
@@ -690,7 +691,7 @@ impl Render for Shell {
                 None => placeholder(TABS[self.tab].2, cx).into_any_element(),
             };
             let panel = v_flex().size_full().bg(theme.title_bar).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(content));
-            let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(theme.sidebar))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, cx)));
+            let sidebar = v_flex().size_full().child(top("sidebar-header", TitleBar::new().bg(theme.sidebar))).child(div().flex_1().min_h_0().child(sidebar::render(&self.model, &self.layout.collapsed, self.files.clone(), cx)));
             let chat = v_flex().size_full().child(top("main-header", main_row)).child(div().flex_1().min_h_0().child(chat));
             let size = |ix: usize| self.layout.divider.get(ix).copied().filter(|_| self.layout.divider.len() == 3).map(px);
             let shell = cx.entity();
@@ -1369,6 +1370,24 @@ mod tests {
         act(cx, handle, |window, cx| window.click("quit-cancel", cx));
         act(cx, handle, |window, cx| window.dispatch_action(Box::new(crate::keys::SaveFile), cx));
         assert!(window.simulate_close());
+    }
+
+    #[gpui_kit::test]
+    fn deleting_a_workspace_names_its_unsaved_file(cx: &mut TestAppContext) {
+        let (handle, _) = edit_a_file(cx);
+        let body = |cx: &mut TestAppContext| {
+            act(cx, handle, |window, cx| window.click("more-1", cx));
+            act(cx, handle, |window, cx| {
+                let at = window.find_by_label("Delete").bounds().center();
+                window.drag(at, at, cx);
+            });
+            let body = act(cx, handle, |window, _| window.find("delete-body").label().unwrap_or_default().to_string());
+            act(cx, handle, |window, cx| window.click("cancel-delete", cx));
+            body
+        };
+        assert_eq!(body(cx), "a.txt has unsaved changes.\nIts folder stays.");
+        act(cx, handle, |window, cx| window.dispatch_action(Box::new(crate::keys::SaveFile), cx));
+        assert_eq!(body(cx), "Its folder stays.");
     }
 
     #[gpui_kit::test]
