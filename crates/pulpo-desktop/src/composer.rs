@@ -462,6 +462,7 @@ fn command_token(token: &InlineTokenContext, _: &mut Window, cx: &mut App) -> Di
 const SEND: gpui_kit::Pixels = px(28.);
 /// The dropdown's padding around its label.
 const PICKER_CHROME: gpui_kit::Pixels = px(20.);
+const FOOTER_GAP: gpui_kit::Pixels = px(12.);
 
 fn tokens(n: u64) -> String {
     let (value, unit) = match n {
@@ -576,7 +577,7 @@ impl Render for Composer {
                     .icon(Icon::empty())
                     .cursor_pointer()
                     .px_0()
-                    .when(ix > 0 && !picker.muted, |el| el.ml_2())
+                    .when(ix > 0 && !picker.muted, |el| el.ml(FOOTER_GAP - PICKER_CHROME))
                     .when(picker.muted, |el| el.text_color(muted).ml(px(-10.)))
                     .w(text_width(&title, window, cx) + PICKER_CHROME)
                     .menu_width(px(240.))
@@ -590,13 +591,26 @@ impl Render for Composer {
             .id("context")
             .test_support()
             .aria_label(label.clone())
-            .ml_2()
+            .when(!self.pickers.is_empty(), |el| el.ml(FOOTER_GAP - PICKER_CHROME))
             .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
             .child(ProgressCircle::new("context-ring").value(filled).size(theme::icon_size()));
         let watch = self.model.read(cx).pull(workspace).filter(|p| matches!(p.state, PullState::Open | PullState::Draft)).map(|pull| {
-            let on = pull.watching;
-            let (icon, color, tip) = if on { (LucideIcon::Eye, theme.foreground, format!("Watching #{}: its feedback goes to the agent", pull.number)) } else { (LucideIcon::EyeOff, muted, format!("Not watching #{}", pull.number)) };
-            theme::icon_button("watch-pull", Icon::new(icon).text_color(color)).ml_1().tooltip(tip).on_click(cx.listener(move |this, _, _, cx| this.model.read(cx).send(&ToServer::WatchPull { workspace, on: !on })))
+            let (on, tip): (bool, SharedString) = (pull.watching, format!("Send #{}'s comments and failing checks to the agent", pull.number).into());
+            h_flex()
+                .id("watch-pull")
+                .test_support()
+                .aria_label("Watch PR")
+                .aria_selected(on)
+                .ml(FOOTER_GAP)
+                .gap_1()
+                .cursor_pointer()
+                .text_size(theme::text())
+                .text_color(if on { theme.foreground } else { muted })
+                .hover(|el| el.text_color(theme.foreground))
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .on_click(cx.listener(move |this, _, _, cx| this.model.read(cx).send(&ToServer::WatchPull { workspace, on: !on })))
+                .child(Icon::new(if on { LucideIcon::Eye } else { LucideIcon::EyeOff }).size(px(14.)))
+                .child("Watch PR")
         });
         div()
             .key_context("Composer")
