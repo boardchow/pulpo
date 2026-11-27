@@ -34,8 +34,10 @@ pub struct ChangesView {
     error: Option<SharedString>,
     hovered: Option<DiffLinePosition>,
     viewing: Option<SharedString>,
-    /// The file last found at the top; only a change marks, so a pick the diff can't scroll to stays.
+    /// The file last found at the top: only a change of it marks.
     at_top: Option<SharedString>,
+    /// Set by a pick until the top stops moving, so the tracker doesn't undo it.
+    picked: bool,
     /// Where each drawn file header sat this frame and the last, to find the file at the top of the scroll.
     headers: Rc<RefCell<[Vec<(SharedString, Pixels)>; 2]>>,
     root: Option<PathBuf>,
@@ -76,7 +78,7 @@ impl ChangesView {
         .detach();
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |this, window, cx| window.focus(&this.state.focus_handle(cx), cx)).detach();
-        let mut this = Self { model, focus, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, at_top: None, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, _poll: None };
+        let mut this = Self { model, focus, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, at_top: None, picked: false, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, _poll: None };
         this.watch(cx);
         this
     }
@@ -100,6 +102,7 @@ impl ChangesView {
     }
 
     pub fn scroll_to(&mut self, path: &str, cx: &mut Context<Self>) {
+        self.picked = true;
         self.mark(SharedString::from(path.to_string()), cx);
         self.state.update(cx, |state, cx| state.scroll_to_file(path, cx));
     }
@@ -734,7 +737,9 @@ impl ChangesView {
                         if let Some(at_top) = at_top {
                             tracker.update(cx, |this, cx| {
                                 let moved = this.at_top.replace(at_top.clone()).as_ref() != Some(&at_top);
-                                if moved && this.viewing.as_ref() != Some(&at_top) {
+                                if this.picked {
+                                    this.picked = moved;
+                                } else if moved && this.viewing.as_ref() != Some(&at_top) {
                                     this.mark(at_top, cx);
                                 }
                             })
@@ -1184,6 +1189,37 @@ pub(crate) mod tests {
         });
         assert_eq!(view.read_with(cx, |view, cx| view.items.read(cx).selected_item().map(|item| item.id.to_string())).as_deref(), Some("b.txt"));
         assert_eq!(viewing(cx, &view).as_deref(), Some("b.txt"));
+    }
+
+    #[gpui_kit::test]
+    fn a_tree_pick_past_the_scroll_end_stays_until_a_scroll(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        for name in ["c.txt", "d.txt"] {
+            std::fs::write(repo.join(name), (0..60).map(|n| format!("{name} {n}\n")).collect::<String>()).unwrap();
+        }
+        std::fs::write(repo.join("e.txt"), "e\n").unwrap();
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        with_tree(cx, handle, &view);
+        let click = |cx: &mut TestAppContext, ix: usize| {
+            act(cx, handle, |window, cx| {
+                let row = window.within("entries").find_all(ix)[0].bounds().center();
+                window.drag(row, row, cx);
+            })
+        };
+        click(cx, 0);
+        click(cx, 4);
+        for _ in 0..4 {
+            act(cx, handle, |window, cx| window.render_frame(cx));
+        }
+        assert_eq!(view.read_with(cx, |view, cx| view.items.read(cx).selected_item().map(|item| item.id.to_string())).as_deref(), Some("e.txt"));
+        assert_eq!(viewing(cx, &view).as_deref(), Some("e.txt"));
+        for _ in 0..100 {
+            act(cx, handle, |window, cx| {
+                window.scroll("diff-body", gpui_kit::ScrollDelta::Pixels(gpui_kit::point(px(0.), px(80.))), cx);
+                window.render_frame(cx);
+            });
+        }
+        assert_eq!(viewing(cx, &view).as_deref(), Some("a.txt"));
     }
 
     #[gpui_kit::test]
