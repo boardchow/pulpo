@@ -611,11 +611,7 @@ impl Render for Composer {
             .flex()
             .items_center()
             .when(!self.pickers.is_empty(), |el| el.ml(FOOTER_GAP - PICKER_CHROME))
-            .gap_1p5()
-            .text_size(theme::text())
-            .text_color(theme.foreground)
             .tooltip(move |window, cx| Tooltip::new(label.clone()).build(window, cx))
-            .child("Context")
             .child(ProgressCircle::new("context-ring").value(filled).size(theme::icon_size()));
         let watch = self.model.read(cx).pull(workspace).filter(|p| matches!(p.state, PullState::Open | PullState::Draft)).map(|pull| {
             let (on, tip): (bool, SharedString) = (pull.watching, format!("Send #{}'s comments and failing checks to the agent", pull.number).into());
