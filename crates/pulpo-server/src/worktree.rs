@@ -827,9 +827,9 @@ fn copy_db(wt: &Worktree, config: &Config) -> String {
     let main = quote(&wt.main_project);
     s += COPY_VOLUMES;
     s += &format!("from=$(docker compose -p {main} ps -aq {db} 2>/dev/null)\n");
-    s += "if [ -n \"$from\" ] && [ -n \"$(docker inspect -f \"$volumes\" \"$from\")\" ]; then\n";
+    s += "if [ -n \"$from\" ] && { has_files \"$from\"; [ $? != 1 ]; }; then\n";
     s += "step \"Copying main's database\"\n";
-    s += &format!("docker compose create {db}\ncopy_volumes \"$from\" \"$(docker compose ps -aq {db})\" {}\n", quote(&wt.project));
+    s += &format!("docker compose --progress quiet create {db}\ncopy_volumes \"$from\" \"$(docker compose ps -aq {db})\" {}\n", quote(&wt.project));
     if let Some((dump, restore)) = copy {
         s += &format!("elif [ -n \"$(docker compose -p {main} ps -q --status running {db} 2>/dev/null)\" ]; then\n");
         s += &format!("step \"Copying main's database\"\ndocker compose up -d --wait {db}\n");
@@ -843,6 +843,14 @@ fn copy_db(wt: &Worktree, config: &Config) -> String {
 /// is paused meanwhile: its files are then as after a crash, which a database recovers from.
 /// Only into volumes of project $3: one the compose file names or marks external is main's too.
 const COPY_VOLUMES: &str = r#"volumes='{{range .Mounts}}{{if eq .Type "volume"}}{{.Name}} {{.Destination}}{{"\n"}}{{end}}{{end}}'
+has_files() (
+for name in $(docker inspect -f "$volumes" "$1" | awk '{ print $1 }'); do
+docker run --rm --user 0 --entrypoint sh -v "$name:/from" "$(docker inspect -f '{{.Image}}' "$1")" -c '[ -n "$(ls -A /from)" ]'
+status=$?
+[ $status = 1 ] || exit $status
+done
+exit 1
+)
 copy_volumes() (
 image=$(docker inspect -f '{{.Image}}' "$1")
 sources=$(docker inspect -f "$volumes" "$1" | awk '{ print $1 }')
@@ -865,7 +873,7 @@ target=$(printf '%s\n' "$targets" | awk -v d="$dest" '$2 == d { print $1 }')
 [ -n "$target" ] || { echo "  ! the workspace's database has no volume at $dest"; exit 1; }
 docker run --rm --user 0 --entrypoint sh -v "$name:/from" -v "$target:/to" "$image" \
   -c 'rm -rf /to/* /to/.[!.]* && { cp -a --reflink=auto /from/. /to/ 2>/dev/null || cp -a /from/. /to/; }'
-echo "  $dest"
+echo "  copied $dest"
 done
 )
 "#;
@@ -1126,11 +1134,6 @@ pub(crate) mod tests {
             let text = String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr);
             (out.status.success(), text)
         };
-        let (ok, out) = sh(&repo, "docker compose up -d --build --wait db web && docker compose exec -T db psql -U postgres -c 'create table kept (x int)' -c 'insert into kept values (7)'", vec![]);
-        assert!(ok, "{out}");
-        fs::write(repo.join("version"), "new").unwrap();
-        run_git(&repo, &["commit", "-qam", "2"]);
-
         let taken = std::cell::RefCell::new((FIRST_PORT..36000).collect::<BTreeSet<u16>>());
         let run = |name: &str| {
             let (config, warnings) = config(&repo, &repo).unwrap();
@@ -1141,9 +1144,25 @@ pub(crate) mod tests {
             assert!(warnings.is_empty(), "{warnings:?}");
             (wt, config, ok, out)
         };
+        let fresh = |name: &str| {
+            let (wt, c, ok, out) = run(name);
+            assert!(ok && out.contains("main has no database to copy") && !out.contains("  copied /"), "{out}");
+            assert!(sh(&repo, &teardown_script(&wt, &c, Path::new("/usr/bin/true")), vec![]).0);
+        };
+        sh(&repo, "docker compose create db", vec![]);
+        fresh("n");
+        let wipe = "docker compose up -d --wait db && docker compose stop db && docker run --rm -v \"$(docker inspect -f '{{range .Mounts}}{{.Name}}{{end}}' $(docker compose ps -aq db))\":/d alpine:3.20 sh -c 'rm -rf /d/* /d/.[!.]*'";
+        let (ok, out) = sh(&repo, wipe, vec![]);
+        assert!(ok, "{out}");
+        fresh("e");
+
+        let (ok, out) = sh(&repo, "docker compose up -d --build --wait db web && docker compose exec -T db psql -U postgres -c 'create table kept (x int)' -c 'insert into kept values (7)'", vec![]);
+        assert!(ok, "{out}");
+        fs::write(repo.join("version"), "new").unwrap();
+        run_git(&repo, &["commit", "-qam", "2"]);
         let (a, ca, ok, out) = run("a");
         assert!(ok, "{out}");
-        assert!(out.contains("  /var/lib/postgresql/data\n") && out.contains("✓ Workspace a is ready"), "{out}");
+        assert!(out.contains("  copied /var/lib/postgresql/data\n") && out.contains("✓ Workspace a is ready"), "{out}");
         let (_, v) = sh(&a.root, "docker compose exec -T web cat /version", env(&a));
         assert_eq!(v.trim(), "new");
         let (_, tables) = sh(&a.root, "docker compose exec -T db psql -U postgres -tc '\\dt'", env(&a));
@@ -1186,14 +1205,16 @@ pub(crate) mod tests {
             let out = Command::new("sh").args(["-c", script]).output().unwrap();
             (out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned() + &String::from_utf8_lossy(&out.stderr))
         };
-        let clean = format!("docker rm -f {tag}-from {tag}-to >/dev/null 2>&1; docker volume rm {tag} {tag}-main {tag}-mine >/dev/null 2>&1");
+        let clean = format!("docker rm -f {tag}-from {tag}-to {tag}-nosh >/dev/null 2>&1; docker volume rm {tag} {tag}-main {tag}-mine >/dev/null 2>&1; docker rmi {tag}-nosh >/dev/null 2>&1");
         sh(&clean);
         let made = sh(&format!(
             "set -e\ndocker volume create {tag}\ndocker volume create --label com.docker.compose.project={tag}-shop {tag}-main\n\
              docker volume create --label com.docker.compose.project={tag}-shop-a {tag}-mine\n\
              docker run --rm -v {tag}:/data alpine:3.20 sh -c 'echo kept > /data/f; cp /data/f /data/g'\n\
              docker run --rm -v {tag}-main:/data alpine:3.20 sh -c 'echo main > /data/f'\n\
-             docker create --name {tag}-from -v {tag}:/data alpine:3.20"
+             docker create --name {tag}-from -v {tag}:/data alpine:3.20\n\
+             printf 'FROM scratch\\nLABEL pa=nosh\\n' | docker build -q -t {tag}-nosh -\n\
+             docker create --name {tag}-nosh -v {tag}:/data {tag}-nosh /none"
         ));
         assert!(made.0, "{}", made.1);
         let copy_into = |volume: &str| {
@@ -1206,8 +1227,13 @@ pub(crate) mod tests {
             assert!(!ok && out.contains(&format!("✗ the volume {volume} is shared with main: nothing was copied")), "{out}");
             assert_eq!(read(&volume), kept);
         }
+        let has_files = |container: &str, status: &str| sh(&format!("{COPY_VOLUMES}has_files {tag}-{container}; [ $? {status} ]")).0;
+        assert!(has_files("from", "= 0"), "never started, but its volume holds files");
+        sh(&format!("docker rm -f {tag}-to >/dev/null 2>&1; docker create --name {tag}-to -v {tag}-mine:/data alpine:3.20 >/dev/null"));
+        assert!(has_files("to", "= 1"));
+        assert!(has_files("nosh", "-gt 1"), "no sh to look with: not empty");
         let (ok, out) = copy_into(&format!("{tag}-mine"));
-        assert!(ok && out.contains("/data"), "{out}");
+        assert!(ok && out.contains("  copied /data"), "{out}");
         assert_eq!(read(&format!("{tag}-mine")), "kept");
         sh(&clean);
     }
