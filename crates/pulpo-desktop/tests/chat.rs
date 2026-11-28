@@ -371,6 +371,16 @@ fn prompts_wait_for_start_and_for_the_turn() {
     );
 }
 
+#[test]
+fn background_work_shows_until_it_ends() {
+    let (mut s, ws) = served();
+    s.prompt(ws, "background");
+    s.chat(ws, |c| c.status == ChatStatus::ToRead && c.tasks == ["Build the app"]);
+    s.prompt(ws, "settle");
+    s.chat(ws, |c| c.status == ChatStatus::ToRead && c.tasks.is_empty());
+    assert!(!Transcript::from_entries(&s.show(ws)).items.iter().any(|i| matches!(i, Item::Agent { .. })), "the tasks stay out of the transcript");
+}
+
 fn user(text: &str) -> Item {
     Item::User { text: text.into(), images: vec![], files: vec![] }
 }

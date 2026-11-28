@@ -273,7 +273,10 @@ build) starts a chat only when its app first shows it, and its chats don't keep 
   running, the server's idle exit only happens once no workspace has a chat or a terminal.
 - **Client capabilities** *(my call)*: the MVP does not offer the ACP file system or terminal capabilities.
   Agents read, write and run commands with their own tools, which they all have; their tool-call updates still
-  carry the diffs and output the chat shows. Offering them later is additive.
+  carry the diffs and output the chat shows. Offering them later is additive. One vendor extension is
+  declared: JetBrains' `asyncTasks` (`_meta.jetbrains.air`), the only way Claude's adapter tells a client
+  about background commands and the turns it starts by itself. Being an AIR client also titles a
+  single-question prompt "Asking for your input" (the question stays in its content).
 - **The transcript** is kept by the server: every prompt and every `session/update` in order, persisted per
   chat. A window attaching gets its newest entries, up to 16 MB, then live updates; older entries stay in the file
   and the chat starts with "N earlier messages not shown". History never depends on the adapter.
@@ -316,7 +319,10 @@ build) starts a chat only when its app first shows it, and its chats don't keep 
   - images by paste, 5 MB at most each;
   - Enter to send, Shift-Enter for a new line;
   - a stop button while a turn runs (`session/cancel`), also Esc in the composer;
-  - a draft kept per workspace, chips included.
+  - a draft kept per workspace, chips included;
+  - a footer of model, effort, mode, context and Watch PR, evenly spaced on the left, and on the right the
+    send or stop button, with "N in background" just before it while the agent's background work runs (its
+    descriptions in a tooltip).
 - While a turn runs, a line above the composer shows three dots pulsing in a wave and the seconds since the
   agent got busy: "12s · Working", or "12s · Waiting for you" while a permission waits.
 - Messages sent while a turn runs are queued and sent when it ends. *(My call.)* Like Claude's, a queued message

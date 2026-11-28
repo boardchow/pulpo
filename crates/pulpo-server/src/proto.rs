@@ -110,6 +110,9 @@ pub struct ChatInfo {
     pub resume: Option<String>,
     #[serde(default)]
     pub usage: Option<acp::UsageUpdate>,
+    /// What the agent's background work does, while it runs.
+    #[serde(default)]
+    pub tasks: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]

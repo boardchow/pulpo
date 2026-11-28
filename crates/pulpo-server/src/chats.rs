@@ -43,6 +43,8 @@ pub struct SavedChat {
     pub unread: bool,
     #[serde(default)]
     pub usage: Option<acp::UsageUpdate>,
+    #[serde(default)]
+    pub tasks: Vec<(String, String)>,
 }
 
 struct Pending {
@@ -76,6 +78,8 @@ struct Slot {
     modes: Option<acp::SessionModeState>,
     options: Vec<acp::SessionConfigOption>,
     usage: Option<acp::UsageUpdate>,
+    /// The agent's background work that runs on: its id and description.
+    tasks: Vec<(String, String)>,
     unsent: Vec<Entry>,
 }
 
@@ -158,6 +162,7 @@ impl Slot {
             modes: None,
             options: Vec::new(),
             usage: None,
+            tasks: Vec::new(),
             unsent: Vec::new(),
         }
     }
@@ -242,7 +247,7 @@ impl Slot {
             self.agent = agent.name.clone();
             save(self.ws.id, &self.agent, self.session.as_deref());
         }
-        (self.commands, self.modes, self.options, self.usage, self.read_only) = Default::default();
+        (self.commands, self.modes, self.options, self.usage, self.tasks, self.read_only) = Default::default();
         let log = dir(self.ws.id).join("agent.log");
         make_dir(self.ws.id)?;
         server::write_private(&log, b"")?;
@@ -280,6 +285,7 @@ impl Chats {
                 modes: s.modes.clone(),
                 options: s.options.clone(),
                 usage: s.usage.clone(),
+                tasks: s.tasks.iter().map(|(_, description)| description.clone()).collect(),
                 resume: s.found.as_ref().zip(s.session.as_ref()).and_then(|(agent, session)| agent.resume_command(session)),
             })
             .collect()
@@ -337,6 +343,7 @@ impl Chats {
                 commands: slot.commands.clone(),
                 unread: slot.unread,
                 usage: slot.usage.clone(),
+                tasks: slot.tasks.clone(),
             });
         }
         saved
@@ -358,7 +365,7 @@ impl Chats {
         let Some(ws) = list.iter().find(|w| w.id == id) else { return };
         let mut slot = Slot::new(ws.clone(), saved.agent, Some(saved.session));
         slot.found = agents::find(&slot.agent).ok();
-        (slot.chat, slot.ready, slot.modes, slot.options, slot.commands, slot.unread, slot.usage) = (Some(chat), true, saved.modes, saved.options, saved.commands, saved.unread, saved.usage);
+        (slot.chat, slot.ready, slot.modes, slot.options, slot.commands, slot.unread, slot.usage, slot.tasks) = (Some(chat), true, saved.modes, saved.options, saved.commands, saved.unread, saved.usage, saved.tasks);
         self.slots.push(slot);
     }
 
@@ -504,6 +511,15 @@ impl Chats {
             ChatEvent::Info(acp::SessionUpdate::ConfigOptionUpdate(update)) => slot.options = update.config_options,
             ChatEvent::Info(acp::SessionUpdate::UsageUpdate(update)) => slot.usage = Some(update),
             ChatEvent::Info(_) => {}
+            ChatEvent::Task { id, description, running } => {
+                if !running {
+                    slot.tasks.retain(|(task, _)| *task != id);
+                } else if let Some(description) = description
+                    && !slot.tasks.iter().any(|(task, _)| *task == id)
+                {
+                    slot.tasks.push((id, description));
+                }
+            }
             ChatEvent::Entry(entry) => {
                 match &entry {
                     Entry::Permission { request, .. } => slot.waiting.push(*request),
@@ -522,6 +538,7 @@ impl Chats {
                 let held_stop = std::mem::take(&mut slot.held);
                 let error = error.filter(|_| !stopped);
                 (slot.chat, slot.ready) = (None, false);
+                slot.tasks.clear();
                 for request in std::mem::take(&mut slot.waiting) {
                     slot.record(Entry::Answered { request, option: None });
                 }

@@ -328,7 +328,7 @@ pub(crate) mod tests {
     }
 
     fn chat(workspace: u64) -> ChatInfo {
-        ChatInfo { workspace, agent: "Claude".into(), status: ChatStatus::Working, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None }
+        ChatInfo { workspace, agent: "Claude".into(), status: ChatStatus::Working, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None, tasks: vec![] }
     }
 
     #[test]

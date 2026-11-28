@@ -593,8 +593,8 @@ impl Render for Composer {
                     .icon(Icon::empty())
                     .cursor_pointer()
                     .px_0()
-                    .when(ix > 0 && !picker.muted, |el| el.ml(FOOTER_GAP - PICKER_CHROME))
-                    .when(picker.muted, |el| el.text_color(muted).ml(px(-10.)))
+                    .when(ix > 0, |el| el.ml(FOOTER_GAP - PICKER_CHROME))
+                    .when(picker.muted, |el| el.text_color(muted))
                     .w(text_width(&title, window, cx) + PICKER_CHROME)
                     .menu_width(px(240.))
             })
@@ -609,6 +609,7 @@ impl Render for Composer {
             .aria_label(label.clone())
             .flex()
             .items_center()
+            .when(!self.pickers.is_empty(), |el| el.ml(FOOTER_GAP - PICKER_CHROME))
             .gap_1p5()
             .text_size(theme::text())
             .text_color(theme.foreground)
@@ -619,12 +620,27 @@ impl Render for Composer {
             let (on, tip): (bool, SharedString) = (pull.watching, format!("Send #{}'s comments and failing checks to the agent", pull.number).into());
             let (model, toggle) = (self.model.clone(), cx.listener(move |this, _, _, cx| this.model.read(cx).send(&ToServer::WatchPull { workspace, on: !on })));
             h_flex()
-                .when(!self.pickers.is_empty(), |el| el.ml(FOOTER_GAP - PICKER_CHROME))
+                .ml(FOOTER_GAP)
                 .gap_1p5()
                 .text_size(theme::text())
                 .text_color(theme.foreground)
                 .child(div().id("watch-pull-label").cursor_pointer().on_click(toggle).child("Watch PR"))
-                .child(Switch::new("watch-pull").small().checked(on).accessibility_label("Watch PR").tooltip(tip).cursor_pointer().on_click(move |on, _, cx| model.read(cx).send(&ToServer::WatchPull { workspace, on: *on })))
+                .child(Switch::new("watch-pull").xsmall().checked(on).accessibility_label("Watch PR").tooltip(tip).cursor_pointer().on_click(move |on, _, cx| model.read(cx).send(&ToServer::WatchPull { workspace, on: *on })))
+        });
+        let background = (!chat.tasks.is_empty()).then(|| {
+            let (label, tip): (SharedString, SharedString) = (format!("{} in background", chat.tasks.len()).into(), chat.tasks.join("\n").into());
+            div()
+                .id("background")
+                .test_support()
+                .aria_label(label.clone())
+                .flex()
+                .items_center()
+                .gap_1p5()
+                .text_size(theme::text())
+                .text_color(theme::working())
+                .tooltip(move |window, cx| Tooltip::new(tip.clone()).build(window, cx))
+                .child(div().size(px(6.)).rounded_full().bg(theme::working()))
+                .child(label)
         });
         div()
             .key_context("Composer")
@@ -644,7 +660,7 @@ impl Render for Composer {
                     .bg(theme.popover)
                     .when(!attachments.is_empty(), |el| el.child(div().px_3().pt_3().child(AttachmentGroup::new("attachments").children(attachments))))
                     .child(input)
-                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers).children(watch)).child(h_flex().gap_4().child(context).child(action))),
+                    .child(h_flex().px_3().pb_3().justify_between().child(h_flex().pl_2().children(pickers).child(context).children(watch)).child(h_flex().gap(FOOTER_GAP).children(background).child(action))),
             )
             .into_any_element()
     }
@@ -666,7 +682,7 @@ mod tests {
     use crate::model::tests::ws;
 
     fn chat(status: ChatStatus) -> ChatInfo {
-        ChatInfo { workspace: 1, agent: "Claude".into(), status, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None }
+        ChatInfo { workspace: 1, agent: "Claude".into(), status, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None, tasks: vec![] }
     }
 
     fn options() -> WindowOptions {
@@ -915,6 +931,24 @@ mod tests {
     }
 
     #[gpui_kit::test]
+    fn the_footer_reads_model_effort_mode_context_watch_then_background_by_send(cx: &mut TestAppContext) {
+        let modes = serde_json::from_value(json!({"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}]})).unwrap();
+        let model = json!({"id": "model", "name": "Model", "category": "model", "type": "select", "currentValue": "opus", "options": [{"value": "opus", "name": "Opus"}]});
+        let thought = json!({"id": "effort", "name": "Effort", "category": "thought_level", "type": "select", "currentValue": "high", "options": [{"value": "high", "name": "High"}]});
+        let options = vec![serde_json::from_value(model).unwrap(), serde_json::from_value(thought).unwrap()];
+        let tasks = vec!["Build the app".into(), "Watch the tests".into()];
+        let (handle, composer, _) = open(cx, ChatInfo { modes: Some(modes), options, tasks, ..chat(ChatStatus::Quiet) }, Path::new("/a"));
+        cx.update(|cx| composer.read(cx).model.clone().update(cx, |m, _| m.pulls = vec![crate::model::tests::pull(1, 12)]));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let order = ["option-model", "option-effort", "mode", "context", "watch-pull", "background", "send"].map(|id| window.find(id).bounds().origin.x);
+            assert!(order.is_sorted_by(|a, b| a < b), "{order:?}");
+            assert_eq!(window.find("background").label(), Some("2 in background"));
+        })
+        .unwrap();
+    }
+
+    #[gpui_kit::test]
     fn shows_how_full_the_context_is(cx: &mut TestAppContext) {
         let usage = serde_json::from_value(json!({"used": 195_600, "size": 1_000_000})).unwrap();
         let (handle, _, _) = open(cx, ChatInfo { usage: Some(usage), ..chat(ChatStatus::Quiet) }, Path::new("/a"));
@@ -931,6 +965,7 @@ mod tests {
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);
             assert_eq!(window.find("context").label(), Some("Context 0%"));
+            assert!(window.try_find("background").is_none());
         })
         .unwrap();
     }

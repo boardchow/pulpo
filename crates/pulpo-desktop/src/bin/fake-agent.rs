@@ -40,6 +40,7 @@ fn main() {
         }
     }
     let mut sessions = 0;
+    let mut async_tasks = false;
     let mut turn: Option<(Value, Value)> = None;
     for line in std::io::stdin().lock().lines() {
         let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
@@ -64,10 +65,13 @@ fn main() {
             }
         }
         match method {
-            "initialize" => respond(id, json!({
-                "protocolVersion": 1,
-                "agentCapabilities": { "loadSession": std::env::var_os("FAKE_AGENT_NO_LOAD").is_none() }
-            })),
+            "initialize" => {
+                async_tasks = params["clientCapabilities"]["_meta"]["jetbrains"]["air"]["capabilities"].as_array().is_some_and(|c| c.contains(&json!("asyncTasks")));
+                respond(id, json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": { "loadSession": std::env::var_os("FAKE_AGENT_NO_LOAD").is_none() }
+                }));
+            }
             "session/new" => {
                 sessions += 1;
                 let session = json!(format!("s-{}-{sessions}", std::process::id()));
@@ -116,6 +120,17 @@ fn main() {
                 "crash" => {
                     eprintln!("boom");
                     std::process::exit(3);
+                }
+                "background" if async_tasks => {
+                    for (task, description) in [("b1", "Build the app"), ("b2", "Watch the tests")] {
+                        update(session, json!({ "sessionUpdate": "async_task_spawned", "asyncTaskId": task, "name": "Background task", "taskType": "shell", "description": description }));
+                    }
+                    update(session, json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": "b2", "state": "completed" }));
+                    respond(id, json!({ "stopReason": "end_turn" }));
+                }
+                "settle" => {
+                    update(session, json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": "b1", "state": "failed" }));
+                    respond(id, json!({ "stopReason": "end_turn" }));
                 }
                 "bash" => {
                     say(session, "Run this:\n\n```bash\necho hi\n```\n");

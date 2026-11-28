@@ -84,6 +84,11 @@ fn real_claude() {
     println!("COMMANDS AFTER A TURN: {} e.g. {:?}", later.commands.len(), later.commands.iter().take(5).map(|c| c.name.clone()).collect::<Vec<_>>());
     conn.send(&ToServer::Prompt { workspace: ws, text: "Run the shell command `echo pulpo-ok` with your Bash tool and tell me its output in one line.".into(), images: vec![], files: vec![] });
     show(&turn(&mut conn, ws, true));
+    let text = "Start `sleep 10` with your Bash tool in the background (run_in_background) and end your turn at once, without waiting for it.";
+    conn.send(&ToServer::Prompt { workspace: ws, text: text.into(), images: vec![], files: vec![] });
+    show(&turn(&mut conn, ws, true));
+    println!("IN BACKGROUND: {:?}", chat(&mut conn, ws, |c| !c.tasks.is_empty()).tasks);
+    chat(&mut conn, ws, |c| c.tasks.is_empty());
     let _ = server.kill();
     let _ = server.wait();
     drop(_first);

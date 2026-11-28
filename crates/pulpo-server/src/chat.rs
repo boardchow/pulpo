@@ -11,7 +11,7 @@ use std::thread::JoinHandle;
 
 use agent_client_protocol::schema::ProtocolVersion;
 use agent_client_protocol::v1::{ConnectionTo, Responder};
-use agent_client_protocol::{ByteStreams, Client, Error, is_incoming_transport_closed};
+use agent_client_protocol::{ByteStreams, Client, Error, JsonRpcMessage as _, UntypedMessage, is_incoming_transport_closed};
 use smol::Async;
 use smol::channel::{Receiver, Sender};
 use smol::future::{self, FutureExt};
@@ -43,6 +43,7 @@ pub enum ChatEvent {
     Ready { session: String, read_only: bool, modes: Option<acp::SessionModeState>, options: Vec<acp::SessionConfigOption> },
     Entry(Entry),
     Info(acp::SessionUpdate),
+    Task { id: String, description: Option<String>, running: bool },
     Exited { error: Option<String> },
 }
 
@@ -167,11 +168,21 @@ async fn handle(
         .on_receive_notification(
             {
                 let (emit, replaying) = (emit.clone(), replaying.clone());
-                async move |notification: acp::SessionNotification, _cx| {
+                async move |message: UntypedMessage, _cx| {
+                    let replayed = replaying.load(Ordering::SeqCst);
+                    if acp::SessionNotification::matches_method(&message.method)
+                        && let Some(task) = task(&message.params["update"])
+                    {
+                        if !replayed {
+                            emit(task);
+                        }
+                        return Ok(());
+                    }
+                    let Ok(notification) = acp::SessionNotification::parse_message(&message.method, &message.params) else { return Ok(()) };
                     use acp::SessionUpdate as U;
                     match notification.update {
                         info @ (U::AvailableCommandsUpdate(_) | U::CurrentModeUpdate(_) | U::ConfigOptionUpdate(_) | U::UsageUpdate(_)) => emit(ChatEvent::Info(info)),
-                        _ if replaying.load(Ordering::SeqCst) => {}
+                        _ if replayed => {}
                         mut update => {
                             slim(&mut update);
                             emit(ChatEvent::Entry(Entry::Update { update }))
@@ -297,7 +308,10 @@ async fn open(
     replaying: &AtomicBool,
 ) -> Result<Option<String>, Error> {
     let opening = async {
-        let caps = cx.send_request(acp::InitializeRequest::new(ProtocolVersion::V1)).block_task().await?.agent_capabilities;
+        // Claude's adapter reports background work only to a client that declares JetBrains' asyncTasks.
+        let air = serde_json::json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}});
+        let initialize = acp::InitializeRequest::new(ProtocolVersion::V1).client_capabilities(acp::ClientCapabilities::new().meta(air.as_object().cloned()));
+        let caps = cx.send_request(initialize).block_task().await?.agent_capabilities;
         let (session, read_only, modes, options) = match restore {
             None => {
                 let new = cx.send_request(acp::NewSessionRequest::new(cwd)).block_task().await?;
@@ -337,6 +351,16 @@ fn tail(log: &Path) -> String {
     let text = String::from_utf8_lossy(&fs::read(log).unwrap_or_default()).into_owned();
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(20)..].join("\n")
+}
+
+fn task(update: &serde_json::Value) -> Option<ChatEvent> {
+    let id = update["asyncTaskId"].as_str()?.to_string();
+    let (description, running) = match update["sessionUpdate"].as_str()? {
+        "async_task_spawned" => (update["description"].as_str().map(String::from), true),
+        "async_task_state_update" => (None, matches!(update["state"].as_str(), Some("running" | "paused"))),
+        _ => return None,
+    };
+    Some(ChatEvent::Task { id, description, running })
 }
 
 fn slim(update: &mut acp::SessionUpdate) {

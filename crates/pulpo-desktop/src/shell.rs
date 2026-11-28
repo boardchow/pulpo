@@ -1249,7 +1249,7 @@ mod tests {
         let repo = crate::changes_view::tests::repo(true);
         let model = shell.read_with(cx, |shell, _| shell.model.clone());
         let (link, sent) = pulpo_server::client::recorder();
-        let chat = pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status: pulpo_server::proto::ChatStatus::Quiet, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None };
+        let chat = pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status: pulpo_server::proto::ChatStatus::Quiet, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None, tasks: vec![] };
         cx.update(|cx| {
             model.update(cx, |m, cx| {
                 m.workspaces[0] = Workspace { root: repo.clone(), kind: Kind::Folder, worktree: None, ..m.workspaces[0].clone() };

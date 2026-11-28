@@ -596,7 +596,7 @@ mod tests {
     use crate::model::tests::ws;
 
     fn chat(workspace: u64, status: ChatStatus) -> ChatInfo {
-        ChatInfo { workspace, agent: "Claude".into(), status, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None }
+        ChatInfo { workspace, agent: "Claude".into(), status, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None, tasks: vec![] }
     }
 
     fn chunk(text: &str) -> Entry {

@@ -194,12 +194,14 @@ impl RenderOnce for Switch {
         let disabled_label_color = cx.theme().muted_foreground;
 
         let (bg_width, bg_height) = match self.size {
-            Size::XSmall | Size::Small => (px(28.), px(16.)),
+            Size::XSmall => (px(24.), px(14.)),
+            Size::Small => (px(28.), px(16.)),
             Size::Large => (px(44.), px(24.)),
             _ => (px(36.), px(20.)),
         };
         let bar_width = match self.size {
-            Size::XSmall | Size::Small => px(12.),
+            Size::XSmall => px(10.),
+            Size::Small => px(12.),
             Size::Large => px(20.),
             _ => px(16.),
         };
@@ -549,6 +551,7 @@ mod tests {
 
         cx.update(crate::init);
         for (size, width, height) in [
+            (Size::XSmall, 24., 14.),
             (Size::Small, 28., 16.),
             (Size::Medium, 36., 20.),
             (Size::Large, 44., 24.),
