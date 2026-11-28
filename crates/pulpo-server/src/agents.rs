@@ -9,8 +9,9 @@ use crate::{paths, worktree};
 
 const DEFAULTS: &str = r#"[[agent]]
 name = "Claude"
-command = "npx"
-args = ["-y", "@agentclientprotocol/claude-agent-acp"]
+# Runs the adapter itself: under plain npx, npm stays as its parent and holds about 44 MB.
+command = "sh"
+args = ["-c", "exec \"$(npx -y -p @agentclientprotocol/claude-agent-acp -c 'command -v claude-agent-acp')\""]
 resume = ["claude", "--resume", "{session}"]
 
 # [[agent]]
@@ -88,6 +89,8 @@ mod tests {
         root("agents-defaults");
         let first = load().unwrap();
         assert_eq!(first.iter().map(|a| a.name.as_str()).collect::<Vec<_>>(), ["Claude"]);
+        assert_eq!(first[0].command, "sh");
+        assert!(matches!(&first[0].args[..], [c, script] if c == "-c" && script.starts_with("exec ") && script.contains("@agentclientprotocol/claude-agent-acp")), "{:?}", first[0].args);
         let text = fs::read_to_string(file()).unwrap();
         assert!(text.contains("# name = \"Codex\"") && text.contains("# name = \"Gemini\""));
         assert_eq!(load().unwrap(), first);
