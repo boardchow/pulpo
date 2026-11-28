@@ -26,6 +26,10 @@ rustybuzz = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 
+[profile.release]
+lto = "thin"
+codegen-units = 1
+
 # A local copy of gpui-kit's components with the diff's marker lane moved before the line numbers, a diff that
 # highlights only once it is drawn, and syntect on Oniguruma, because fancy-regex keeps about 100 MB per large
 # grammar; drop it once gpui-kit offers all three.
