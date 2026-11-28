@@ -160,14 +160,15 @@ impl ChangesView {
     fn poll(&mut self, cx: &mut Context<Self>) {
         self._poll = self.root.clone().map(|root| {
             cx.spawn(async move |this, cx| {
+                let mut untracked = changes::Untracked::default();
                 loop {
                     let Ok((commit, shown)) = this.read_with(cx, |this, _| (this.commit.clone(), this.patch.clone())) else { break };
                     let at = root.clone();
-                    let (branch, commits, commit, patch, files, branch_files) = cx
+                    let (branch, commits, commit, patch, files, branch_files, kept) = cx
                         .background_spawn(async move {
                             let parse = |patch: &str| DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true));
                             let base = changes::base(&at);
-                            let (branch, commits) = (changes::patch(&at, &base), changes::commits(&at, &base));
+                            let (branch, commits) = (changes::patch(&at, &base, &mut untracked), changes::commits(&at, &base));
                             let commit = commit.filter(|sha| commits.iter().any(|c| c.sha == *sha));
                             let patch = commit.as_ref().map_or_else(|| branch.clone(), |sha| changes::commit_patch(&at, sha));
                             let files = (*patch != *shown).then(|| {
@@ -181,9 +182,10 @@ impl ChangesView {
                                 (None, Some(files)) => files.as_ref().ok().map(Vec::len),
                                 (None, None) => None,
                             };
-                            (branch, commits, commit, patch, files, branch_files)
+                            (branch, commits, commit, patch, files, branch_files, untracked)
                         })
                         .await;
+                    untracked = kept;
                     let shown = this.update(cx, |this, cx| {
                         if branch != this.branch || commits != this.commits {
                             cx.notify();

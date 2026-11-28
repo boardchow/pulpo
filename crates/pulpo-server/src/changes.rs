@@ -1,7 +1,9 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fs;
 use std::path::Path;
 use std::process::Command;
+use std::time::SystemTime;
 
 pub const MAX_FILE_PATCH: usize = 1 << 20;
 
@@ -68,13 +70,25 @@ pub fn commit_patch(root: &Path, sha: &str) -> String {
     cap(&diff(root, &[&format!("{sha}^"), sha]))
 }
 
-pub fn patch(root: &Path, base: &str) -> String {
+/// The diff of each untracked file, kept with its modification time and length.
+#[derive(Default)]
+pub struct Untracked(HashMap<String, ((Option<SystemTime>, u64), String)>);
+
+pub fn patch(root: &Path, base: &str, untracked: &mut Untracked) -> String {
     let mut patch = diff(root, &[base]);
-    let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
-    for path in untracked.split('\0').filter(|p| !p.is_empty()) {
-        // `--no-index` exits 1 when the files differ, so the status is not checked.
-        patch += &run(root, &["-c", "core.quotepath=false", "-c", "core.bigFileThreshold=1m", "diff", "--no-index", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff", "--unified=1000000", "--", "/dev/null", path]).map(|(_, out)| out).unwrap_or_default();
+    let listed = git(root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
+    let mut kept = HashMap::new();
+    for path in listed.split('\0').filter(|p| !p.is_empty()) {
+        let stamp = fs::metadata(root.join(path)).map(|meta| (meta.modified().ok(), meta.len())).unwrap_or_default();
+        let section = match untracked.0.remove(path) {
+            Some((was, section)) if was == stamp => section,
+            // `--no-index` exits 1 when the files differ, so the status is not checked.
+            _ => run(root, &["-c", "core.quotepath=false", "-c", "core.bigFileThreshold=1m", "diff", "--no-index", "--src-prefix=a/", "--dst-prefix=b/", "--no-color", "--no-ext-diff", "--unified=1000000", "--", "/dev/null", path]).map(|(_, out)| out).unwrap_or_default(),
+        };
+        patch += &section;
+        kept.insert(path.to_string(), (stamp, section));
     }
+    untracked.0 = kept;
     cap(&patch)
 }
 
@@ -222,7 +236,7 @@ mod tests {
         g(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
         std::fs::write(dir.join("new.txt"), "new\n").unwrap();
-        let patch = patch(&dir, &base(&dir));
+        let patch = patch(&dir, &base(&dir), &mut Untracked::default());
         assert_eq!(base(&dir), "HEAD");
         assert!(patch.contains("diff --git a/a.txt b/a.txt") && patch.contains("diff --git a/new.txt b/new.txt"));
         assert!(!patch.contains("kept.txt"));
@@ -240,7 +254,7 @@ mod tests {
         commit(&dir, "other.txt", "o\n");
         g(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         g(&dir, &["checkout", "-q", "feat"]);
-        let patch = patch(&dir, &base(&dir));
+        let patch = patch(&dir, &base(&dir), &mut Untracked::default());
         assert!(patch.contains("feat.txt") && !patch.contains("other.txt") && !patch.contains("a.txt"));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -251,7 +265,7 @@ mod tests {
         commit(&dir, "a.txt", "a\n");
         g(&dir, &["checkout", "-qb", "feat"]);
         commit(&dir, "feat.txt", "f\n");
-        let patch = patch(&dir, &base(&dir));
+        let patch = patch(&dir, &base(&dir), &mut Untracked::default());
         assert!(patch.contains("feat.txt") && !patch.contains("a.txt"));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -265,7 +279,7 @@ mod tests {
         let huge = "x\n".repeat(MAX_FILE_PATCH / 2 + 1);
         std::fs::write(dir.join("big.txt"), &huge).unwrap();
         std::fs::write(dir.join("new.txt"), &huge).unwrap();
-        let patch = patch(&dir, &base(&dir));
+        let patch = patch(&dir, &base(&dir), &mut Untracked::default());
         let section = |name: &str| patch.split("diff --git ").find(|s| s.starts_with(&format!("a/{name}"))).unwrap().to_string();
         let big = section("big.txt");
         assert!(big.contains("+++ b/big.txt") && !big.contains("@@"));
@@ -283,7 +297,7 @@ mod tests {
         std::fs::write(dir.join("sub/a.txt"), "b\n").unwrap();
         std::fs::write(dir.join("top.txt"), "u\n").unwrap();
         std::fs::write(dir.join("sub/new.txt"), "n\n").unwrap();
-        let patch = patch(&dir.join("sub"), &base(&dir.join("sub")));
+        let patch = patch(&dir.join("sub"), &base(&dir.join("sub")), &mut Untracked::default());
         assert!(patch.contains("diff --git a/a.txt b/a.txt") && patch.contains("diff --git a/new.txt b/new.txt"));
         assert!(!patch.contains("top.txt"));
         std::fs::remove_dir_all(dir).unwrap();
@@ -295,7 +309,7 @@ mod tests {
         commit(&dir, "a.txt", "a\n");
         std::fs::write(dir.join("nul.bin"), b"a\0b").unwrap();
         std::fs::write(dir.join("ff.txt"), b"a\xff\nb\n").unwrap();
-        let patch = patch(&dir, &base(&dir));
+        let patch = patch(&dir, &base(&dir), &mut Untracked::default());
         assert!(patch.contains("nul.bin") && patch.contains("ff.txt"));
         follow(&mut [comment("ff.txt", 1, 1, &["a"])], &patch);
         std::fs::remove_dir_all(dir).unwrap();
@@ -308,11 +322,29 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
         std::fs::write(dir.join("é.txt"), "two\n").unwrap();
         std::fs::write(dir.join("t\"q.txt"), "two\n").unwrap();
-        let patch = patch(&dir, &base(&dir));
+        let patch = patch(&dir, &base(&dir), &mut Untracked::default());
         assert!(patch.contains("diff --git a/é.txt b/é.txt"));
         let mut comments = [comment("a.txt", 2, 2, &["two"]), comment("é.txt", 1, 1, &["two"])];
         assert!(!follow(&mut comments, &patch));
         assert!(comments.iter().all(|c| !c.outdated));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn reuses_the_diff_of_an_untracked_file_until_it_changes() {
+        let dir = repo("changes-untracked");
+        commit(&dir, "a.txt", "one\n");
+        std::fs::write(dir.join("new.txt"), "two\n").unwrap();
+        let mut untracked = Untracked::default();
+        assert!(patch(&dir, "HEAD", &mut untracked).contains("+two"));
+        untracked.0.get_mut("new.txt").unwrap().1 = "diff --git a/new.txt b/new.txt\nMARKER\n".into();
+        assert!(patch(&dir, "HEAD", &mut untracked).contains("MARKER"));
+        std::fs::write(dir.join("new.txt"), "three\n").unwrap();
+        let after = patch(&dir, "HEAD", &mut untracked);
+        assert!(!after.contains("MARKER") && after.contains("+three"), "{after}");
+        std::fs::remove_file(dir.join("new.txt")).unwrap();
+        patch(&dir, "HEAD", &mut untracked);
+        assert!(untracked.0.is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
