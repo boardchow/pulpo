@@ -121,6 +121,16 @@ pub fn choose(workspace: u64, agent: Option<String>) {
     }
 }
 
+/// In the chat's folder, so it goes with its workspace.
+pub fn notes_path(workspace: u64) -> PathBuf {
+    dir(workspace).join("notes.md")
+}
+
+pub fn save_notes(workspace: u64, text: &str) -> io::Result<()> {
+    make_dir(workspace)?;
+    server::write_private(&notes_path(workspace), text.as_bytes())
+}
+
 /// Both servers' chats: the workspace is gone for every server.
 pub fn forget(workspace: u64) {
     for name in ["chats", "chats-nested"] {

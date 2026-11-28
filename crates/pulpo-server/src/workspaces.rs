@@ -312,10 +312,12 @@ mod tests {
         let (a, _) = add_isolated(&repo, "one", None, &Config::default(), |_| {}).unwrap();
         let (b, _) = add_isolated(&repo, "two", None, &Config::default(), |_| {}).unwrap();
         let folder = add_folder(&repo).unwrap();
+        chats::save_notes(folder.id, "- [ ] ship").unwrap();
         forget_root(&repo).unwrap();
         assert_eq!(all().len(), 3);
         forget_root(&a.root).unwrap();
         forget(folder.id).unwrap();
+        assert!(!chats::notes_path(folder.id).exists());
         assert_eq!(all().iter().map(|w| w.id).collect::<Vec<_>>(), [b.id]);
         let (c, _) = add_isolated(&repo, "three", None, &Config::default(), |_| {}).unwrap();
         assert_eq!(c.id, b.id + 1);

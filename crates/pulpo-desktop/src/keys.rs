@@ -7,7 +7,7 @@ use gpui_kit::{Action, App, AppContext as _, FocusHandle, KeyBinding, Menu, Menu
 
 use crate::model::Model;
 
-actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste, ShowChanges, ShowFiles, ShowTerminal, TogglePanel, ExpandPanel, ToggleSetupLog, ToggleChangedFiles, ToggleSidebar, OpenPullRequest, FocusComposer, Stop, SaveFile, FindInFile, FindFile, SelectPrevious, SelectNext, FocusDiff, FocusTree, CommentLines, OpenSelected, CommandPalette]);
+actions!(pulpo, [NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, NewTerminal, CloseTerminal, CopySelection, Paste, ShowChanges, ShowFiles, ShowNotes, ShowTerminal, TogglePanel, ExpandPanel, ToggleSetupLog, ToggleChangedFiles, ToggleSidebar, OpenPullRequest, FocusComposer, Stop, SaveFile, FindInFile, FindFile, SelectPrevious, SelectNext, FocusDiff, FocusTree, CommentLines, OpenSelected, CommandPalette]);
 
 #[derive(Action, Clone, PartialEq)]
 #[action(namespace = pulpo, no_json)]
@@ -25,6 +25,7 @@ pub fn bind(cx: &mut App) {
         KeyBinding::new("cmd-w", CloseTerminal, None),
         KeyBinding::new("cmd-shift-c", ShowChanges, None),
         KeyBinding::new("cmd-shift-f", ShowFiles, None),
+        KeyBinding::new("cmd-shift-n", ShowNotes, None),
         KeyBinding::new("cmd-shift-t", ShowTerminal, None),
         KeyBinding::new("cmd-.", TogglePanel, None),
         KeyBinding::new("cmd-shift-e", ExpandPanel, None),
@@ -76,6 +77,7 @@ fn menus() -> Vec<Menu> {
                 MenuItem::action("Changes", ShowChanges),
                 MenuItem::action("Files", ShowFiles),
                 MenuItem::action("Find a file", FindFile),
+                MenuItem::action("Notes", ShowNotes),
                 MenuItem::action("Terminal", ShowTerminal),
                 MenuItem::separator(),
                 MenuItem::action("Show or hide the sidebar", ToggleSidebar),

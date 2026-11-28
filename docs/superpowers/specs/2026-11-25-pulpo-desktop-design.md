@@ -373,8 +373,9 @@ The mockup the owner approved is `docs/superpowers/mockups/layout.html`.
   column's top: the PR number (click opens it on GitHub), CI state,
   unresolved comment count.
 - **Chat** (middle): as above.
-- **Right panel** with browser-style tabs **Changes · Files · Terminal** (an icon and a label each, the active one on a
-  subtle rounded background) and **+**. One tab visible at a time. Between the chat and the panel, a draggable
+- **Right panel** with browser-style tabs **Changes · Files · Notes · Terminal** (an icon and a label each, the active one on a
+  subtle rounded background) and **+**. One tab visible at a time. Notes is one Markdown file per workspace, saved as
+  you type in the workspace's chat folder, so it goes when the workspace is deleted. Between the chat and the panel, a draggable
   divider; its position is remembered. *(My call.)*
   - At the right of the tab strip, expand gives the panel the whole content area (sidebar and chat hidden, the tabs
     inset past the traffic lights) until pressed again, and hide collapses it so the chat takes the space; a button at the right of the main column's top shows it again. The
@@ -568,7 +569,7 @@ What the build decided:
 
 - ⌘N new workspace, ⌘1–9 switch workspace, ⌘⇧↑ / ⌘⇧↓ previous / next workspace.
 - ⌘T new terminal (opening the Terminal tab), ⌘W close the focused terminal.
-- ⌘⇧C, ⌘⇧F, ⌘⇧T the Changes, Files, Terminal tabs. ⌘⇧B shows or hides the changed files tree, ⌘⇧G opens the
+- ⌘⇧C, ⌘⇧F, ⌘⇧N, ⌘⇧T the Changes, Files, Notes, Terminal tabs. ⌘⇧B shows or hides the changed files tree, ⌘⇧G opens the
   pull request. ⌘B shows or hides the sidebar (a button by the traffic lights does too), ⌘. the panel, ⌘⇧E expands it, ⌘⇧L opens or
   closes the Setup log. A View menu lists them.
 - Every control that has a shortcut shows it in its tooltip, taken from the key bindings so it never drifts. The

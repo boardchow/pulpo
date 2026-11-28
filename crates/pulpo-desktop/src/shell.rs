@@ -15,7 +15,8 @@ use pulpo_server::workspaces::Phase;
 use crate::changes_view::ChangesView;
 use crate::chat_view::{ChatView, RunCommand};
 use crate::files_view::FilesView;
-use crate::keys::{CloseTerminal, CommandPalette, ExpandPanel, FindFile, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, SelectWorkspace, ShowChanges, ShowFiles, ShowTerminal, OpenPullRequest, ToggleChangedFiles, TogglePanel, ToggleSetupLog, ToggleSidebar};
+use crate::notes_view::NotesView;
+use crate::keys::{CloseTerminal, CommandPalette, ExpandPanel, FindFile, FocusComposer, NewTerminal, NewWorkspace, NextWorkspace, PreviousWorkspace, Quit, SelectWorkspace, ShowChanges, ShowFiles, ShowNotes, ShowTerminal, OpenPullRequest, ToggleChangedFiles, TogglePanel, ToggleSetupLog, ToggleSidebar};
 use crate::layout::{self, Layout, Panel};
 use crate::model::Model;
 use crate::new_workspace;
@@ -29,8 +30,9 @@ const TRAFFIC_LIGHTS_INSET: gpui_kit::Pixels = px(80.);
 
 const BRANCH_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 
-const TABS: [(&str, LucideIcon, &str); 3] = [("Changes", LucideIcon::FileDiff, ""), ("Files", LucideIcon::Folder, ""), ("Terminal", LucideIcon::SquareTerminal, "No terminals")];
-const TERMINAL: usize = 2;
+const TABS: [(&str, LucideIcon, &str); 4] = [("Changes", LucideIcon::FileDiff, ""), ("Files", LucideIcon::Folder, ""), ("Notes", LucideIcon::NotebookPen, ""), ("Terminal", LucideIcon::SquareTerminal, "No terminals")];
+const NOTES: usize = 2;
+const TERMINAL: usize = 3;
 const PANEL_BUTTONS: gpui_kit::Pixels = px(56.);
 const PANEL_BUTTON: gpui_kit::Pixels = px(26.);
 
@@ -57,6 +59,7 @@ pub struct Shell {
     chat: Entity<ChatView>,
     changes: Option<Entity<ChangesView>>,
     files: Option<Entity<FilesView>>,
+    notes: Entity<NotesView>,
     asking: Weak<()>,
 }
 
@@ -76,6 +79,7 @@ impl Shell {
         })
         .detach();
         let chat = cx.new(|cx| ChatView::new(model.clone(), cx));
+        let notes = cx.new(|cx| NotesView::new(model.clone(), cx));
         cx.subscribe(&chat, |this, _, RunCommand(command), cx| this.run(command.clone(), true, cx)).detach();
         let mut this = Self {
             model,
@@ -99,6 +103,7 @@ impl Shell {
             chat,
             changes: None,
             files: None,
+            notes,
             asking: Weak::new(),
         };
         this.refresh_has_log(cx);
@@ -220,7 +225,7 @@ impl Shell {
     /// The chat hides when the panel expands, and its focus would leave the window's keys with nowhere to go.
     fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let expand = self.layout.panel != Panel::Expanded;
-        let in_panel = self.model.read(cx).views.values().any(|view| view.focus_handle(cx).is_focused(window)) || self.changes.as_ref().is_some_and(|changes| changes.focus_handle(cx).contains_focused(window, cx)) || self.files.as_ref().is_some_and(|files| files.focus_handle(cx).contains_focused(window, cx));
+        let in_panel = self.model.read(cx).views.values().any(|view| view.focus_handle(cx).is_focused(window)) || self.changes.as_ref().is_some_and(|changes| changes.focus_handle(cx).contains_focused(window, cx)) || self.files.as_ref().is_some_and(|files| files.focus_handle(cx).contains_focused(window, cx)) || self.notes.focus_handle(cx).contains_focused(window, cx);
         if expand && !in_panel {
             window.focus(&self.focus, cx);
         }
@@ -432,7 +437,7 @@ impl Render for Shell {
         let changed = changes.read(cx).files();
         let shown = self.shown_terminals(cx);
         let changes_hidden = self.tab != 0 || self.layout.panel == Panel::Hidden || !changes.read(cx).shows_diff();
-        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window)) || (changes_hidden && changes.focus_handle(cx).contains_focused(window, cx)) || changes.read(cx).hides_focus(window, cx) || ((self.tab != 1 || self.layout.panel == Panel::Hidden) && files.focus_handle(cx).contains_focused(window, cx));
+        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window)) || (changes_hidden && changes.focus_handle(cx).contains_focused(window, cx)) || changes.read(cx).hides_focus(window, cx) || ((self.tab != 1 || self.layout.panel == Panel::Hidden) && files.focus_handle(cx).contains_focused(window, cx)) || ((self.tab != NOTES || self.layout.panel == Panel::Hidden) && self.notes.focus_handle(cx).contains_focused(window, cx));
         if hidden_focus || window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
@@ -611,7 +616,11 @@ impl Render for Shell {
             };
             let fixed = TABS[..TERMINAL].iter().enumerate().map(|(ix, (label, icon, _))| {
                 tab(format!("tab-{}", label.to_lowercase()).into(), (*label).into(), ix == self.tab, cx)
-                    .map(|el| if ix == 0 { el.tooltip(hint("Changes", ShowChanges)) } else { el.tooltip(hint("Files", ShowFiles)) })
+                    .map(|el| match ix {
+                        0 => el.tooltip(hint("Changes", ShowChanges)),
+                        1 => el.tooltip(hint("Files", ShowFiles)),
+                        _ => el.tooltip(hint("Notes", ShowNotes)),
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.tab = ix;
                         this.sync(cx);
@@ -725,6 +734,7 @@ impl Render for Shell {
                 Some(id) => terminals::pane(id, &self.model, cx),
                 None if self.tab == 0 => changes.cached(StyleRefinement::default().size_full()).into_any_element(),
                 None if self.tab == 1 => files.cached(StyleRefinement::default().size_full()).into_any_element(),
+                None if self.tab == NOTES => self.notes.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
                 None => placeholder(TABS[self.tab].2, cx).into_any_element(),
             };
             let panel = v_flex().size_full().bg(theme.background).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(content));
@@ -771,6 +781,12 @@ impl Render for Shell {
                 this.show_tab(1, cx);
                 if let Some(files) = this.files.clone().filter(|_| this.form.is_none()) {
                     files.update(cx, |files, cx| files.focus_tree(window, cx));
+                }
+            }))
+            .on_action(cx.listener(|this, _: &ShowNotes, window, cx| {
+                this.show_tab(NOTES, cx);
+                if this.form.is_none() {
+                    this.notes.update(cx, |notes, cx| notes.focus_note(window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &FindFile, window, cx| {
@@ -1503,6 +1519,17 @@ mod tests {
         act(cx, handle, |window, cx| window.click("tab-changes", cx));
         cx.run_until_parked();
         assert!(cx.update_window(handle, |_, window, cx| shell.focus_handle(cx).is_focused(window)).unwrap());
+    }
+
+    #[gpui_kit::test]
+    fn cmd_shift_n_opens_the_notes_and_saves_what_is_typed(cx: &mut TestAppContext) {
+        let (handle, _) = open(cx, |_| Phase::Ready, None);
+        pulpo_server::chats::save_notes(1, "a").unwrap();
+        act(cx, handle, |window, cx| window.dispatch_action(Box::new(ShowNotes), cx));
+        assert_eq!(act(cx, handle, |window, _| window.find("tab-notes").selected()), Some(true));
+        act(cx, handle, |window, cx| window.input("b", cx));
+        let saved = std::fs::read_to_string(pulpo_server::chats::notes_path(1)).unwrap();
+        assert!(saved == "ab" || saved == "ba", "{saved}");
     }
 
     fn edit_a_file(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<Shell>) {

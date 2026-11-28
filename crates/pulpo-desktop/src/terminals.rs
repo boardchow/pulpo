@@ -86,7 +86,7 @@ mod tests {
         });
         let (link, sent, typed) = pulpo_server::client::recorder_with_input();
         let model = cx.update(|cx| cx.new(|_| Model { workspaces: vec![ws(1, "/code/shop")], current: Some(1), link: Some(link), connected: true, ..Default::default() }));
-        let bounds = Bounds { origin: Point::default(), size: size(px(1280.), px(800.)) };
+        let bounds = Bounds { origin: Point::default(), size: size(px(1440.), px(800.)) };
         let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
         let shell_model = model.clone();
         let (handle, shell) = cx.update(|cx| gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| Shell::new(shell_model, cx))).unwrap());
