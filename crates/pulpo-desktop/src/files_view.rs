@@ -48,9 +48,10 @@ pub struct FilesView {
     _search: Option<Task<()>>,
     _open: Option<Task<()>>,
     _save: Option<Task<()>>,
+    paused: bool,
     _poll: Option<Task<()>>,
     trash: fn(&Path) -> io::Result<()>,
-    _subscriptions: [Subscription; 3],
+    _subscriptions: [Subscription; 4],
 }
 
 struct Folder {
@@ -101,6 +102,10 @@ impl FilesView {
                 cx.notify();
             }),
             cx.subscribe_in(&items, window, |this, _, event: &TreeEvent, window, cx| this.toggle(event, window, cx)),
+            cx.observe_window_activation(window, |this, window, cx| {
+                this.paused = !window.is_window_active();
+                this._poll = this.shown.map(|id| this.poll(id, window, cx));
+            }),
             cx.subscribe_in(&filter, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => this.search(cx),
                 InputEvent::PressEnter { .. } => {
@@ -110,7 +115,7 @@ impl FilesView {
                 _ => {}
             }),
         ];
-        let mut this = Self { model, focus: cx.focus_handle(), filter, back_to_filter: false, items, folders: HashMap::new(), shown: None, note: None, dim: Rc::default(), files: Arc::default(), matches: vec![], hits: None, hit: None, hits_scroll: ScrollHandle::new(), cancel: Arc::default(), _search: None, _open: None, _save: None, _poll: None, trash: files::trash, _subscriptions };
+        let mut this = Self { model, focus: cx.focus_handle(), filter, back_to_filter: false, items, folders: HashMap::new(), shown: None, note: None, dim: Rc::default(), files: Arc::default(), matches: vec![], hits: None, hit: None, hits_scroll: ScrollHandle::new(), cancel: Arc::default(), _search: None, _open: None, _save: None, paused: false, _poll: None, trash: files::trash, _subscriptions };
         this.watch(window, cx);
         this
     }
@@ -340,6 +345,9 @@ impl FilesView {
     }
 
     fn poll(&self, id: u64, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        if self.paused {
+            return Task::ready(());
+        }
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 let Ok(Some((root, dirs, open))) = this.update(cx, |this, _| {
@@ -956,7 +964,7 @@ mod tests {
     use std::path::{Path, PathBuf};
 
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt as _};
-    use gpui_kit::{AnyWindowHandle, Bounds, Entity, Point, Role, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use gpui_kit::{AnyWindowHandle, Bounds, Entity, Point, Role, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, px, size};
     use pulpo_server::client;
 
     use super::*;
@@ -1179,6 +1187,24 @@ mod tests {
         click_row(cx, handle, "src");
         cx.run_until_parked();
         assert_eq!(rows(cx, &view), [(0, "src".into()), (1, "lib.rs".into()), (1, "main.rs".into()), (0, "a.txt".into())]);
+    }
+
+    #[gpui_kit::test]
+    fn lists_files_only_while_the_window_is_active(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", "")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+        VisualTestContext::from_window(handle, cx).deactivate_window();
+        std::fs::write(root.join("b.txt"), "").unwrap();
+        for _ in 0..3 {
+            cx.executor().advance_clock(FILES_POLL);
+            cx.run_until_parked();
+        }
+        assert_eq!(top(cx, &view), ["a.txt"]);
+        cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(top(cx, &view), ["a.txt", "b.txt"]);
     }
 
     #[gpui_kit::test]
