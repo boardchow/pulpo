@@ -201,22 +201,46 @@ pub fn append(file: &Path, entry: &Entry) -> io::Result<()> {
 }
 
 pub fn load(file: &Path) -> io::Result<Vec<Entry>> {
-    let raw = match fs::read(file) {
-        Ok(raw) => raw,
-        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(e) => return Err(e),
-    };
-    let lines: Vec<_> = raw.split(|b| *b == b'\n').enumerate().filter(|(_, l)| !l.is_empty()).collect();
-    let last = lines.len().saturating_sub(1);
-    let mut entries = Vec::new();
-    for (n, (at, line)) in lines.into_iter().enumerate() {
-        match serde_json::from_slice(line) {
-            Ok(entry) => entries.push(entry),
-            Err(e) if n < last => eprintln!("{}: skipping unreadable line {}: {e}", file.display(), at + 1),
-            Err(_) => {}
-        }
+    let raw = read(file)?;
+    Ok(parse(file, &lines(&raw)))
+}
+
+/// The entries of the last session that fit `max_bytes`, newest kept, and how many older ones of it are left out.
+pub fn tail(file: &Path, max_bytes: usize) -> io::Result<(Vec<Entry>, usize)> {
+    let raw = read(file)?;
+    let lines = lines(&raw);
+    // The tag is serialized first, and a newline inside a JSON string is escaped.
+    let start = lines.iter().rposition(|(_, line)| line.starts_with(br#"{"type":"started""#)).unwrap_or(0);
+    let mut used = 0;
+    let kept = lines[start..]
+        .iter()
+        .rev()
+        .take_while(|(_, line)| {
+            used += line.len() + 1;
+            used <= max_bytes
+        })
+        .count();
+    Ok((parse(file, &lines[lines.len() - kept..]), lines.len() - start - kept))
+}
+
+fn read(file: &Path) -> io::Result<Vec<u8>> {
+    match fs::read(file) {
+        Err(e) if e.kind() == io::ErrorKind::NotFound => Ok(Vec::new()),
+        read => read,
     }
-    Ok(entries)
+}
+
+/// Numbered, without a torn last line: the server can stop halfway through writing one.
+fn lines(raw: &[u8]) -> Vec<(usize, &[u8])> {
+    let mut lines: Vec<_> = raw.split(|b| *b == b'\n').enumerate().filter(|(_, l)| !l.is_empty()).collect();
+    if lines.last().is_some_and(|(_, line)| serde_json::from_slice::<serde::de::IgnoredAny>(line).is_err()) {
+        lines.pop();
+    }
+    lines
+}
+
+fn parse(file: &Path, lines: &[(usize, &[u8])]) -> Vec<Entry> {
+    lines.iter().filter_map(|(at, line)| serde_json::from_slice(line).inspect_err(|e| eprintln!("{}: skipping unreadable line {}: {e}", file.display(), at + 1)).ok()).collect()
 }
 
 pub fn base64(bytes: &[u8]) -> String {
@@ -332,6 +356,29 @@ mod tests {
         std::fs::write(&file, raw).unwrap();
         append(&file, &prompt("three")).unwrap();
         assert_eq!(load(&file).unwrap(), vec![prompt("one"), prompt("two"), prompt("three")]);
+    }
+
+    #[test]
+    fn tail_reads_the_newest_entries_of_the_last_session() {
+        let dir = crate::scratch("transcript-tail");
+        let file = dir.join("chat.jsonl");
+        let started = |session: &str| Entry::Started { agent: "Claude".into(), session: session.into() };
+        append(&file, &started("s1")).unwrap();
+        append(&file, &prompt("old")).unwrap();
+        let mut raw = std::fs::read(&file).unwrap();
+        raw.extend_from_slice(b"not json\n");
+        std::fs::write(&file, raw).unwrap();
+        append(&file, &started("s2")).unwrap();
+        append(&file, &prompt("one")).unwrap();
+        append(&file, &prompt("two")).unwrap();
+        assert_eq!(tail(&file, usize::MAX).unwrap(), (vec![started("s2"), prompt("one"), prompt("two")], 0));
+        let two = serde_json::to_vec(&prompt("two")).unwrap().len() + 1;
+        assert_eq!(tail(&file, two).unwrap(), (vec![prompt("two")], 2));
+        let mut raw = std::fs::read(&file).unwrap();
+        raw.extend_from_slice(br#"{"type":"started","ag"#);
+        std::fs::write(&file, raw).unwrap();
+        assert_eq!(tail(&file, usize::MAX).unwrap().0, vec![started("s2"), prompt("one"), prompt("two")]);
+        assert_eq!(tail(&dir.join("missing.jsonl"), usize::MAX).unwrap(), (vec![], 0));
     }
 
     #[test]

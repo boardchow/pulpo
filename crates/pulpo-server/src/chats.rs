@@ -394,23 +394,11 @@ impl Chats {
         }
     }
 
-    /// The current session's newest entries that fit `TRANSCRIPT_BYTES`, and how many older ones are left out.
     pub fn transcript(&self, workspace: u64) -> (Vec<Entry>, usize) {
-        let mut entries = transcript::load(&dir(workspace).join("transcript.jsonl")).unwrap_or_else(|e| {
+        transcript::tail(&dir(workspace).join("transcript.jsonl"), TRANSCRIPT_BYTES).unwrap_or_else(|e| {
             eprintln!("reading the chat of workspace {workspace}: {e}");
-            Vec::new()
-        });
-        if let Some(start) = entries.iter().rposition(|e| matches!(e, Entry::Started { .. })) {
-            entries.drain(..start);
-        }
-        let mut used = 0;
-        let kept = entries.iter().rev().take_while(|e| {
-            used += serde_json::to_vec(e).map_or(0, |json| json.len());
-            used <= TRANSCRIPT_BYTES
-        });
-        let skipped = entries.len() - kept.count();
-        entries.drain(..skipped);
-        (entries, skipped)
+            (Vec::new(), 0)
+        })
     }
 
     pub fn drain(&mut self) -> Vec<(u64, Entry)> {
