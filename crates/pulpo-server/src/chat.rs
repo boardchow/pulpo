@@ -172,7 +172,10 @@ async fn handle(
                     match notification.update {
                         info @ (U::AvailableCommandsUpdate(_) | U::CurrentModeUpdate(_) | U::ConfigOptionUpdate(_) | U::UsageUpdate(_)) => emit(ChatEvent::Info(info)),
                         _ if replaying.load(Ordering::SeqCst) => {}
-                        update => emit(ChatEvent::Entry(Entry::Update { update })),
+                        mut update => {
+                            slim(&mut update);
+                            emit(ChatEvent::Entry(Entry::Update { update }))
+                        }
                     }
                     Ok(())
                 }
@@ -185,7 +188,9 @@ async fn handle(
                 async move |request: acp::RequestPermissionRequest, responder, _cx| {
                     let id = REQUESTS.fetch_add(1, Ordering::Relaxed);
                     waiting.lock().unwrap().insert(id, responder);
-                    emit(ChatEvent::Entry(Entry::Permission { request: id, tool_call: request.tool_call, options: request.options }));
+                    let mut tool_call = request.tool_call;
+                    slim_call(&mut tool_call);
+                    emit(ChatEvent::Entry(Entry::Permission { request: id, tool_call, options: request.options }));
                     Ok(())
                 }
             },
@@ -332,4 +337,41 @@ fn tail(log: &Path) -> String {
     let text = String::from_utf8_lossy(&fs::read(log).unwrap_or_default()).into_owned();
     let lines: Vec<&str> = text.lines().collect();
     lines[lines.len().saturating_sub(20)..].join("\n")
+}
+
+fn slim(update: &mut acp::SessionUpdate) {
+    match update {
+        acp::SessionUpdate::ToolCall(call) => (call.raw_input, call.raw_output, call.meta) = (None, None, None),
+        acp::SessionUpdate::ToolCallUpdate(call) => slim_call(call),
+        _ => {}
+    }
+}
+
+fn slim_call(call: &mut acp::ToolCallUpdate) {
+    (call.fields.raw_input, call.fields.raw_output, call.meta) = (None, None, None);
+}
+
+#[cfg(test)]
+mod tests {
+    use serde_json::json;
+
+    use super::*;
+
+    #[test]
+    fn slim_drops_the_raw_fields_and_keeps_what_is_shown() {
+        let raw = json!({"title": "Read a.txt", "status": "completed", "content": [{"type": "content", "content": {"type": "text", "text": "one"}}], "rawInput": {"path": "a.txt"}, "rawOutput": "one", "_meta": {"x": 1}});
+        for kind in ["tool_call", "tool_call_update"] {
+            let mut value = raw.clone();
+            value.as_object_mut().unwrap().extend([("sessionUpdate".to_string(), json!(kind)), ("toolCallId".to_string(), json!("t1"))]);
+            let mut update: acp::SessionUpdate = serde_json::from_value(value).unwrap();
+            slim(&mut update);
+            let slim = serde_json::to_value(&update).unwrap();
+            for key in ["rawInput", "rawOutput", "_meta"] {
+                assert!(slim.get(key).is_none(), "{kind} kept {key}: {slim}");
+            }
+            for key in ["title", "status", "content"] {
+                assert!(slim.get(key).is_some(), "{kind} lost {key}: {slim}");
+            }
+        }
+    }
 }
