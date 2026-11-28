@@ -860,4 +860,60 @@ mod tests {
         .unwrap();
         assert!(sent.lock().unwrap().contains(&ToServer::NewSession { workspace: 1 }));
     }
+
+    #[repr(C)]
+    #[derive(Default)]
+    struct MallocStats {
+        blocks_in_use: u32,
+        size_in_use: usize,
+        max_size_in_use: usize,
+        size_allocated: usize,
+    }
+
+    unsafe extern "C" {
+        fn malloc_zone_statistics(zone: *mut std::ffi::c_void, stats: *mut MallocStats);
+    }
+
+    fn heap() -> usize {
+        let mut stats = MallocStats::default();
+        unsafe { malloc_zone_statistics(std::ptr::null_mut(), &mut stats) };
+        stats.size_in_use
+    }
+
+    const TYPESCRIPT: &str = r#"```typescript
+import type { Request, Response } from "express";
+type Result<T, E = Error> = { ok: true; value: T } | { ok: false; error: E };
+export abstract class Repo<T extends { id: string }> {
+  private readonly cache = new Map<string, T>();
+  constructor(protected readonly table: string) {}
+  abstract load(id: string): Promise<T | undefined>;
+  async get(id: string): Promise<Result<T>> {
+    const hit = this.cache.get(id) ?? (await this.load(id));
+    if (!hit) return { ok: false, error: new Error(`no ${this.table} ${id}`) };
+    return { ok: true, value: hit };
+  }
+}
+export async function handler(req: Request, res: Response): Promise<void> {
+  const { email, age = 18, ...rest } = req.body;
+  res.json({ email, adult: age >= 18, re: /^\d{3}-\d+$/gi.test(email), rest });
+}
+```"#;
+
+    #[gpui_kit::test]
+    fn highlighting_a_language_keeps_little_memory(cx: &mut TestAppContext) {
+        let (handle, _, model, _) = open(cx, vec![chat(1, ChatStatus::Quiet)]);
+        let show = |cx: &mut TestAppContext, markdown: &str| {
+            let entries = vec![Entry::Started { agent: "Claude".into(), session: "s1".into() }, prompt("go"), chunk(markdown)];
+            apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries, skipped: 0 });
+            for _ in 0..3 {
+                cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+                cx.run_until_parked();
+            }
+        };
+        show(cx, "```\nwarm up\n```");
+        let before = heap();
+        show(cx, TYPESCRIPT);
+        let kept = heap().saturating_sub(before);
+        assert!(kept < 50 << 20, "a TypeScript block kept {} MB", kept >> 20);
+    }
 }
