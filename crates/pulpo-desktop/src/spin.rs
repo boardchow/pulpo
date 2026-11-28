@@ -2,14 +2,48 @@ use std::sync::LazyLock;
 use std::time::{Duration, Instant};
 
 use gpui_kit::component::{Icon, IconName, Sizable as _, Size};
-use gpui_kit::{Context, ElementId, Hsla, IntoElement, ParentElement as _, Render, RenderOnce, Styled as _, Transformation, Window, div, percentage, px};
+use gpui_kit::{App, AppContext as _, Context, ElementId, Entity, Global, Hsla, IntoElement, ParentElement as _, Render, RenderOnce, Styled as _, Task, Transformation, WeakEntity, Window, div, percentage, px};
 
+const TICK: Duration = Duration::from_millis(33);
 const TURN: Duration = Duration::from_millis(800);
 const PULSE: Duration = Duration::from_millis(680);
 const STILL: f32 = 0.3;
 const DOT: f32 = 4.;
 const GAP: f32 = 9.;
 static START: LazyLock<Instant> = LazyLock::new(Instant::now);
+
+/// One timer for every indicator on screen, so several of them cost one redraw per tick.
+struct Beat {
+    _tick: Task<()>,
+}
+
+struct Shared(WeakEntity<Beat>);
+
+impl Global for Shared {}
+
+fn beat<S: 'static>(cx: &mut Context<S>) -> Entity<Beat> {
+    let beat = cx.try_global::<Shared>().and_then(|shared| shared.0.upgrade()).unwrap_or_else(|| {
+        let beat = cx.new(|cx| Beat {
+            _tick: cx.spawn(async move |this, cx| {
+                loop {
+                    cx.background_executor().timer(TICK).await;
+                    if this.update(cx, |_, cx| cx.notify()).is_err() {
+                        return;
+                    }
+                }
+            }),
+        });
+        cx.set_global(Shared(beat.downgrade()));
+        beat
+    });
+    cx.observe(&beat, |_, _, cx| cx.notify()).detach();
+    beat
+}
+
+#[cfg(test)]
+pub fn ticking(cx: &App) -> bool {
+    cx.try_global::<Shared>().is_some_and(|shared| shared.0.upgrade().is_some())
+}
 
 /// Spins whatever the reduce-motion setting says: the kit's Spinner stops with it.
 #[derive(IntoElement)]
@@ -28,20 +62,20 @@ impl Spin {
 struct Turning {
     size: Size,
     color: Hsla,
+    _beat: Entity<Beat>,
 }
 
 impl Render for Turning {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        window.request_animation_frame();
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let turns = (START.elapsed().as_secs_f32() / TURN.as_secs_f32()).fract();
         div().child(Icon::new(IconName::Loader).with_size(self.size).text_color(self.color).transform(Transformation::rotate(percentage(turns))))
     }
 }
 
 impl RenderOnce for Spin {
-    fn render(self, window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let (size, color) = (self.size, self.color);
-        window.use_keyed_state(self.id, cx, move |_, _| Turning { size, color })
+        window.use_keyed_state(self.id, cx, move |_, cx| Turning { size, color, _beat: beat(cx) })
     }
 }
 
@@ -60,6 +94,7 @@ impl Dots {
 
 struct Waving {
     color: Hsla,
+    _beat: Entity<Beat>,
 }
 
 /// Two opposite corners swap, each along a curve around the corner on its left, so all four line up halfway.
@@ -80,17 +115,16 @@ fn square(pulses: f32) -> [(f32, f32); 4] {
 }
 
 impl Render for Waving {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        window.request_animation_frame();
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let dots = square(START.elapsed().as_secs_f32() / PULSE.as_secs_f32());
         div().relative().size(px(DOT + GAP)).children(dots.map(|(x, y)| div().absolute().left(px(x * GAP)).top(px(y * GAP)).size(px(DOT)).rounded_full().bg(self.color)))
     }
 }
 
 impl RenderOnce for Dots {
-    fn render(self, window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color;
-        window.use_keyed_state(self.id, cx, move |_, _| Waving { color })
+        window.use_keyed_state(self.id, cx, move |_, cx| Waving { color, _beat: beat(cx) })
     }
 }
 
@@ -111,35 +145,59 @@ impl Blink {
 
 struct Blinking {
     color: Hsla,
+    _beat: Entity<Beat>,
 }
 
 impl Render for Blinking {
-    fn render(&mut self, window: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-        window.request_animation_frame();
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         let beat = (std::f32::consts::TAU * START.elapsed().as_secs_f32() / BLINK.as_secs_f32()).cos() * 0.5 + 0.5;
         div().size(px(8.)).rounded_full().bg(self.color).opacity(0.25 + 0.75 * beat)
     }
 }
 
 impl RenderOnce for Blink {
-    fn render(self, window: &mut Window, cx: &mut gpui_kit::App) -> impl IntoElement {
+    fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
         let color = self.color;
-        window.use_keyed_state(self.id, cx, move |_, _| Blinking { color })
+        window.use_keyed_state(self.id, cx, move |_, cx| Blinking { color, _beat: beat(cx) })
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use gpui_kit::{Render, TestAppContext, px, size};
+    use gpui_kit::prelude::FluentBuilder as _;
+    use gpui_kit::{Render, TestAppContext, WindowHandle, px, size};
 
     use super::*;
 
-    struct Host;
+    struct Host {
+        renders: usize,
+        all: bool,
+    }
 
     impl Render for Host {
         fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
-            Spin::new("spin", Size::Small, gpui_kit::rgb(0xffffff).into())
+            self.renders += 1;
+            let white = gpui_kit::rgb(0xffffff).into();
+            div().child(Spin::new("spin", Size::Small, white)).when(self.all, |host| host.child(Dots::new("dots", white)).child(Blink::new("blink", white)))
         }
+    }
+
+    fn open(cx: &mut TestAppContext, all: bool) -> WindowHandle<Host> {
+        cx.update(|cx| {
+            gpui_kit::init(cx);
+            crate::theme::apply(cx);
+            assert!(cx.reduce_motion());
+        });
+        let window = cx.open_window(size(px(100.), px(100.)), move |_, _| Host { renders: 0, all });
+        cx.run_until_parked();
+        window
+    }
+
+    fn renders_per_tick(cx: &mut TestAppContext, window: WindowHandle<Host>) -> usize {
+        let before = window.update(cx, |host, _, _| host.renders).unwrap();
+        cx.executor().advance_clock(TICK);
+        cx.run_until_parked();
+        window.update(cx, |host, _, _| host.renders).unwrap() - before
     }
 
     #[test]
@@ -158,14 +216,17 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn keeps_requesting_frames_even_when_motion_is_reduced(cx: &mut TestAppContext) {
-        cx.update(|cx| {
-            gpui_kit::init(cx);
-            crate::theme::apply(cx);
-            assert!(cx.reduce_motion());
-        });
-        let window = cx.open_window(size(px(100.), px(100.)), |_, _| Host);
-        cx.run_until_parked();
-        assert!(window.update(cx, |_, window, cx| window.simulate_next_frame(cx)).unwrap() > 0);
+    fn ticks_on_a_timer_even_when_motion_is_reduced(cx: &mut TestAppContext) {
+        let window = open(cx, false);
+        assert_eq!(window.update(cx, |_, window, cx| window.simulate_next_frame(cx)).unwrap(), 0);
+        assert_eq!(renders_per_tick(cx, window), 1);
+        assert_eq!(renders_per_tick(cx, window), 1);
+    }
+
+    #[gpui_kit::test]
+    fn several_indicators_share_one_tick(cx: &mut TestAppContext) {
+        let window = open(cx, true);
+        assert_eq!(renders_per_tick(cx, window), 1);
+        assert_eq!(renders_per_tick(cx, window), 1);
     }
 }

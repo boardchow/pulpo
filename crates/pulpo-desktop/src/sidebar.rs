@@ -415,7 +415,7 @@ mod tests {
             cx.update_window(handle, |_, window, cx| {
                 window.render_frame(cx);
                 assert_eq!(window.find("status-1").label(), Some(tooltip));
-                assert!(window.simulate_next_frame(cx) > 0);
+                assert!(crate::spin::ticking(cx));
             })
             .unwrap();
         }
