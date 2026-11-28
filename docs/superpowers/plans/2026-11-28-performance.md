@@ -590,3 +590,34 @@ It printed 22 on the build of 28 November. With the cap it stays small (the 3 ke
 - **Copies made on each render** (`chat_view.rs:503`, `composer.rs:509` and `:365`, `sidebar.rs:136` and `:252`). They were under 1% of a redraw in the profile, and B1 makes redraws four times rarer.
 - **The pull request poll** (30 s, one `gh api graphql` per ready workspace). Its cadence was the owner's choice.
 - **Also seen while reading, not measured:** the commit list has no cap (`changes.rs:55`), search hits are not virtualized (`files_view.rs:904`), the `?` search reads files one after the other (`files.rs:148`), and typing in the Files editor compares the whole text with the saved copy on each key (`files_view.rs:233`). Promote any of these to a task if they show up in use.
+
+---
+
+## Track E, continued: what slows streaming down
+
+### Task E5: Make a streamed chunk cost the same late in a message as early
+
+**Finding (measured, headless, from E4):** a temporary probe streamed three messages in 43 character chunks through `ToClient::ChatEntry`, each chunk drawn once, in a debug build (the kit and gpui at `opt-level = 3`, as `make test` builds them). Per chunk:
+
+| Message | Chunks | First tenth | Last tenth | Average | Worst |
+|---|---|---|---|---|---|
+| One 300 line Rust code block, 15 KB | 370 | 4.1 ms | 41 ms | 22 ms | 43 ms |
+| Prose, a paragraph every 4 sentences, 63 KB | 1,522 | 1.0 ms | 8.3 ms | 4.7 ms | 10 ms |
+| The same text as one paragraph, 63 KB | 1,510 | 2.6 ms | 138 ms | 56 ms | 152 ms |
+
+The markdown parse is not the step that grows: the kit already appends a chunk to its parse (`TextViewState::set_text` calls `push_str` when the new text extends the old). `sample` of the test process late in each message found two other steps:
+
+1. **One long paragraph: the selectable text's line boxes, at paint.** 2,483 of about 2,600 main thread samples were in `LineLayout::x_for_index` (gpui-pre `text_system/line_layout.rs:109`), called by `Inline::text_line_bounds` (gpui-base 0.11 `text/inline.rs:1072`) from `Inline::paint` (`:1368`), which runs only for selectable text, as the chat's is. `text_line_bounds` calls `x_for_index` twice per wrapped row, and `x_for_index` scans the line's glyphs from the start each time, so a paragraph costs rows times glyphs on every paint.
+2. **A code block: highlighting it whole again.** Most samples were in syntect's `ParseState::parse_line`, through `CodeBlock::highlighted_styles` (gpui-base `text/node.rs:2625`) and the vendored kit's `component_code_block_highlighter` (`vendor/gpui-component/src/text/mod.rs:131`). The kit caches a block's styles until the block changes, which a streamed block does on every chunk, so each chunk highlights every line of the block again. A redraw without new text (an indicator's tick) hits the cache and costs nothing here.
+
+The prose message grows too, but only linearly: every paragraph is painted again on each chunk.
+
+**Smallest fixes:**
+
+1. In `text_line_bounds`, take each row's start and end x from the wrap boundary glyphs it already indexes (`layout.runs[b.run_ix].glyphs[b.glyph_ix].position.x`, and `layout.width` for the last row) instead of calling `x_for_index`. That makes it linear in rows. gpui-base is not vendored: this needs a fourth vendored crate (`vendor/gpui-base`, with the same kind of `[patch.crates-io]` comment), or a fix upstream. Report it upstream either way.
+2. In the vendored kit's code block highlighter, keep the syntect parse and highlight state after each line of the last block highlighted per language, and when the new code starts with the same complete lines, resume from the last of them. Lines already highlighted keep their styles. This stays inside `vendor/gpui-component`.
+
+- [ ] **Step 1:** add a probe like E4's as a kept test: stream a 300 line code block and assert the last tenth of chunks costs at most three times the first tenth. See it fail (today about ten times).
+- [ ] **Step 2:** implement fix 2 and see the test pass. Check that highlight colors are unchanged in a finished block.
+- [ ] **Step 3:** decide with the owner whether fix 1 is worth a fourth vendored crate; if yes, vendor gpui-base unchanged in one commit, then fix `text_line_bounds` with the same kind of test for one long paragraph.
+- [ ] **Step 4:** run `make test`, then commit each fix on its own.
