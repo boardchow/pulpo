@@ -55,6 +55,7 @@ pub struct ChangesView {
     branch: String,
     branch_files: usize,
     commits_open: bool,
+    paused: bool,
     _poll: Option<Task<()>>,
 }
 
@@ -77,9 +78,14 @@ impl ChangesView {
             }
         })
         .detach();
+        cx.observe_window_activation(window, |this, window, cx| {
+            this.paused = !window.is_window_active();
+            this.poll(cx);
+        })
+        .detach();
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |this, window, cx| window.focus(&this.state.focus_handle(cx), cx)).detach();
-        let mut this = Self { model, focus, patch: Arc::default(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, at_top: None, picked: false, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, _poll: None };
+        let mut this = Self { model, focus, patch: Arc::default(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, at_top: None, picked: false, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, paused: false, _poll: None };
         this.watch(cx);
         this
     }
@@ -158,7 +164,7 @@ impl ChangesView {
     }
 
     fn poll(&mut self, cx: &mut Context<Self>) {
-        self._poll = self.root.clone().map(|root| {
+        self._poll = self.root.clone().filter(|_| !self.paused).map(|root| {
             cx.spawn(async move |this, cx| {
                 let mut untracked = changes::Untracked::default();
                 loop {
@@ -795,7 +801,7 @@ pub(crate) mod tests {
 
     use gpui_kit::component::diff::{DiffFile, DiffLineRange, DiffParseOptions, DiffSide};
     use gpui_kit::test::TestWindowExt as _;
-    use gpui_kit::{AnyWindowHandle, Bounds, Entity, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use gpui_kit::{AnyWindowHandle, Bounds, Entity, Point, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, px, size};
     use pulpo_server::client;
     use pulpo_server::proto::ToServer;
 
@@ -946,6 +952,25 @@ pub(crate) mod tests {
         cx.executor().advance_clock(CHANGES_POLL);
         cx.run_until_parked();
         assert_eq!(paths(cx, &view), ["b.txt", "c.txt"], "a vanished commit goes back to All changes");
+    }
+
+    #[gpui_kit::test]
+    fn asks_git_only_while_the_window_is_active(cx: &mut TestAppContext) {
+        let repo = repo(false);
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+        assert!(paths(cx, &view).is_empty());
+        VisualTestContext::from_window(handle, cx).deactivate_window();
+        std::fs::write(repo.join("a.txt"), "changed\n").unwrap();
+        for _ in 0..3 {
+            cx.executor().advance_clock(CHANGES_POLL);
+            cx.run_until_parked();
+        }
+        assert!(paths(cx, &view).is_empty());
+        cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
+        cx.run_until_parked();
+        assert_eq!(paths(cx, &view), ["a.txt"]);
     }
 
     #[gpui_kit::test]

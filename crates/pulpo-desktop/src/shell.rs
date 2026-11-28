@@ -44,6 +44,7 @@ pub struct Shell {
     branch: Option<String>,
     branch_root: Option<PathBuf>,
     _branch_poll: Option<Task<()>>,
+    active: bool,
     focus: FocusHandle,
     watching: Option<Vec<u32>>,
     first_shell: Option<u64>,
@@ -84,6 +85,7 @@ impl Shell {
             branch: None,
             branch_root: None,
             _branch_poll: None,
+            active: true,
             focus: cx.focus_handle(),
             watching: None,
             first_shell: None,
@@ -102,12 +104,13 @@ impl Shell {
 
     fn watch_branch(&mut self, cx: &mut Context<Self>) {
         let root = self.model.read(cx).current().map(|ws| ws.root.clone());
-        if root == self.branch_root {
+        if root != self.branch_root {
+            (self.branch_root, self.branch, self._branch_poll) = (root, None, None);
+        }
+        if !self.active || self._branch_poll.is_some() {
             return;
         }
-        self.branch_root = root.clone();
-        self.branch = None;
-        self._branch_poll = root.map(|root| {
+        self._branch_poll = self.branch_root.clone().map(|root| {
             cx.spawn(async move |this, cx| {
                 loop {
                     let at = root.clone();
@@ -399,6 +402,11 @@ fn placeholder(text: impl Into<SharedString>, cx: &Context<Shell>) -> impl IntoE
 
 impl Render for Shell {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if window.is_window_active() != self.active {
+            self.active = !self.active;
+            self._branch_poll = None;
+            self.watch_branch(cx);
+        }
         let composing = self.model.read(cx).new_workspace || self.model.read(cx).workspaces.is_empty();
         if !composing {
             self.form = None;
@@ -796,7 +804,7 @@ mod tests {
     use super::*;
     use gpui_kit::test::{TestEventExt as _, TestQueryExt as _, TestWindowExt};
     use pulpo_server::workspaces::{Kind, Workspace};
-    use gpui_kit::{Bounds, Point, TestAppContext, WindowBounds, WindowOptions, px, size};
+    use gpui_kit::{Bounds, Point, TestAppContext, VisualTestContext, WindowBounds, WindowOptions, px, size};
 
     #[gpui_kit::test]
     fn without_workspaces_shows_the_new_workspace_page(cx: &mut TestAppContext) {
@@ -838,6 +846,7 @@ mod tests {
             let options = WindowOptions { window_bounds: Some(WindowBounds::Windowed(bounds)), ..Default::default() };
             gpui_kit::open_window(options, cx, |_, cx| cx.new(|cx| Shell::new(model, cx))).unwrap()
         });
+        cx.update_window(opened.0, |_, window, _| window.activate_window()).unwrap();
         cx.run_until_parked();
         opened
     }
@@ -1124,6 +1133,42 @@ mod tests {
         assert_eq!(branch(cx).as_deref(), Some("main"));
         git(&["checkout", "-q", "-b", "feature"]);
         cx.executor().advance_clock(BRANCH_POLL);
+        cx.run_until_parked();
+        assert_eq!(branch(cx).as_deref(), Some("feature"));
+    }
+
+    #[gpui_kit::test]
+    fn the_branch_is_asked_only_while_the_window_is_active(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        let branch = |cx: &mut TestAppContext| {
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("branch").and_then(|b| b.label().map(String::from))
+            })
+            .unwrap()
+        };
+        let repo = layout::scratch("branch-paused");
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).current_dir(&repo).output().unwrap().status.success());
+        git(&["init", "-q", "-b", "main"]);
+        git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.workspaces[0] = Workspace { root: repo.clone(), kind: Kind::Folder, worktree: None, ..m.workspaces[0].clone() };
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert_eq!(branch(cx).as_deref(), Some("main"));
+        VisualTestContext::from_window(handle, cx).deactivate_window();
+        assert_eq!(branch(cx).as_deref(), Some("main"));
+        git(&["checkout", "-q", "-b", "feature"]);
+        for _ in 0..3 {
+            cx.executor().advance_clock(BRANCH_POLL);
+            cx.run_until_parked();
+        }
+        assert_eq!(branch(cx).as_deref(), Some("main"));
+        cx.update_window(handle, |_, window, _| window.activate_window()).unwrap();
         cx.run_until_parked();
         assert_eq!(branch(cx).as_deref(), Some("feature"));
     }
