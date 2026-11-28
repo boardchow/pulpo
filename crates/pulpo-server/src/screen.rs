@@ -129,16 +129,8 @@ pub fn screen(term: &mut Term<impl EventListener>, full: bool) -> Screen {
             continue;
         };
         let wide = flags.contains(Flags::WIDE_CHAR);
-        let mut text = if flags.contains(Flags::HIDDEN) {
-            " ".to_string()
-        } else {
-            cell.c.to_string()
-        };
-        if flags.contains(Flags::LEADING_WIDE_CHAR_SPACER) {
-            text = " ".to_string();
-        } else if let (Some(extra), false) = (cell.zerowidth(), flags.contains(Flags::HIDDEN)) {
-            text.extend(extra);
-        }
+        let blanked = flags.intersects(Flags::HIDDEN | Flags::LEADING_WIDE_CHAR_SPACER);
+        let (c, extra) = if blanked { (' ', None) } else { (cell.c, cell.zerowidth()) };
         let (mut fg, mut bg) = (paint(term, cell.fg), paint(term, cell.bg));
         if flags.contains(Flags::INVERSE) {
             let resolve = |p, default| {
@@ -154,18 +146,23 @@ pub fn screen(term: &mut Term<impl EventListener>, full: bool) -> Screen {
         let cols_taken = if wide { 2 } else { 1 };
         let blank = point.column.0 >= blank_from[point.line];
         let joins = std::mem::replace(&mut was_blank, blank) == blank;
-        match line.runs.last_mut() {
-            Some(run) if joins && (run.fg, run.bg, run.flags) == (fg, bg, bits) => {
-                run.text.push_str(&text);
+        match line.runs.last_mut().filter(|run| joins && (run.fg, run.bg, run.flags) == (fg, bg, bits)) {
+            Some(run) => {
+                run.text.push(c);
+                run.text.extend(extra.into_iter().flatten());
                 run.cols += cols_taken;
             }
-            _ => line.runs.push(Run {
-                text,
-                cols: cols_taken,
-                fg,
-                bg,
-                flags: bits,
-            }),
+            None => {
+                let mut text = String::from(c);
+                text.extend(extra.into_iter().flatten());
+                line.runs.push(Run {
+                    text,
+                    cols: cols_taken,
+                    fg,
+                    bg,
+                    flags: bits,
+                });
+            }
         }
     }
     let cursor = (offset == 0 && content.mode.contains(TermMode::SHOW_CURSOR))
