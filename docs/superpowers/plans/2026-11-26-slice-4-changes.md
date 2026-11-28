@@ -195,7 +195,7 @@ A bar at the bottom of the Changes view while the current workspace has comments
 ### Task 6: File tree, look and spec
 
 **Files:**
-- Modify: `crates/pulpo-desktop/src/changes_view.rs`, `crates/pulpo-desktop/src/shell.rs`, `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md`, `docs/superpowers/plans/2026-11-25-slice-1-followups.md`
+- Modify: `crates/pulpo-desktop/src/changes_view.rs`, `crates/pulpo-desktop/src/shell.rs`, `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md`, `docs/superpowers/backlog.md`
 
 **Interfaces:**
 - Consumes: `ChangesView::scroll_to`.

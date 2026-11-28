@@ -638,6 +638,4 @@ Pulpo Dark, from Pulpo's `theme.rs`:
   6. PR watcher and notifications;
   7. keys, palette, visual polish.
 
-  To consider after these:
-  - Linear issues in Pulpo.
-  - Side chats outside any workspace, to ask quick unrelated questions.
+  Ideas for after these are in the [backlog](../backlog.md).

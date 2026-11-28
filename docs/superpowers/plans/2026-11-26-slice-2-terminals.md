@@ -612,7 +612,7 @@ assert_eq!(mouse(MouseKind::Down, Button::Left, 4, 2, Modifiers::default(), &sgr
 **Files:**
 - Modify: `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md` ("Architecture": the single emulator in the
   server and frames to the app, ruling S2-1; "Terminal tab": what shipped; the upgrade replay limit),
-  `docs/superpowers/plans/2026-11-25-slice-1-followups.md` (add this slice's deferred items).
+  `docs/superpowers/backlog.md` (add this slice's deferred items).
 
 - [ ] **Step 1: Update the spec and the follow-ups.**
 - [ ] **Step 2:** `make test` pristine, then `make docker`.

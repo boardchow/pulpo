@@ -327,7 +327,7 @@ New `ToClient` variants: `Agents { names: Vec<String> }` (sent after `Hello`), `
 ### Task 9: Real agents, look and spec
 
 **Files:**
-- Modify: spec (only what the build changed), `docs/superpowers/plans/2026-11-25-slice-1-followups.md` (deferred items)
+- Modify: spec (only what the build changed), `docs/superpowers/backlog.md` (deferred items)
 
 - [ ] **Step 1:** Run the app against the real Claude adapter in a scratch folder workspace (never in the owner's repositories): send a prompt, open a tool card, answer a permission, run a command block, restart the server and check the chat resumes. Note any adapter behavior the fake agent doesn't cover and add it to the fake agent and a test.
 - [ ] **Step 2:** Render the chat offscreen with a long transcript and compare with Claude Desktop's chat: spacing, bubble, card density. Fix what differs.

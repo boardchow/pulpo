@@ -574,13 +574,9 @@ It printed 22 on the build of 28 November. With the cap it stays small (the 3 ke
 - [ ] The owner runs `make install`, edits `~/.config/pulpo-desktop/agents.toml` as in F1, and stops the leftover servers as in F2.
 - [ ] Measure again after a working day with the commands in "How to measure", and put the numbers beside the baseline table at the top: window memory and heap, GPU memory and the buffer count from G1, CPU with one agent working, CPU with the window in the background.
 
-## Later: needs its own design before it is a task
+## Later
 
-- **A file system watcher in place of the polls.** `notify` 8.2 is already in `Cargo.lock` with its FSEvents backend (through the kit), so no new download. One watcher per shown workspace would replace the Changes, Files and branch polls. Open questions: which paths to ignore, how to debounce an agent writing many files, what happens on network or very large trees.
-- **Indicators as GPUI scene animations.** `svg().with_timed_transformation` moves a sprite without rebuilding the scene, so a tick would cost no layout and no paint. It is off because `theme.rs:102` forces reduced motion and gpui-pre honors it in `elements/svg.rs`. It needs either an exemption in gpui-pre or another way to keep the kit's own animations off.
-- **The message list as its own cached view.** It would help while the dots show and no tool runs. A running tool row has its own spinner inside the list, which would make the list dirty again on each tick, so the gain is limited to waiting and thinking states.
-- **The five frame buffers (116 MB at this window size).** Measured with a small standalone Metal program: a layer driven by a `CAMetalDisplayLink` gets 5 drawables whatever `maximumDrawableCount` (2 or 3) and `preferredFrameLatency` (1 or 2) are set to, and it keeps them while the link is paused. Without the display link the layer gets exactly what it asks for (3 gave 3, 2 gave 2). So asking GPUI for fewer buffers changes nothing. GPUI uses the display link on macOS 14 and later and still has the older CVDisplayLink path, chosen at `vendor/gpui-pre-macos/src/window.rs:1161`, in the copy we already vendor. One line there would take the window from 5 buffers to 3, which is 46 MB less here. The price (read, not measured): the older path wakes the window on every screen refresh while it is visible, where the display link pauses when nothing changes, and frames may be paced differently. Before this is a task it needs the owner's eyes on scrolling, typing and resizing, and a reading of the idle CPU.
-- **The diff's context.** `--unified=1000000` (`changes.rs:64`) puts every changed file in the patch in full so the diff can expand its context. A smaller context would change how expanding works.
+The ideas that need their own design are in the [backlog](../backlog.md#performance).
 
 ## Not planned, with the reason
 
@@ -589,7 +585,6 @@ It printed 22 on the build of 28 November. With the cap it stays small (the 3 ke
 - **A binary format for screen frames.** A frame encodes in 8 to 91 µs and decodes in 11 to 221 µs.
 - **Copies made on each render** (`chat_view.rs:503`, `composer.rs:509` and `:365`, `sidebar.rs:136` and `:252`). They were under 1% of a redraw in the profile, and B1 makes redraws four times rarer.
 - **The pull request poll** (30 s, one `gh api graphql` per ready workspace). Its cadence was the owner's choice.
-- **Also seen while reading, not measured:** the commit list has no cap (`changes.rs:55`), search hits are not virtualized (`files_view.rs:904`), the `?` search reads files one after the other (`files.rs:148`), and typing in the Files editor compares the whole text with the saved copy on each key (`files_view.rs:233`). Promote any of these to a task if they show up in use.
 
 ---
 

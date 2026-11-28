@@ -1,6 +1,37 @@
-# Slice 1: known follow-ups
+# Backlog: ideas and follow-ups
 
-Findings from the slice 1 task reviews and final review that were judged safe to defer. Fix them when the code they touch is next changed, or in the polish slice. Names below predate the rename to pulpo-desktop.
+Everything noted and not built yet, in one place. An idea gets its own spec or plan before it is built. A follow-up is fixed when the code it touches is next changed.
+
+## Ideas
+
+- **Linear issues in Pulpo.** The MVP left it out (tickets are pasted, agents use their own Linear tools); it was the first integration the owner wanted after the slices.
+- **Side chats** outside any workspace, to ask quick unrelated questions.
+- **Codex and Gemini agents.** Their entries are already in `agents.toml`, commented out; neither has been tried in Pulpo.
+- **Notarized releases.** `make install` signs ad hoc today.
+
+## Performance
+
+From the [performance plan](plans/2026-11-28-performance.md), whose tracks A to G are done.
+
+- **Streaming a long message** (Task E5, measured in the plan):
+  - B: resume the vendored kit's code block highlighter where it stopped, instead of highlighting the whole block on each chunk. Helps only while a code block streams (late chunks of a 300 line block cost about 41 ms).
+  - C: make gpui-base's `text_line_bounds` linear in rows. Helps every paint of a long paragraph in the chat, including each indicator tick while an agent works (up to 152 ms per chunk for one long paragraph). Needs a fourth vendored crate or an upstream fix: the owner decides.
+- **After the performance work, the owner's steps:** run `make install`, edit `~/.config/pulpo-desktop/agents.toml` so the Claude adapter runs without npx (F1), stop leftover sandbox servers, then measure again after a working day and put the numbers beside the plan's baseline.
+- **Needs its own design first:**
+  - A file system watcher in place of the Changes, Files and branch polls (`notify` 8.2 is already in `Cargo.lock`). Open: paths to ignore, debouncing an agent writing many files, network or very large trees.
+  - Indicators as GPUI scene animations, so a tick costs no layout or paint. Blocked by the forced reduced motion (`theme.rs:102`), which gpui-pre honors in `elements/svg.rs`.
+  - The message list as its own cached view. Helps only while waiting or thinking, since a running tool row has its own spinner.
+  - Three frame buffers instead of five (46 MB less at full screen) through the older CVDisplayLink path (`vendor/gpui-pre-macos/src/window.rs:1161`). The price is a wake on every refresh while visible: needs the owner's eyes on scrolling, typing and resizing, and the idle CPU.
+  - A smaller diff context than `--unified=1000000` (`changes.rs:64`), which changes how expanding context works.
+- **Seen while reading, not measured:** the commit list has no cap (`changes.rs:55`), search hits are not virtualized (`files_view.rs:904`), the `?` search reads files one after the other (`files.rs:148`), and typing in the Files editor compares the whole text with the saved copy on each key (`files_view.rs:233`). Promote one to a task if it shows up in use.
+
+## Follow-ups
+
+Findings from the slice reviews that were judged safe to defer.
+
+### Slice 1 (shell, server, workspaces)
+
+Names below predate the rename to pulpo-desktop.
 
 - Parked minor (T3, for final review): setup_script prints config_path even when Pulpo's fallback file was read (worktree.rs:736); untested: refusal of a non-worktree folder inside workspaces/, no-free-ports path; unsaved() git calls lack setsid/GIT_TERMINAL_PROMPT (local, read-only).
 - Task 4: minor (deferred): Docker test final assertion can pass on error text (assert ok from last poll); no fsync before rename; volume-emptying needs sh in db image; undo branch-moved / made_branch=false paths untested.
@@ -19,9 +50,7 @@ Findings from the slice 1 task reviews and final review that were judged safe to
 - Formatting: cargo fmt --check reports many diffs and there is no rustfmt.toml; add one matching the style or format once.
 - PROTOCOL was not bumped for the Creating phase (fine while unreleased).
 
-## Slice 2 (terminals)
-
-Deferred minor items from the slice 2 reviews.
+### Slice 2 (terminals)
 
 - Option is Meta unconditionally, so layouts that type | [ ] { } with Option lose them; make Left Option configurable later.
 - Split sizes are not saved across restarts.
@@ -41,7 +70,7 @@ Deferred minor items from the slice 2 reviews.
 - Tests missing for: the Full-damage fallback, a wide char in a selection, the agent double Ctrl-C in stopping.rs, output produced during an upgrade handover, the failed-exec CLOEXEC restore, input time and Seen end to end, the nested server beyond its socket location.
 - Final fix-wave re-review (deferred): the port probe's raw socket lacks close-on-exec, so a shell spawned during a probe could keep the port bound (set FD_CLOEXEC right after `socket`); input dropped over the 8 MB budget sends one Error per 64 KB chunk and can leave holes in a huge paste (send one Error per burst, drop the rest of that paste); an Upgrade to a missing exe is refused as "already running this build or newer"; an older-protocol server with a newer mtime (switching dev branches) leaves the app on an error toast without a restart hint.
 
-Deferred minor items from the slice 3 reviews (chats).
+### Slice 3 (chats)
 
 - Chats: permission ids restart at 1 after an upgrade (the fold takes the latest); a NewSession whose agent is still starting at upgrade time is lost; while an upgrade waits after `hold()`, a stopped slot is missing from the list and prompts to it are dropped; a Starting chat with a queued prompt that hangs at initialize holds the upgrade (Cancel doesn't clear the server queue).
 - Chats: Stop during start relies on the race added in Task 7; `choose()` can clear a folder a racing sync just started for an isolated workspace; `settle` forgets workspaces without removing their chat folders; a chat folder is removed before the registry save.
@@ -53,7 +82,7 @@ Deferred minor items from the slice 3 reviews (chats).
 - Final fix-wave re-review (deferred): "N earlier messages not shown" counts transcript entries (each streamed chunk is one), so it overstates; the draft prune runs only when the composer renders; a chat both read-only and Failed shows two "new session" buttons sharing an id; a nested server can idle-exit while its agents run without stopping them; one live entry (a huge tool output, or one prompt with several 5 MB images) can still pass the 32 MB client backlog; `Chats::shown` is never pruned on a nested server; an existing 0755 `chats/` folder keeps its mode.
 - Chat queue follow-up review (deferred): restoring an edited prompt into the shown draft clears its undo history; an undecodable image in an edited prompt is dropped silently; queued text goes out in every chat-list broadcast (cap to a preview if large pastes show); an attachment-only queued prompt has only a caption to hover; queue ids restart at 1 after a server restart; an edited prompt's leading /command comes back as plain text; a long queue has no scroll limit; a server crash loses queued prompts (in memory).
 
-Deferred minor items from the slice 4 reviews (changes).
+### Slice 4 (Changes)
 
 - Changes: `patch()` turns a git failure into an empty patch, so every comment reads outdated until the next good poll; outdated comments are invisible when no changes are left.
 - Changes: the `--no-index` call lacks `--no-ext-diff`; the `ls-files` output is trimmed, so a trailing space in the last name is lost; a huge untracked file is read whole before the cap.
@@ -65,7 +94,7 @@ Deferred minor items from the slice 4 reviews (changes).
 - gpui-kit: ask upstream for a diff marker lane before the line numbers that stays without markers, then drop `vendor/gpui-component` and the `[patch.crates-io]` entry.
 - Changes: the tree can mark the wrong file after a jump into the middle of a long file with no header on screen (scrollbar track click, a refresh anchor, next change) until the next header shows.
 
-Deferred minor items from the slice 5 reviews (files).
+### Slice 5 (Files)
 
 - Files: a ⌘S racing the 2 s poll can raise a false "Changed on disk" bar (carry the snapshot's stamp into `follow`); Reload clears `modified` before the reread lands, so a failed reread leaves edits unflagged; a rename or create racing the poll can briefly close or mark the open file, and a ⌘S during a rename writes the old path.
 - Files: Save in the unsaved-edits dialog writes the shown workspace's file if the workspace switched under the dialog; a second read can stack a second unsaved dialog; Quit from inside another dialog stacks the Quit dialog on top of it.
@@ -74,7 +103,7 @@ Deferred minor items from the slice 5 reviews (files).
 - Files tests missing for: keystroke routing of ⌘S and ⌘F (only dispatched actions are tested), ⌘S while a note covers the open file, the "No matches" note, dimming inherited inside an ignored folder, a folder dropped with its workspace, a stale grep discarded, Save with a failed write, delete of a modified open file, the trash failure dialog, the Quit dialog's Quit button, the hidden-panel focus hand-back; list tests depend on `git` and the global excludes file.
 - Shell: the `TABS` third field is now used by Terminal only.
 
-Deferred minor items from slice 6 (notifications and the PR watcher).
+### Slice 6 (notifications and the PR watcher)
 
 - Notifications: not dismissed when the owner answers or reads the chat; no test that one fires again after 10 s; never checked in the real bundle by the build (the session could not record the screen).
 - PR watcher: one page of each list (100 checks, 100 threads of 50 comments, the last 50 reviews and 100 comments); the log tail is only for GitHub Actions; a failing check's log is fetched once on the baseline poll; the branch of a merged PR is rechecked at the slow cadence, so a branch switch can wait up to 2 minutes.
