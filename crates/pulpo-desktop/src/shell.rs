@@ -7,7 +7,7 @@ use gpui_kit::component::button::{Button, ButtonVariants as _};
 use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, TitleBar, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{Action, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, ScrollHandle, StatefulInteractiveElement, Styled as _, Task, TestSupportExt as _, Window, div, px};
+use gpui_kit::{Action, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, ScrollHandle, StatefulInteractiveElement, StyleRefinement, Styled as _, Task, TestSupportExt as _, Window, div, px};
 use pulpo_server::proto::{Checks, PullState, Review, TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
@@ -709,8 +709,8 @@ impl Render for Shell {
             );
             let content = match selected.filter(|_| self.tab == TERMINAL) {
                 Some(id) => terminals::pane(id, &self.model, cx),
-                None if self.tab == 0 => changes.into_any_element(),
-                None if self.tab == 1 => files.into_any_element(),
+                None if self.tab == 0 => changes.cached(StyleRefinement::default().size_full()).into_any_element(),
+                None if self.tab == 1 => files.cached(StyleRefinement::default().size_full()).into_any_element(),
                 None => placeholder(TABS[self.tab].2, cx).into_any_element(),
             };
             let panel = v_flex().size_full().bg(theme.background).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(content));
@@ -1392,6 +1392,49 @@ mod tests {
         files_root(cx, handle, &shell);
         act(cx, handle, |window, cx| window.click("tab-files", cx));
         assert!(act(cx, handle, |window, _| window.try_find("files-filter").is_some() && window.try_find_by_label("a.txt").is_some()));
+    }
+
+    #[gpui_kit::test]
+    fn the_cached_changes_view_shows_a_comment_the_model_gets(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        let repo = crate::changes_view::tests::repo(true);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.workspaces[0] = Workspace { root: repo.clone(), kind: Kind::Folder, worktree: None, ..m.workspaces[0].clone() };
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        cx.run_until_parked();
+        let comment = pulpo_server::changes::Comment { id: 7, path: "a.txt".into(), deleted: false, first: 2, last: 2, text: "a cached note".into(), code: vec!["2".into()], outdated: false };
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.comments.insert(1, vec![comment]);
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.update_window(handle, |_, window, _| window.try_find("edit-comment-7").is_some()).unwrap());
+    }
+
+    #[gpui_kit::test]
+    fn the_cached_files_view_follows_the_workspace_folder(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        files_root(cx, handle, &shell);
+        act(cx, handle, |window, cx| window.click("tab-files", cx));
+        let other = layout::scratch("shell-files-other");
+        std::fs::write(other.join("c.txt"), "three\n").unwrap();
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                m.workspaces[0] = Workspace { root: other, ..m.workspaces[0].clone() };
+                cx.notify();
+            })
+        });
+        cx.run_until_parked();
+        assert!(cx.update_window(handle, |_, window, _| window.try_find_by_label("c.txt").is_some()).unwrap());
     }
 
     #[gpui_kit::test]

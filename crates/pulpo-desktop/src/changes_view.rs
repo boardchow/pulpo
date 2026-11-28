@@ -68,8 +68,13 @@ struct Draft {
 
 impl ChangesView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
-        cx.observe(&model, |this, _, cx| this.watch(cx)).detach();
+        cx.observe(&model, |this, _, cx| {
+            this.watch(cx);
+            cx.notify();
+        })
+        .detach();
         let state = cx.new(|cx| DiffState::new([], cx));
+        cx.observe(&state, |_, _, cx| cx.notify()).detach();
         let items = cx.new(|cx| TreeState::new(cx));
         cx.observe_in(&items, window, |this, items, _, cx| {
             let selected = items.read(cx).selected_entry().filter(|entry| !entry.is_folder()).map(|entry| entry.item().id.clone());

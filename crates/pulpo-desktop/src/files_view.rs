@@ -96,7 +96,10 @@ impl FilesView {
         let filter = cx.new(|cx| InputState::new(window, cx).placeholder("Filter, or ? to search").clean_on_escape());
         let items = cx.new(|cx| TreeState::new(cx));
         let _subscriptions = [
-            cx.observe_in(&model, window, |this, _, window, cx| this.watch(window, cx)),
+            cx.observe_in(&model, window, |this, _, window, cx| {
+                this.watch(window, cx);
+                cx.notify();
+            }),
             cx.subscribe_in(&items, window, |this, _, event: &TreeEvent, window, cx| this.toggle(event, window, cx)),
             cx.subscribe_in(&filter, window, |this, _, event: &InputEvent, window, cx| match event {
                 InputEvent::Change => this.search(cx),
