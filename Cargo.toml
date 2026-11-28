@@ -26,8 +26,9 @@ rustybuzz = { opt-level = 3 }
 taffy = { opt-level = 3 }
 ttf-parser = { opt-level = 3 }
 
-# A local copy of gpui-kit's components with the diff's marker lane moved before the line numbers, and syntect on
-# Oniguruma, because fancy-regex keeps about 100 MB per large grammar; drop it once gpui-kit offers both.
+# A local copy of gpui-kit's components with the diff's marker lane moved before the line numbers, a diff that
+# highlights only once it is drawn, and syntect on Oniguruma, because fancy-regex keeps about 100 MB per large
+# grammar; drop it once gpui-kit offers all three.
 [patch.crates-io]
 gpui-component = { path = "vendor/gpui-component" }
 # A local copy of gpui's macOS layer that sets the mouse cursor after each mouse event: macOS 27 puts the arrow

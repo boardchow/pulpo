@@ -635,7 +635,6 @@ impl DiffState {
         self.geometry.borrow_mut().clear();
         self.rebuild(true);
         self.horizontal_scroll.set_offset(point(px(0.), px(0.)));
-        self.ensure_presentation(cx);
         cx.notify();
     }
 
