@@ -75,3 +75,7 @@ Good, when the why isn't visible:
 - `make test` passes.
 - List every comment you added (`git diff -U0 | grep '^+.*//'`) and cut each one the code already says. Usually that's all of them.
 - End your reply with one or two lines: what you skipped or didn't check, and any risk the user must know.
+
+### A sandboxed Pulpo
+
+A Pulpo with its own `XDG_STATE_HOME` and `XDG_CONFIG_HOME` starts its own server, and that server outlives the window. Start it with `PULPO_DESKTOP_SERVER_IDLE_SECS=5`, and stop its server before you finish: the pid is on the last `server started, pid` or `server upgraded, pid` line of `<XDG_STATE_HOME>/pulpo-desktop/server/log` (`server-nested/log` when started from a Pulpo terminal). Check with `pgrep -fl 'pulpo-desktop serve'` that none of yours is left. The server under `/Applications` is the owner's: never stop it.
