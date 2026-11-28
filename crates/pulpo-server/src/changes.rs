@@ -47,8 +47,7 @@ pub struct Commit {
     pub time: i64,
 }
 
-pub fn commits(root: &Path) -> Vec<Commit> {
-    let base = base(root);
+pub fn commits(root: &Path, base: &str) -> Vec<Commit> {
     if base == "HEAD" {
         return vec![];
     }
@@ -69,8 +68,8 @@ pub fn commit_patch(root: &Path, sha: &str) -> String {
     cap(&diff(root, &[&format!("{sha}^"), sha]))
 }
 
-pub fn patch(root: &Path) -> String {
-    let mut patch = diff(root, &[&base(root)]);
+pub fn patch(root: &Path, base: &str) -> String {
+    let mut patch = diff(root, &[base]);
     let untracked = git(root, &["ls-files", "--others", "--exclude-standard", "-z"]).unwrap_or_default();
     for path in untracked.split('\0').filter(|p| !p.is_empty()) {
         // `--no-index` exits 1 when the files differ, so the status is not checked.
@@ -223,7 +222,7 @@ mod tests {
         g(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         std::fs::write(dir.join("a.txt"), "two\n").unwrap();
         std::fs::write(dir.join("new.txt"), "new\n").unwrap();
-        let patch = patch(&dir);
+        let patch = patch(&dir, &base(&dir));
         assert_eq!(base(&dir), "HEAD");
         assert!(patch.contains("diff --git a/a.txt b/a.txt") && patch.contains("diff --git a/new.txt b/new.txt"));
         assert!(!patch.contains("kept.txt"));
@@ -241,7 +240,7 @@ mod tests {
         commit(&dir, "other.txt", "o\n");
         g(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         g(&dir, &["checkout", "-q", "feat"]);
-        let patch = patch(&dir);
+        let patch = patch(&dir, &base(&dir));
         assert!(patch.contains("feat.txt") && !patch.contains("other.txt") && !patch.contains("a.txt"));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -252,7 +251,7 @@ mod tests {
         commit(&dir, "a.txt", "a\n");
         g(&dir, &["checkout", "-qb", "feat"]);
         commit(&dir, "feat.txt", "f\n");
-        let patch = patch(&dir);
+        let patch = patch(&dir, &base(&dir));
         assert!(patch.contains("feat.txt") && !patch.contains("a.txt"));
         std::fs::remove_dir_all(dir).unwrap();
     }
@@ -266,7 +265,7 @@ mod tests {
         let huge = "x\n".repeat(MAX_FILE_PATCH / 2 + 1);
         std::fs::write(dir.join("big.txt"), &huge).unwrap();
         std::fs::write(dir.join("new.txt"), &huge).unwrap();
-        let patch = patch(&dir);
+        let patch = patch(&dir, &base(&dir));
         let section = |name: &str| patch.split("diff --git ").find(|s| s.starts_with(&format!("a/{name}"))).unwrap().to_string();
         let big = section("big.txt");
         assert!(big.contains("+++ b/big.txt") && !big.contains("@@"));
@@ -284,7 +283,7 @@ mod tests {
         std::fs::write(dir.join("sub/a.txt"), "b\n").unwrap();
         std::fs::write(dir.join("top.txt"), "u\n").unwrap();
         std::fs::write(dir.join("sub/new.txt"), "n\n").unwrap();
-        let patch = patch(&dir.join("sub"));
+        let patch = patch(&dir.join("sub"), &base(&dir.join("sub")));
         assert!(patch.contains("diff --git a/a.txt b/a.txt") && patch.contains("diff --git a/new.txt b/new.txt"));
         assert!(!patch.contains("top.txt"));
         std::fs::remove_dir_all(dir).unwrap();
@@ -296,7 +295,7 @@ mod tests {
         commit(&dir, "a.txt", "a\n");
         std::fs::write(dir.join("nul.bin"), b"a\0b").unwrap();
         std::fs::write(dir.join("ff.txt"), b"a\xff\nb\n").unwrap();
-        let patch = patch(&dir);
+        let patch = patch(&dir, &base(&dir));
         assert!(patch.contains("nul.bin") && patch.contains("ff.txt"));
         follow(&mut [comment("ff.txt", 1, 1, &["a"])], &patch);
         std::fs::remove_dir_all(dir).unwrap();
@@ -309,7 +308,7 @@ mod tests {
         std::fs::write(dir.join("a.txt"), "one\ntwo\nthree\n").unwrap();
         std::fs::write(dir.join("é.txt"), "two\n").unwrap();
         std::fs::write(dir.join("t\"q.txt"), "two\n").unwrap();
-        let patch = patch(&dir);
+        let patch = patch(&dir, &base(&dir));
         assert!(patch.contains("diff --git a/é.txt b/é.txt"));
         let mut comments = [comment("a.txt", 2, 2, &["two"]), comment("é.txt", 1, 1, &["two"])];
         assert!(!follow(&mut comments, &patch));
@@ -368,7 +367,7 @@ mod tests {
         g(&dir, &["checkout", "-qb", "feat"]);
         commit(&dir, "one.txt", "1\n");
         commit(&dir, "two.txt", "2\n");
-        let list = commits(&dir);
+        let list = commits(&dir, &base(&dir));
         assert_eq!(list.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["two.txt", "one.txt"]);
         assert_eq!((list[0].author.as_str(), list[0].sha.len() >= 7), ("t", true));
         let shown = commit_patch(&dir, &list[1].sha);
@@ -382,7 +381,7 @@ mod tests {
         commit(&dir, "a.txt", "a\n");
         commit(&dir, "b.txt", "b\n");
         g(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
-        assert!(commits(&dir).is_empty());
+        assert!(commits(&dir, &base(&dir)).is_empty());
         std::fs::remove_dir_all(dir).unwrap();
     }
 
@@ -395,7 +394,7 @@ mod tests {
         g(&dir, &["checkout", "-qb", "feat"]);
         commit(&dir, "top.txt", "t\n");
         commit(&dir, "sub/b.txt", "b\n");
-        let list = commits(&dir.join("sub"));
+        let list = commits(&dir.join("sub"), &base(&dir.join("sub")));
         assert_eq!(list.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["sub/b.txt"]);
         assert!(commit_patch(&dir.join("sub"), &list[0].sha).contains("diff --git a/b.txt b/b.txt"));
         std::fs::remove_dir_all(dir).unwrap();

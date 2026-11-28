@@ -1,6 +1,7 @@
 use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, HashMap};
 use std::rc::Rc;
+use std::sync::Arc;
 use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
@@ -26,7 +27,7 @@ const HEADER_SLACK: Pixels = px(16.);
 pub struct ChangesView {
     model: Entity<Model>,
     focus: FocusHandle,
-    patch: String,
+    patch: Arc<str>,
     state: Entity<DiffState>,
     files: usize,
     pub tree: bool,
@@ -78,7 +79,7 @@ impl ChangesView {
         .detach();
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |this, window, cx| window.focus(&this.state.focus_handle(cx), cx)).detach();
-        let mut this = Self { model, focus, patch: String::new(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, at_top: None, picked: false, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, _poll: None };
+        let mut this = Self { model, focus, patch: Arc::default(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, at_top: None, picked: false, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, _poll: None };
         this.watch(cx);
         this
     }
@@ -160,19 +161,26 @@ impl ChangesView {
         self._poll = self.root.clone().map(|root| {
             cx.spawn(async move |this, cx| {
                 loop {
-                    let Ok(commit) = this.read_with(cx, |this, _| this.commit.clone()) else { break };
+                    let Ok((commit, shown)) = this.read_with(cx, |this, _| (this.commit.clone(), this.patch.clone())) else { break };
                     let at = root.clone();
                     let (branch, commits, commit, patch, files, branch_files) = cx
                         .background_spawn(async move {
                             let parse = |patch: &str| DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true));
-                            let (branch, commits) = (changes::patch(&at), changes::commits(&at));
+                            let base = changes::base(&at);
+                            let (branch, commits) = (changes::patch(&at, &base), changes::commits(&at, &base));
                             let commit = commit.filter(|sha| commits.iter().any(|c| c.sha == *sha));
                             let patch = commit.as_ref().map_or_else(|| branch.clone(), |sha| changes::commit_patch(&at, sha));
-                            let files = parse(&patch).map(|mut files| {
-                                files.sort_by_cached_key(|file| tree_order(file.path()));
-                                files
+                            let files = (*patch != *shown).then(|| {
+                                parse(&patch).map(|mut files| {
+                                    files.sort_by_cached_key(|file| tree_order(file.path()));
+                                    files
+                                })
                             });
-                            let branch_files = if commit.is_some() { parse(&branch).ok().map(|files| files.len()) } else { files.as_ref().ok().map(Vec::len) };
+                            let branch_files = match (&commit, &files) {
+                                (Some(_), _) => parse(&branch).ok().map(|files| files.len()),
+                                (None, Some(files)) => files.as_ref().ok().map(Vec::len),
+                                (None, None) => None,
+                            };
                             (branch, commits, commit, patch, files, branch_files)
                         })
                         .await;
@@ -182,7 +190,9 @@ impl ChangesView {
                         }
                         this.follow(&branch, cx);
                         (this.branch, this.commits, this.commit, this.branch_files) = (branch, commits, commit, branch_files.unwrap_or(this.branch_files));
-                        this.show(patch, files, cx);
+                        if let Some(files) = files {
+                            this.show(patch, files, cx);
+                        }
                     });
                     if shown.is_err() {
                         break;
@@ -215,7 +225,7 @@ impl ChangesView {
     }
 
     fn show(&mut self, patch: String, files: Result<Vec<DiffFile>, DiffParseError>, cx: &mut Context<Self>) {
-        if patch == self.patch {
+        if *patch == *self.patch {
             return;
         }
         match files {
@@ -244,7 +254,7 @@ impl ChangesView {
             }
             Err(e) => self.error = Some(e.to_string().into()),
         }
-        self.patch = patch;
+        self.patch = patch.into();
         cx.notify();
     }
 
