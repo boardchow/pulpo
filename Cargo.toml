@@ -33,3 +33,6 @@ gpui-component = { path = "vendor/gpui-component" }
 # A local copy of gpui's macOS layer that sets the mouse cursor after each mouse event: macOS 27 puts the arrow
 # back on every move, so buttons and text never showed their cursor. Drop it once gpui-pre shows the cursor there.
 gpui-pre-macos = { path = "vendor/gpui-pre-macos" }
+# A local copy of gpui's Apple layer that keeps at most three idle draw buffers: its pool kept every 2 MiB buffer
+# it ever made, 46 MB after a day. Drop it once gpui-pre caps the pool.
+gpui-pre-apple = { path = "vendor/gpui-pre-apple" }
