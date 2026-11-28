@@ -116,7 +116,12 @@ impl ChatView {
             }
             Change::Reset => {
                 let items = self.items(cx).to_vec();
-                self.rows = items.iter().map(|item| row(Some(item), cx)).collect();
+                let rows = items.iter().map(|item| row(Some(item), cx)).collect();
+                for row in std::mem::replace(&mut self.rows, rows) {
+                    if let Row::Images(images) = row {
+                        images.into_iter().for_each(|image| image.remove_asset(cx));
+                    }
+                }
                 self.open.clear();
                 self.groups.clear();
                 let count = self.rows.len();
@@ -847,6 +852,19 @@ mod tests {
             assert_eq!(window.find("skipped").label(), Some("3 earlier messages not shown"));
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn a_new_transcript_frees_the_old_images(cx: &mut TestAppContext) {
+        let (handle, _, model, view) = open(cx, vec![chat(1, ChatStatus::Quiet)]);
+        let image = transcript::Image { mime: "image/png".into(), data: transcript::base64(b"png") };
+        let entries = vec![Entry::Prompt { text: "look".into(), images: vec![image], files: vec![] }];
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries, skipped: 0 });
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        let shown = view.read_with(cx, |view, _| view.rows.iter().find_map(|row| if let Row::Images(images) = row { images.first().cloned() } else { None })).unwrap();
+        assert!(cx.update(|cx| shown.is_asset_cached(cx)));
+        apply(cx, handle, &model, ToClient::Transcript { workspace: 1, entries: vec![prompt("next")], skipped: 0 });
+        assert!(!cx.update(|cx| shown.is_asset_cached(cx)));
     }
 
     #[gpui_kit::test]

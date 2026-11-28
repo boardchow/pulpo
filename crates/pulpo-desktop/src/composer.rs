@@ -185,20 +185,33 @@ impl Composer {
 
     /// Takes the images among pasted or dropped entries; false when there are none.
     fn attach(&mut self, entries: &[ClipboardEntry], window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let mut large_files = 0;
         let (images, too_large): (Vec<Arc<Image>>, Vec<_>) = entries
             .iter()
             .flat_map(|entry| match entry {
                 ClipboardEntry::Image(image) => vec![image.clone()],
-                ClipboardEntry::ExternalPaths(paths) => paths.paths().iter().filter_map(|path| Some(Image::from_bytes(image_format(path)?, std::fs::read(path).ok()?))).collect(),
+                ClipboardEntry::ExternalPaths(paths) => paths
+                    .paths()
+                    .iter()
+                    .filter_map(|path| {
+                        let format = image_format(path)?;
+                        if std::fs::metadata(path).ok()?.len() > MAX_IMAGE as u64 {
+                            large_files += 1;
+                            return None;
+                        }
+                        Some(Image::from_bytes(format, std::fs::read(path).ok()?))
+                    })
+                    .collect(),
                 _ => vec![],
             })
             .filter(|image| matches!(image.format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Webp))
             .map(Arc::new)
             .partition(|image| image.bytes.len() <= MAX_IMAGE);
-        if !too_large.is_empty() {
+        let refused = too_large.len() + large_files;
+        if refused > 0 {
             window.push_notification(Notification::warning("Image too large: 5 MB at most."), cx);
         }
-        let took = !images.is_empty() || !too_large.is_empty();
+        let took = !images.is_empty() || refused > 0;
         self.draft.images.extend(images);
         cx.notify();
         took
@@ -213,7 +226,8 @@ impl Composer {
         }
         let m = self.model.read(cx);
         let Some(workspace) = m.current_chat().map(|c| c.workspace).filter(|ws| self.shown == Some(*ws) && m.link.is_some()) else { return };
-        let images = draft.images.drain(..).map(|image| transcript::Image { mime: image.format.mime_type().into(), data: transcript::base64(&image.bytes) }).collect();
+        let attached: Vec<Arc<Image>> = draft.images.drain(..).collect();
+        let images = attached.iter().map(|image| transcript::Image { mime: image.format.mime_type().into(), data: transcript::base64(&image.bytes) }).collect();
         let (typed, comments_text) = (text.trim_end().to_string(), changes::message(&comments));
         // A /command only works at the start of the prompt.
         let parts = if typed.starts_with('/') { [typed, comments_text] } else { [comments_text, typed] };
@@ -222,6 +236,7 @@ impl Composer {
         if !comments.is_empty() {
             m.send(&ToServer::Comments { workspace, list: vec![] });
         }
+        attached.into_iter().for_each(|image| image.remove_asset(cx));
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
@@ -402,7 +417,7 @@ impl Composer {
             chip(format!("image-{ix}"))
                 .media(AttachmentMedia::new().src(image.clone()))
                 .on_remove(cx.listener(move |this, _, _, cx| {
-                    this.draft.images.remove(ix);
+                    this.draft.images.remove(ix).remove_asset(cx);
                     cx.notify();
                 }))
                 .into_any_element()
@@ -815,6 +830,26 @@ mod tests {
         press(cx, handle, "enter");
         let image = pulpo_server::transcript::Image { mime: "image/png".into(), data: pulpo_server::transcript::base64(b"png") };
         assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: String::new(), images: vec![image], files: vec![] }]);
+    }
+
+    #[gpui_kit::test]
+    fn refuses_a_dropped_image_over_5_mb_without_reading_it(cx: &mut TestAppContext) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let (handle, _, sent) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
+        let path = crate::layout::scratch("drop-large").join("big.png");
+        std::fs::File::create(&path).unwrap().set_len(6 << 20).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o000)).unwrap();
+        cx.update_window(handle, |_, window, cx| {
+            let position = window.find("composer-input").bounds().center();
+            let paths = gpui_kit::ExternalPaths([path.clone()].into_iter().collect());
+            window.dispatch_event(gpui_kit::PlatformInput::FileDrop(gpui_kit::FileDropEvent::Entered { position, paths }), cx);
+            window.dispatch_event(gpui_kit::PlatformInput::FileDrop(gpui_kit::FileDropEvent::Submit { position }), cx);
+        })
+        .unwrap();
+        type_in(cx, handle, "hi");
+        press(cx, handle, "enter");
+        assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: "hi".into(), images: vec![], files: vec![] }]);
+        assert_eq!(cx.update_window(handle, |_, window, cx| gpui_kit::component::WindowExt::notifications(window, cx).len()).unwrap(), 1);
     }
 
     #[gpui_kit::test]
