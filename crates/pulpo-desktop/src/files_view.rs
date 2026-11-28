@@ -226,7 +226,7 @@ impl FilesView {
     fn install(&mut self, opening: &Opening, window: &mut Window, cx: &mut Context<Self>) {
         let (id, text) = (opening.id, opening.text.clone());
         let Some(folder) = self.folders.get_mut(&id) else { return };
-        let state = cx.new(|cx| EditorState::new(window, cx).language(language(&opening.path)).soft_wrap(false).default_value(text.clone()));
+        let state = cx.new(|cx| EditorState::new(window, cx).language(language(&opening.path)).soft_wrap(true).default_value(text.clone()));
         state.update(cx, |state, cx| {
             match &opening.at {
                 Some(at) => reveal(state, at, window, cx),
