@@ -343,7 +343,7 @@ impl FilesView {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 let Ok(Some((root, dirs, open))) = this.update(cx, |this, _| {
-                    this.folders.get(&id).map(|f| (f.root.clone(), f.loaded.keys().chain(&f.expanded).cloned().chain([String::new()]).collect::<BTreeSet<_>>(), f.open.as_ref().map(|open| (open.path.clone(), open.stamp, open.modified))))
+                    this.folders.get(&id).map(|f| (f.root.clone(), f.expanded.iter().cloned().chain([String::new()]).collect::<BTreeSet<_>>(), f.open.as_ref().map(|open| (open.path.clone(), open.stamp, open.modified))))
                 }) else {
                     break;
                 };
@@ -399,9 +399,7 @@ impl FilesView {
         match event {
             TreeEvent::Expanded(dir) => {
                 folder.expanded.insert(dir.to_string());
-                if !folder.loaded.contains_key(dir.as_ref()) {
-                    self._poll = Some(self.poll(id, window, cx));
-                }
+                self._poll = Some(self.poll(id, window, cx));
             }
             TreeEvent::Collapsed(dir) => {
                 folder.expanded.remove(dir.as_ref());
@@ -1164,6 +1162,23 @@ mod tests {
         cx.executor().advance_clock(FILES_POLL);
         cx.run_until_parked();
         assert_eq!(top(cx, &view), ["src", "b.txt", "c.txt"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_collapsed_folder_is_listed_again_only_when_it_opens(cx: &mut TestAppContext) {
+        let root = root(&[("src/main.rs", ""), ("a.txt", "")]);
+        let (handle, _, view) = open(cx, &[&root]);
+        click_row(cx, handle, "src");
+        click_row(cx, handle, "src");
+        let loaded = |cx: &mut TestAppContext| view.read_with(cx, |view, _| view.folders[&1].loaded.get("src").map(Vec::len));
+        assert_eq!(loaded(cx), Some(1));
+        std::fs::write(root.join("src/lib.rs"), "").unwrap();
+        cx.executor().advance_clock(FILES_POLL);
+        cx.run_until_parked();
+        assert_eq!(loaded(cx), Some(1));
+        click_row(cx, handle, "src");
+        cx.run_until_parked();
+        assert_eq!(rows(cx, &view), [(0, "src".into()), (1, "lib.rs".into()), (1, "main.rs".into()), (0, "a.txt".into())]);
     }
 
     #[gpui_kit::test]
