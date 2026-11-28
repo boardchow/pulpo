@@ -53,6 +53,8 @@ pub fn new_renderer(
     MetalRenderer::new(context, transparent, use_display_p3)
 }
 
+const IDLE_INSTANCE_BUFFERS: usize = 3;
+
 pub struct InstanceBufferPool {
     buffer_size: usize,
     buffers: Vec<InstanceBuffer>,
@@ -107,7 +109,7 @@ impl InstanceBufferPool {
     }
 
     fn release(&mut self, buffer: InstanceBuffer) {
-        if buffer.size == self.buffer_size {
+        if buffer.size == self.buffer_size && self.buffers.len() < IDLE_INSTANCE_BUFFERS {
             self.buffers.push(buffer)
         }
     }
@@ -1749,6 +1751,20 @@ mod tests {
             renderer.update_drawable_size(size(DevicePixels(width), DevicePixels(height)));
             assert!(renderer.render_to_image(&Scene::default()).is_err());
         }
+        Ok(())
+    }
+
+    #[test]
+    fn instance_buffer_pool_keeps_three_idle_buffers() -> Result<()> {
+        let renderer = MetalRenderer::new(Default::default(), false, false)?;
+        let mut pool = renderer.instance_buffer_pool.lock();
+        let buffers = (0..8)
+            .map(|_| pool.acquire(&renderer.device, renderer.is_unified_memory))
+            .collect::<Result<Vec<_>>>()?;
+        for buffer in buffers {
+            pool.release(buffer);
+        }
+        assert_eq!(pool.buffers.len(), 3);
         Ok(())
     }
 
