@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::{fs, io};
 
-use gpui_kit::component::input::{InputEvent, Textarea, TextareaState};
+use gpui_kit::component::input::{Editor, EditorState, InputEvent};
 use gpui_kit::component::{ActiveTheme as _, v_flex};
 use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div};
 use pulpo_server::chats;
@@ -11,7 +11,7 @@ use crate::model::Model;
 pub struct NotesView {
     model: Entity<Model>,
     focus: FocusHandle,
-    notes: HashMap<u64, (Entity<TextareaState>, Subscription)>,
+    notes: HashMap<u64, (Entity<EditorState>, Subscription)>,
     shown: Option<u64>,
     failed: Option<(u64, SharedString)>,
     _save: Option<Task<()>>,
@@ -39,7 +39,7 @@ impl NotesView {
         }
     }
 
-    fn note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<TextareaState>> {
+    fn note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<EditorState>> {
         let id = self.model.read(cx).current?;
         if let Some((state, _)) = self.notes.get(&id) {
             return Some(state.clone());
@@ -52,7 +52,7 @@ impl NotesView {
                 return None;
             }
         };
-        let state = cx.new(|cx| TextareaState::new(window, cx).placeholder("Notes and to-dos for this workspace, in Markdown").default_value(text));
+        let state = cx.new(|cx| EditorState::new(window, cx).language("markdown").line_number(false).soft_wrap(true).placeholder("Notes and to-dos for this workspace, in Markdown").default_value(text));
         let change = cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
             if let InputEvent::Change = event {
                 this.save(id, state.read(cx).value().to_string(), cx);
@@ -95,6 +95,6 @@ impl Render for NotesView {
             .size_full()
             .track_focus(&self.focus)
             .children(failed.map(|text| div().px_3().py_2().text_size(crate::theme::text()).text_color(cx.theme().danger).child(text)))
-            .children(note.map(|note| div().flex_1().min_h_0().p_1().child(Textarea::new(&note).appearance(false).h_full().cursor_text())))
+            .children(note.map(|note| div().flex_1().min_h_0().p_1().child(Editor::new(&note).bordered(false).h_full().cursor_text().font_family(cx.theme().font_family.clone()).text_size(crate::theme::text()))))
     }
 }
