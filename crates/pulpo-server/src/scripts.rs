@@ -1,6 +1,7 @@
 use std::ffi::OsString;
 use std::fs::{self, File};
 use std::io::{self, Read, Seek};
+use std::os::unix::fs::PermissionsExt as _;
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -40,6 +41,14 @@ pub fn path() -> OsString {
         Some((_, path)) => path.into(),
         None => std::env::var_os("PATH").unwrap_or_default(),
     }
+}
+
+/// By its full path, so the standard library can spawn it without forking the caller's whole heap.
+pub fn program(name: &str) -> PathBuf {
+    std::env::split_paths(&path())
+        .map(|dir| dir.join(name))
+        .find(|file| file.metadata().is_ok_and(|meta| meta.is_file() && meta.permissions().mode() & 0o111 != 0))
+        .unwrap_or_else(|| name.into())
 }
 
 /// Into a file, not a pipe: a daemon the shell's profile starts can keep a pipe open forever.
@@ -111,6 +120,13 @@ mod tests {
 
     fn get<'a>(env: &'a [(String, String)], name: &str) -> Option<&'a str> {
         env.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())
+    }
+
+    #[test]
+    fn finds_a_program_on_the_path_or_keeps_its_name() {
+        let sh = program("sh");
+        assert!(sh.is_absolute() && sh.exists(), "{sh:?}");
+        assert_eq!(program("no-such-program-here"), PathBuf::from("no-such-program-here"));
     }
 
     #[test]

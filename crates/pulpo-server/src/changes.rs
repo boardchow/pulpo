@@ -22,7 +22,7 @@ pub struct Comment {
 }
 
 fn run(root: &Path, args: &[&str]) -> Option<(bool, String)> {
-    let out = Command::new("git").arg("--no-optional-locks").args(args).current_dir(root).env("PATH", crate::scripts::path()).output().ok()?;
+    let out = Command::new(crate::scripts::program("git")).arg("--no-optional-locks").args(args).current_dir(root).env("PATH", crate::scripts::path()).output().ok()?;
     Some((out.status.success(), String::from_utf8_lossy(&out.stdout).into_owned()))
 }
 
