@@ -1,3 +1,4 @@
+use std::collections::HashSet;
 use std::path::PathBuf;
 use std::rc::{Rc, Weak};
 
@@ -8,7 +9,7 @@ use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Size, TitleBar, WindowExt as _, h_flex, h_resizable, resizable_panel, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{Action, AnyElement, AnyView, AnyWindowHandle, App, AppContext as _, Context, ElementId, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, MouseButton, ParentElement, Render, Role, SharedString, ScrollHandle, StatefulInteractiveElement, StyleRefinement, Styled as _, Task, TestSupportExt as _, Window, div, px};
-use pulpo_server::proto::{Checks, PullState, Review, TermInfo, ToServer};
+use pulpo_server::proto::{ChatStatus, Checks, PullState, Review, TermInfo, ToServer};
 use pulpo_server::workspaces::Phase;
 
 use crate::changes_view::ChangesView;
@@ -40,6 +41,8 @@ pub struct Shell {
     log: Option<(PathBuf, Entity<LogView>)>,
     log_open: bool,
     has_log: bool,
+    /// Set up while shown: its setup log stays until its agent is ready.
+    setting_up: HashSet<u64>,
     log_key: Option<(u64, std::mem::Discriminant<Phase>)>,
     branch: Option<String>,
     branch_root: Option<PathBuf>,
@@ -81,6 +84,7 @@ impl Shell {
             log: None,
             log_open: false,
             has_log: false,
+            setting_up: HashSet::new(),
             log_key: None,
             branch: None,
             branch_root: None,
@@ -436,7 +440,17 @@ impl Render for Shell {
         let m = self.model.read(cx);
         let muted = cx.theme().muted_foreground;
         let current = m.current().cloned();
-        let shows_log = current.as_ref().filter(|ws| self.log_open || ws.phase != Phase::Ready);
+        let chat = current.as_ref().and_then(|ws| m.chats.iter().find(|c| c.workspace == ws.id));
+        let starting: Option<SharedString> = chat.filter(|c| c.status == ChatStatus::Starting).map(|c| format!("Starting {}", c.agent).into());
+        if let Some(ws) = &current {
+            if setup_log::busy(&ws.phase) {
+                self.setting_up.insert(ws.id);
+            } else if ws.phase != Phase::Ready || starting.is_none() {
+                self.setting_up.remove(&ws.id);
+            }
+        }
+        let starting = starting.filter(|_| current.as_ref().is_some_and(|ws| self.setting_up.contains(&ws.id)));
+        let shows_log = current.as_ref().filter(|ws| self.log_open || ws.phase != Phase::Ready || starting.is_some());
         let wanted = shows_log.and_then(setup_log::log_path);
         let live = shows_log.is_some_and(|ws| setup_log::busy(&ws.phase));
         let reusable = self.log.as_ref().is_some_and(|(path, view)| Some(path) == wanted.as_ref() && (!live || view.read(cx).live));
@@ -487,7 +501,7 @@ impl Render for Shell {
             let model = self.model.clone();
             crate::theme::icon_button("reset-chat", Icon::new(LucideIcon::RotateCcw).text_color(muted)).tooltip("Reset conversation").on_click(move |_, window, cx| crate::actions::reset_chat(workspace, model.clone(), window, cx))
         });
-        let status = shows_log.filter(|ws| ws.phase != Phase::Ready).map(|ws| setup_log::status(ws, cx));
+        let status = shows_log.filter(|ws| ws.phase != Phase::Ready || starting.is_some()).map(|ws| setup_log::status(ws, starting.clone(), cx));
         let chat = match &self.log {
             Some((_, view)) => view.clone().into_any_element(),
             None if shows_log.is_some() => div().into_any_element(),
@@ -943,6 +957,26 @@ mod tests {
         cx.executor().advance_clock(Duration::from_millis(400));
         cx.run_until_parked();
         assert_eq!(lines(cx, &shell), ["retrying", "still going"]);
+    }
+
+    #[gpui_kit::test]
+    fn a_set_up_workspace_keeps_its_log_until_its_agent_is_ready(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |log| Phase::SettingUp { pid: 1, log }, Some("a\n"));
+        assert_eq!(shown(cx, handle).0.as_deref(), Some("Setting up"));
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        let mut set = |status: ChatStatus| {
+            let chats = Some(pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None, tasks: vec![] });
+            cx.update(|cx| {
+                model.update(cx, |m, cx| {
+                    (m.workspaces[0].phase, m.chats) = (Phase::Ready, chats.into_iter().collect());
+                    cx.notify();
+                })
+            });
+            shown(cx, handle).0
+        };
+        assert_eq!(set(ChatStatus::Starting).as_deref(), Some("Starting Claude"));
+        assert_eq!(set(ChatStatus::Quiet), None);
+        assert_eq!(set(ChatStatus::Starting), None, "a later restart shows the chat");
     }
 
     #[gpui_kit::test]

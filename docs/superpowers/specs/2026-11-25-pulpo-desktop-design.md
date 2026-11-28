@@ -261,8 +261,10 @@ workspace page shows an agent picker once there is more than one.
 ### Chats (ACP)
 
 The server is the ACP client, using the official `agent-client-protocol` Rust crate. Each workspace has one
-chat, started once the workspace is Ready: an isolated one after its setup, so the agent never runs commands
-before the workspace's environment exists. A server started inside one of Pulpo's terminals (a development
+chat, started as soon as the workspace's folder exists, while its setup runs, so the agent is ready when the
+setup ends (about 1.6 s for Claude's). It gets no prompt and no pull request feedback before the workspace is
+Ready, so it never runs commands before the workspace's environment exists; a failed setup stops it. The app
+keeps a just-set-up workspace on its setup log, titled "Starting Claude", until its agent is ready. A server started inside one of Pulpo's terminals (a development
 build) starts a chat only when its app first shows it, and its chats don't keep it from exiting when idle.
 
 - The server spawns the agent's command in the workspace's folder, with the environment a terminal of that
@@ -285,6 +287,8 @@ build) starts a chat only when its app first shows it, and its chats don't keep 
   only with a "Continue in a new session" button (a new session in the same workspace).
 - **Reset conversation**: a button in the title bar, left of Setup log, asks to confirm, then starts the chat
   over on a new session. A new session always shows an empty chat; the old messages stay in `transcript.jsonl`.
+  The composer keeps its model, effort and mode, disabled, until the new agent answers, and a message sent
+  meanwhile waits for it.
 - **Status**, from the protocol:
   - *starting*: the agent is starting and has no session yet;
   - *failed*: the agent could not start or exited on its own, with its error, a Retry button and, when the chat

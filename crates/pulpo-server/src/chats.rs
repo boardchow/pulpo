@@ -247,7 +247,7 @@ impl Slot {
             self.agent = agent.name.clone();
             save(self.ws.id, &self.agent, self.session.as_deref());
         }
-        (self.commands, self.modes, self.options, self.usage, self.tasks, self.read_only) = Default::default();
+        (self.usage, self.tasks, self.read_only) = Default::default();
         let log = dir(self.ws.id).join("agent.log");
         make_dir(self.ws.id)?;
         server::write_private(&log, b"")?;
@@ -304,7 +304,7 @@ impl Chats {
     }
 
     pub fn accepts(&self, workspace: u64) -> bool {
-        self.slots.iter().any(|s| s.ws.id == workspace && s.chat.is_some() && s.ready && !s.read_only && !s.stopping)
+        self.slots.iter().any(|s| s.ws.id == workspace && s.ws.phase == Phase::Ready && s.chat.is_some() && s.ready && !s.read_only && !s.stopping)
     }
 
     pub fn stop(&mut self, workspace: u64) {
@@ -384,13 +384,19 @@ impl Chats {
     /// Starts a chat per ready workspace and stops those not in `list`, a successful read; folders go with `workspaces::forget`.
     pub fn sync(&mut self, list: &[Workspace]) {
         self.dirty = true;
-        let listed = |id: u64| list.iter().any(|w| w.id == id);
+        let listed = |id: u64| list.iter().any(|w| w.id == id && !matches!(w.phase, Phase::SetupFailed { .. }));
         self.slots.iter_mut().filter(|s| !listed(s.ws.id)).for_each(Slot::stop);
         self.slots.retain(|s| listed(s.ws.id));
+        for slot in &mut self.slots {
+            if let Some(ws) = list.iter().find(|w| w.id == slot.ws.id) {
+                slot.ws = ws.clone();
+            }
+        }
         if self.held {
             return;
         }
-        let wanted = |w: &Workspace| w.phase == Phase::Ready && (!server::nested() || self.shown.contains(&w.id));
+        // Starts while the setup runs, so the agent is ready when the setup ends.
+        let wanted = |w: &Workspace| matches!(w.phase, Phase::Ready | Phase::SettingUp { .. }) && (!server::nested() || self.shown.contains(&w.id));
         let new: Vec<&Workspace> = list.iter().filter(|w| wanted(w) && !self.slots.iter().any(|s| s.ws.id == w.id)).collect();
         for ws in new {
             let saved: Option<Saved> = fs::read(dir(ws.id).join("chat.json")).ok().and_then(|b| serde_json::from_slice(&b).ok());
@@ -471,7 +477,7 @@ impl Chats {
             ToServer::SetOption { option, value, .. } => _ = send(Command::SetOption { option, value }),
             ToServer::ChatSeen { .. } => slot.unread = false,
             ToServer::NewSession { .. } if !held => {
-                slot.fresh = true;
+                (slot.fresh, slot.ready) = (true, false);
                 // Clears the chat now: the new session's id only comes once the old agent stopped and a new one started.
                 if slot.session.take().is_some() {
                     slot.record(Entry::Started { agent: slot.agent.clone(), session: String::new() });

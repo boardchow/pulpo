@@ -592,6 +592,7 @@ impl Render for Composer {
                     .appearance(false)
                     .icon(Icon::empty())
                     .cursor_pointer()
+                    .disabled(chat.status == ChatStatus::Starting)
                     .px_0()
                     .when(ix > 0, |el| el.ml(FOOTER_GAP - PICKER_CHROME))
                     .when(picker.muted, |el| el.text_color(muted))
@@ -928,6 +929,21 @@ mod tests {
             assert!(window.try_find("mode").is_none() && window.try_find("option-model").is_none());
         })
         .unwrap();
+    }
+
+    #[gpui_kit::test]
+    fn pickers_wait_for_the_agent_to_start(cx: &mut TestAppContext) {
+        let modes = serde_json::from_value(json!({"currentModeId": "default", "availableModes": [{"id": "default", "name": "Default"}, {"id": "plan", "name": "Plan"}]})).unwrap();
+        let (handle, _, sent) = open(cx, ChatInfo { modes: Some(modes), ..chat(ChatStatus::Starting) }, Path::new("/a"));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.within("mode").click("input", cx);
+            window.press("down", cx);
+            window.press("enter", cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+        assert!(!sent.lock().unwrap().iter().any(|m| matches!(m, ToServer::SetMode { .. })));
     }
 
     #[gpui_kit::test]

@@ -372,6 +372,20 @@ fn prompts_wait_for_start_and_for_the_turn() {
 }
 
 #[test]
+fn a_reset_keeps_the_pickers_and_gives_a_prompt_to_the_new_agent() {
+    let (mut s, ws) = served();
+    let first = s.chat(ws, |c| quiet(c) && !c.options.is_empty());
+    s.show(ws);
+    s.conn.send(&ToServer::NewSession { workspace: ws });
+    s.prompt(ws, "hello");
+    let (entries, chats) = s.turn(ws);
+    let starting: Vec<&ChatInfo> = chats.iter().filter(|c| c.status == ChatStatus::Starting).collect();
+    assert!(!starting.is_empty() && starting.iter().all(|c| !c.options.is_empty() && c.modes.is_some()), "{chats:?}");
+    assert_ne!(chats.last().unwrap().session, first.session);
+    assert!(Transcript::from_entries(&entries).items.contains(&Item::Agent { markdown: "echo: hello".into() }), "{entries:?}");
+}
+
+#[test]
 fn background_work_shows_until_it_ends() {
     let (mut s, ws) = served();
     s.prompt(ws, "background");

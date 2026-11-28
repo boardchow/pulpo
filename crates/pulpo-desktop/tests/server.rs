@@ -103,6 +103,29 @@ fn a_failing_setup_says_so_and_keeps_its_log() {
 }
 
 #[test]
+fn the_agent_starts_while_the_setup_runs_and_stops_when_it_fails() {
+    let state = common::state();
+    let repo = common::repo_with_origin(&state.join("code"));
+    common::agents_toml(&state, &[]);
+    settings(&state, "setup = \"sleep 3; exit 3\"\n");
+    let server = common::serve(&state);
+    let mut conn = common::Conn::open(&common::sock(&state));
+    create(&mut conn, &repo, "one");
+    let mut phase = None;
+    let phase_when_ready = loop {
+        match conn.until(|m| matches!(m, ToClient::Workspaces { .. } | ToClient::Chats { .. })) {
+            ToClient::Workspaces { list } => phase = list.first().map(|w| w.phase.clone()),
+            ToClient::Chats { list, .. } if list.iter().any(|c| c.status == ChatStatus::Quiet) => break phase,
+            _ => {}
+        }
+    };
+    assert!(matches!(phase_when_ready, Some(Phase::SettingUp { .. })), "{phase_when_ready:?}");
+    wait_for(&mut conn, |w| matches!(w.phase, Phase::SetupFailed { .. }));
+    conn.until(|m| matches!(m, ToClient::Chats { list, .. } if list.is_empty()));
+    stop(server, conn, &state);
+}
+
+#[test]
 fn refuses_a_repository_without_commits() {
     let state = common::state();
     let empty = state.join("code/empty");
