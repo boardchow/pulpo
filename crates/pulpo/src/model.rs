@@ -39,6 +39,8 @@ pub struct Model {
     /// The terminal tab each workspace shows; its first terminal when unset or gone.
     pub shown_terminal: HashMap<u64, u32>,
     pub last_terminal: HashMap<u64, u32>,
+    /// The panel tab each workspace shows; Changes when unset.
+    pub tabs: HashMap<u64, usize>,
     pub new_workspace: bool,
     pub views: HashMap<u32, Entity<TermView>>,
     pub agents: Vec<String>,
@@ -123,6 +125,7 @@ impl Model {
                 self.workspaces = list;
                 self.comments.retain(|id, _| self.workspaces.iter().any(|w| w.id == *id));
                 self.notes.retain(|id, _| self.workspaces.iter().any(|w| w.id == *id));
+                self.tabs.retain(|id, _| self.workspaces.iter().any(|w| w.id == *id));
                 if self.current().is_none() {
                     self.current = self.workspaces.first().map(|w| w.id);
                 }
@@ -298,6 +301,10 @@ impl Model {
         change(notes);
         cx.notify();
         chats::save_notes(workspace, notes)
+    }
+
+    pub fn tab(&self) -> usize {
+        self.current.and_then(|ws| self.tabs.get(&ws)).copied().unwrap_or(0)
     }
 
     pub fn current(&self) -> Option<&Workspace> {

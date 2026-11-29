@@ -38,7 +38,6 @@ const PANEL_BUTTON: gpui_kit::Pixels = px(26.);
 
 pub struct Shell {
     model: Entity<Model>,
-    tab: usize,
     layout: Layout,
     log: Option<(PathBuf, Entity<LogView>)>,
     log_open: bool,
@@ -82,7 +81,6 @@ impl Shell {
         cx.subscribe(&chat, |this, _, RunCommand(command), cx| this.run(command.clone(), true, cx)).detach();
         let mut this = Self {
             model,
-            tab: 0,
             layout: layout::load(),
             log: None,
             log_open: false,
@@ -173,8 +171,16 @@ impl Shell {
         cx.notify();
     }
 
+    fn set_tab(&self, tab: usize, cx: &mut App) {
+        self.model.update(cx, |m, _| {
+            if let Some(ws) = m.current {
+                m.tabs.insert(ws, tab);
+            }
+        });
+    }
+
     fn show_tab(&mut self, tab: usize, cx: &mut Context<Self>) {
-        self.tab = tab;
+        self.set_tab(tab, cx);
         if self.layout.panel == Panel::Hidden {
             self.set_panel(Panel::Shown, cx);
         }
@@ -232,7 +238,8 @@ impl Shell {
     }
 
     fn shown_terminals(&self, cx: &App) -> Vec<u32> {
-        selected_terminal(self.model.read(cx)).filter(|_| self.tab == TERMINAL && self.layout.panel != Panel::Hidden).into_iter().collect()
+        let m = self.model.read(cx);
+        selected_terminal(m).filter(|_| m.tab() == TERMINAL && self.layout.panel != Panel::Hidden).into_iter().collect()
     }
 
     /// Keeps the watched screens, the read marks and the first shell in step with the model.
@@ -256,8 +263,8 @@ impl Shell {
         }
     }
 
-    fn show_terminals(&mut self) {
-        self.tab = TERMINAL;
+    fn show_terminals(&mut self, cx: &mut App) {
+        self.set_tab(TERMINAL, cx);
         if self.layout.panel == Panel::Hidden {
             self.layout.panel = Panel::Shown;
             layout::save(&self.layout);
@@ -265,7 +272,7 @@ impl Shell {
     }
 
     fn run(&mut self, command: String, reuse: bool, cx: &mut Context<Self>) {
-        self.show_terminals();
+        self.show_terminals(cx);
         self.model.update(cx, |m, cx| m.run(command, reuse, cx));
         self.sync(cx);
         cx.notify();
@@ -273,7 +280,7 @@ impl Shell {
 
     fn new_terminal(&mut self, cx: &mut Context<Self>) {
         let Some(ws) = self.model.read(cx).current().map(|ws| ws.id) else { return };
-        self.show_terminals();
+        self.show_terminals(cx);
         self.model.update(cx, |m, cx| {
             m.focus_spawned = m.link.is_some();
             m.spawn(ws, cx);
@@ -283,7 +290,7 @@ impl Shell {
     }
 
     fn show_terminal(&mut self, id: Option<u32>, window: &mut Window, cx: &mut Context<Self>) {
-        self.tab = TERMINAL;
+        self.set_tab(TERMINAL, cx);
         self.model.update(cx, |m, _| {
             if let (Some(ws), Some(id)) = (m.current, id) {
                 m.shown_terminal.insert(ws, id);
@@ -436,8 +443,9 @@ impl Render for Shell {
         let notes = self.notes.get_or_insert_with(|| cx.new(|cx| NotesView::new(self.model.clone(), window, cx))).clone();
         let changed = changes.read(cx).files();
         let shown = self.shown_terminals(cx);
-        let changes_hidden = self.tab != 0 || self.layout.panel == Panel::Hidden || !changes.read(cx).shows_diff();
-        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window)) || (changes_hidden && changes.focus_handle(cx).contains_focused(window, cx)) || changes.read(cx).hides_focus(window, cx) || ((self.tab != 1 || self.layout.panel == Panel::Hidden) && files.focus_handle(cx).contains_focused(window, cx)) || ((self.tab != NOTES || self.layout.panel == Panel::Hidden) && notes.focus_handle(cx).contains_focused(window, cx));
+        let open_tab = self.model.read(cx).tab();
+        let changes_hidden = open_tab != 0 || self.layout.panel == Panel::Hidden || !changes.read(cx).shows_diff();
+        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window)) || (changes_hidden && changes.focus_handle(cx).contains_focused(window, cx)) || changes.read(cx).hides_focus(window, cx) || ((open_tab != 1 || self.layout.panel == Panel::Hidden) && files.focus_handle(cx).contains_focused(window, cx)) || ((open_tab != NOTES || self.layout.panel == Panel::Hidden) && notes.focus_handle(cx).contains_focused(window, cx));
         if hidden_focus || window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
@@ -615,14 +623,14 @@ impl Render for Shell {
                 mark.map(|(label, mark)| div().id(SharedString::from(format!("terminal-activity-{}", t.id))).test_support().aria_label(label).absolute().top(px(-4.)).right(px(-5.)).child(mark))
             };
             let fixed = TABS[..TERMINAL].iter().enumerate().map(|(ix, (label, icon, _))| {
-                tab(format!("tab-{}", label.to_lowercase()).into(), (*label).into(), ix == self.tab, cx)
+                tab(format!("tab-{}", label.to_lowercase()).into(), (*label).into(), ix == open_tab, cx)
                     .map(|el| match ix {
                         0 => el.tooltip(hint("Changes", ShowChanges)),
                         1 => el.tooltip(hint("Files", ShowFiles)),
                         _ => el.tooltip(hint("Notes", ShowNotes)),
                     })
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.tab = ix;
+                        this.set_tab(ix, cx);
                         this.sync(cx);
                         cx.notify();
                     }))
@@ -632,7 +640,7 @@ impl Render for Shell {
                     .when(ix == 0 && changed > 0, |el| el.child(div().id("changes-count").test_support().aria_label(SharedString::from(changed.to_string())).text_color(muted).child(changed.to_string())))
                     .into_any_element()
             });
-            if self.tab == TERMINAL && selected != self.scrolled_to {
+            if open_tab == TERMINAL && selected != self.scrolled_to {
                 if let Some(ix) = workspace_terminals(m).position(|t| Some(t.id) == selected) {
                     self.tab_scroll.scroll_to_item(TERMINAL + ix);
                 }
@@ -641,14 +649,14 @@ impl Render for Shell {
             let terminal_icon = || Icon::new(TABS[TERMINAL].1).size(crate::theme::icon_size());
             let listed: Vec<&TermInfo> = workspace_terminals(m).collect();
             let terminal_tabs: Vec<AnyElement> = if listed.is_empty() {
-                vec![tab("tab-terminal".into(), "Terminal".into(), self.tab == TERMINAL, cx).tooltip(hint("Terminal", ShowTerminal)).on_click(cx.listener(|this, _, window, cx| this.show_terminal(None, window, cx))).child(terminal_icon()).child("Terminal").into_any_element()]
+                vec![tab("tab-terminal".into(), "Terminal".into(), open_tab == TERMINAL, cx).tooltip(hint("Terminal", ShowTerminal)).on_click(cx.listener(|this, _, window, cx| this.show_terminal(None, window, cx))).child(terminal_icon()).child("Terminal").into_any_element()]
             } else {
                 listed
                     .iter()
                     .enumerate()
                     .map(|(ix, t)| {
                         let id = t.id;
-                        let active = self.tab == TERMINAL && selected == Some(id);
+                        let active = open_tab == TERMINAL && selected == Some(id);
                         let name: SharedString = if ix == 0 { "tab-terminal".into() } else { format!("tab-terminal-{id}").into() };
                         let close = (ix > 0).then(|| {
                             let model = self.model.clone();
@@ -697,7 +705,7 @@ impl Render for Shell {
                         h_flex()
                             .absolute()
                             .inset_0()
-                            .right(PANEL_BUTTONS + PANEL_BUTTON * ((self.tab == 0 && !expanded) as u8 + pull_request.is_some() as u8) as f32)
+                            .right(PANEL_BUTTONS + PANEL_BUTTON * ((open_tab == 0 && !expanded) as u8 + pull_request.is_some() as u8) as f32)
                             .gap_0p5()
                             .child(h_flex().id("panel-tabs").test_support().min_w_0().overflow_x_scroll().track_scroll(&self.tab_scroll).gap_0p5().children(fixed).children(terminal_tabs))
                             .child(crate::theme::icon_button("new-terminal", Icon::new(IconName::Plus).text_color(muted)).flex_shrink_0().tooltip_with_action("New terminal", &NewTerminal, None).on_click(cx.listener(|this, _, _, cx| this.new_terminal(cx)))),
@@ -716,7 +724,7 @@ impl Render for Shell {
                                         .on_click(move |_, _, cx| cx.open_url(&url)),
                                 )
                             })
-                            .when(self.tab == 0 && !expanded, |row| {
+                            .when(open_tab == 0 && !expanded, |row| {
                                 row.child(
                                     crate::theme::icon_button("toggle-tree", Icon::new(LucideIcon::ListTree).text_color(muted))
                                         .tooltip_with_action(if self.layout.tree { "Hide changed files" } else { "Show changed files" }, &ToggleChangedFiles, None)
@@ -731,12 +739,12 @@ impl Render for Shell {
                             .child(crate::theme::icon_button("hide-panel", Icon::new(IconName::PanelRightClose).text_color(muted)).tooltip_with_action("Hide panel", &TogglePanel, None).on_click(cx.listener(|this, _, _, cx| this.set_panel(Panel::Hidden, cx)))),
                     ),
             );
-            let content = match selected.filter(|_| self.tab == TERMINAL) {
+            let content = match selected.filter(|_| open_tab == TERMINAL) {
                 Some(id) => terminals::pane(id, &self.model, cx),
-                None if self.tab == 0 => changes.cached(StyleRefinement::default().size_full()).into_any_element(),
-                None if self.tab == 1 => files.cached(StyleRefinement::default().size_full()).into_any_element(),
-                None if self.tab == NOTES => notes.cached(StyleRefinement::default().size_full()).into_any_element(),
-                None => placeholder(TABS[self.tab].2, cx).into_any_element(),
+                None if open_tab == 0 => changes.cached(StyleRefinement::default().size_full()).into_any_element(),
+                None if open_tab == 1 => files.cached(StyleRefinement::default().size_full()).into_any_element(),
+                None if open_tab == NOTES => notes.cached(StyleRefinement::default().size_full()).into_any_element(),
+                None => placeholder(TABS[open_tab].2, cx).into_any_element(),
             };
             let panel = v_flex().size_full().bg(theme.background).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(content));
             let hide = crate::theme::icon_button("hide-sidebar", Icon::new(LucideIcon::PanelLeftClose).text_color(muted)).tooltip_with_action("Hide sidebar", &ToggleSidebar, None).on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx)));
@@ -1052,7 +1060,32 @@ mod tests {
             assert_eq!(window.find("tab-changes").selected(), Some(false));
         })
         .unwrap();
-        assert_eq!(shell.read_with(cx, |shell, _| shell.tab), TERMINAL);
+        assert_eq!(shell.read_with(cx, |shell, cx| shell.model.read(cx).tab()), TERMINAL);
+    }
+
+    #[gpui_kit::test]
+    fn each_workspace_keeps_its_tab(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        let select = |cx: &mut TestAppContext, id| model.update(cx, |m, cx| {
+            m.current = Some(id);
+            cx.notify();
+        });
+        model.update(cx, |m, _| m.workspaces.push(Workspace { id: 2, ..m.workspaces[0].clone() }));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            window.click("tab-notes", cx);
+        })
+        .unwrap();
+        select(cx, 2);
+        let selected = |cx: &mut TestAppContext| cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            (window.find("tab-changes").selected(), window.find("tab-notes").selected())
+        })
+        .unwrap();
+        assert_eq!(selected(cx), (Some(true), Some(false)));
+        select(cx, 1);
+        assert_eq!(selected(cx), (Some(false), Some(true)));
     }
 
     #[gpui_kit::test]
