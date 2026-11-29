@@ -626,7 +626,8 @@ impl Render for Shell {
                         this.sync(cx);
                         cx.notify();
                     }))
-                    .child(Icon::new(*icon).size(crate::theme::icon_size()))
+                    // The notebook's pen reaches the corners, so it looks bigger than its neighbours at the same size.
+                    .child(Icon::new(*icon).size(if ix == NOTES { px(14.) } else { crate::theme::icon_size() }))
                     .child(*label)
                     .when(ix == 0 && changed > 0, |el| el.child(div().id("changes-count").test_support().aria_label(SharedString::from(changed.to_string())).text_color(muted).child(changed.to_string())))
                     .into_any_element()
@@ -1532,7 +1533,12 @@ mod tests {
             act(cx, handle, |window, cx| window.press("enter", cx));
         }
         assert_eq!(saved(), ["second", "first"], "the newest note comes first");
+        let height = |cx: &mut TestAppContext| act(cx, handle, |window, _| window.find("note-1").bounds().size.height);
+        let saved_height = height(cx);
         act(cx, handle, |window, cx| window.click("note-1", cx));
+        let editing_height = height(cx);
+        // The editor rounds its line height to whole pixels.
+        assert!((editing_height - saved_height).abs() < px(1.), "a card keeps its size while edited: {editing_height:?} {saved_height:?}");
         act(cx, handle, |window, cx| window.input(" again", cx));
         act(cx, handle, |window, cx| window.press("enter", cx));
         assert_eq!(saved(), ["second", "first again"]);

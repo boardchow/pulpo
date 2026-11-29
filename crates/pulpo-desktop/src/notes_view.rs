@@ -4,7 +4,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div, px};
+use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div, px, relative};
 use pulpo_server::chats::Note;
 
 use crate::keys::FocusComposer;
@@ -111,18 +111,22 @@ impl NotesView {
     fn card(&self, note: &Note, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (id, muted) = (note.id, cx.theme().muted_foreground);
         let group = SharedString::from(format!("note-{id}"));
-        let card = v_flex().id(group.clone()).test_support().aria_label(note.text.clone()).group(group.clone()).px_3().py_2().gap_1().rounded(px(8.)).bg(theme::raised());
+        let card = v_flex().id(group.clone()).test_support().aria_label(note.text.clone()).group(group.clone()).gap_1().rounded(px(8.)).bg(theme::raised());
         if let Some((_, input, _)) = self.editing.as_ref().filter(|(editing, ..)| *editing == id) {
+            // The input pads its text by 10px across and 8px down; 1.6 is the Markdown view's line height.
             return card
+                .px(px(2.))
                 .on_action(cx.listener(|this, _: &Escape, _, cx| {
                     this.editing = None;
                     cx.notify();
                 }))
-                .child(Textarea::new(input).appearance(false).cursor_text());
+                .child(Textarea::new(input).appearance(false).cursor_text().text_size(theme::text()).line_height(relative(1.6)));
         }
         let button = |name: &str, icon: Icon, tooltip: &'static str| theme::icon_button(SharedString::from(format!("{name}-note-{id}")), icon.text_color(muted)).tooltip(tooltip);
         let editing = note.clone();
-        card.cursor_pointer()
+        card.px_3()
+            .py_2()
+            .cursor_pointer()
             .on_click(cx.listener(move |this, _, window, cx| this.edit(&editing, window, cx)))
             .child(
                 h_flex()
