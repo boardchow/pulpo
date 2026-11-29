@@ -31,7 +31,7 @@ const TRAFFIC_LIGHTS_INSET: gpui_kit::Pixels = px(80.);
 const BRANCH_POLL: std::time::Duration = std::time::Duration::from_secs(3);
 
 const TABS: [(&str, LucideIcon, &str); 4] = [("Changes", LucideIcon::FileDiff, ""), ("Files", LucideIcon::Folder, ""), ("Notes", LucideIcon::NotebookPen, ""), ("Terminal", LucideIcon::SquareTerminal, "No terminals")];
-const NOTES: usize = 2;
+pub const NOTES: usize = 2;
 const TERMINAL: usize = 3;
 const PANEL_BUTTONS: gpui_kit::Pixels = px(56.);
 const PANEL_BUTTON: gpui_kit::Pixels = px(26.);

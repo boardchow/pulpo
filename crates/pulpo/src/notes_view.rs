@@ -185,6 +185,13 @@ impl NotesView {
                                     this.to_prompt(id, window, cx);
                                 })))
                             })
+                            .child(button("workspace", Icon::new(LucideIcon::GitBranchPlus), "New workspace").on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                this.model.update(cx, |m, cx| {
+                                    (m.from_note, m.new_workspace) = (m.current.map(|ws| (ws, id)), true);
+                                    cx.notify();
+                                });
+                            })))
                             .child(button("delete", Icon::new(IconName::Close), "Delete").on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
                                 this.change(|notes| notes.retain(|n| n.id != id), window, cx);

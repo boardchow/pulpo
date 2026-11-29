@@ -31,7 +31,7 @@ When the agent offers them, the composer's footer has pickers for its model, eff
 
 ## Keep ideas as notes
 
-Open the Notes tab (:k[⌘⇧N]), type an idea, with images if you like, and press :k[⏎]. When you're ready, hover the note and click **Add to prompt**: it goes out with your next message and leaves the list. [Comments on the changes](/docs/review-changes) go out the same way.
+Open the Notes tab (:k[⌘⇧N]), type an idea, with images if you like, and press :k[⏎]. When you're ready, hover the note and click **Add to prompt**: it goes out with your next message and leaves the list. [Comments on the changes](/docs/review-changes) go out the same way. To give an idea its own agent, click **New workspace** on the note: once the new workspace is set up, the note waits in its prompt.
 
 ## Start over
 

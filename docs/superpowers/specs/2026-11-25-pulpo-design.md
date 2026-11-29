@@ -374,7 +374,9 @@ The mockup the owner approved is `docs/superpowers/mockups/layout.html`.
 - **Right panel** with browser-style tabs **Changes · Files · Notes · Terminal** (an icon and a label each, the active one on a
   subtle rounded background) and **+**. One tab visible at a time; each workspace keeps its own. Notes holds a workspace's notes as cards: Enter in the
   field on top adds one, a click edits it (Enter saves, Esc cancels, emptied means deleted), and its hover buttons
-  delete it or add it to the prompt, where it rides as a card like a comment and leaves the list once sent. Kept in
+  delete it or add it to the prompt, where it rides as a card like a comment and leaves the list once sent. A third
+  opens New workspace set to Isolated and named after the note; once that workspace is set up, the note moves into
+  its prompt and its Notes tab opens. Kept in
   `notes.json` in the workspace's chat folder, so they go when the workspace is deleted. Between the chat and the panel, a draggable
   divider; its position is remembered. *(My call.)*
   - At the right of the tab strip, expand gives the panel the whole content area (sidebar and chat hidden, the tabs

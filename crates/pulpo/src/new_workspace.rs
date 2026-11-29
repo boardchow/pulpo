@@ -11,7 +11,7 @@ use gpui_kit::{
     PathPromptOptions, TestSupportExt as _, Window, div, px, rgb, svg,
 };
 use pulpo_server::proto::ToServer;
-use pulpo_server::projects;
+use pulpo_server::{projects, worktree};
 
 use crate::model::{Model, NOT_CONNECTED};
 use crate::theme;
@@ -48,6 +48,7 @@ pub struct Form {
     agent: Option<(Vec<String>, Entity<SelectState<Vec<String>>>)>,
     error: Option<(&'static str, &'static str)>,
     focus: FocusHandle,
+    note: Option<(u64, u64)>,
 }
 
 impl Form {
@@ -63,9 +64,16 @@ impl Form {
         let selected = (!repos.is_empty()).then_some(0);
         let name = cx.new(|cx| InputState::new(window, cx).placeholder("fix-login"));
         let branch = cx.new(|cx| InputState::new(window, cx).placeholder("optional, defaults to <user>/<name>"));
+        let (note, named) = model.update(cx, |m, _| {
+            let note = m.from_note.take();
+            (note, note.and_then(|(ws, id)| m.notes.get(&ws)?.iter().find(|n| n.id == id)).map(|n| name_from(&n.text)))
+        });
+        if let Some(named) = named {
+            name.update(cx, |name, cx| name.set_value(named, window, cx));
+        }
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        Self { model, name, branch, repos, selected, home, isolated: false, agent: None, error: None, focus }
+        Self { model, name, branch, repos, selected, home, isolated: note.is_some(), agent: None, error: None, focus, note }
     }
 
     fn open_folder(&mut self, cx: &mut Context<Self>) {
@@ -104,7 +112,7 @@ impl Form {
                         (ToServer::Create { repo: repo.clone(), name: String::new(), branch: None, isolated: false, agent }, label)
                     };
                     link.send(&message);
-                    Ok((repo, label))
+                    Ok((repo, label, self.note.take()))
                 }
             },
         };
@@ -254,6 +262,11 @@ impl Render for Form {
     }
 }
 
+fn name_from(note: &str) -> String {
+    let line = note.lines().map(worktree::slug).find(|slug| !slug.is_empty()).unwrap_or_default();
+    line.split('-').take(5).collect::<Vec<_>>().join("-")
+}
+
 const ROW: gpui_kit::Pixels = px(36.);
 const RECENT: usize = 5;
 
@@ -323,7 +336,31 @@ mod tests {
         })
         .unwrap();
         assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: "fix-login".into(), branch: None, isolated: true, agent: None }));
-        assert_eq!(model.read_with(cx, |m, _| (m.pending.clone(), m.new_workspace)), (Some(("/code/shop".into(), "fix-login".into())), false));
+        assert_eq!(model.read_with(cx, |m, _| (m.pending.clone(), m.new_workspace)), (Some(("/code/shop".into(), "fix-login".into(), None)), false));
+    }
+
+    #[gpui_kit::test]
+    fn a_note_makes_an_isolated_workspace_named_after_it(cx: &mut TestAppContext) {
+        let (handle, sent, model) = open_page(cx, &["/code/shop"], true);
+        let note = pulpo_server::chats::Note { id: 7, text: "- [ ] Ship the login fix before the demo\nfor the client".into(), images: Default::default(), in_prompt: false };
+        model.update(cx, |m, cx| {
+            (m.workspaces, m.current, m.new_workspace) = (vec![crate::model::tests::ws(1, "/code/shop")], Some(1), false);
+            m.notes.insert(1, vec![note]);
+            cx.notify();
+        });
+        cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
+        model.update(cx, |m, cx| {
+            (m.from_note, m.new_workspace) = (Some((1, 7)), true);
+            cx.notify();
+        });
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            assert_eq!(window.find("isolated").checked(), Some(true));
+            window.click("create", cx);
+        })
+        .unwrap();
+        assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: "ship-the-login-fix-before".into(), branch: None, isolated: true, agent: None }));
+        assert_eq!(model.read_with(cx, |m, _| (m.from_note, m.pending.clone())), (None, Some(("/code/shop".into(), "ship-the-login-fix-before".into(), Some((1, 7))))));
     }
 
     #[gpui_kit::test]
@@ -407,7 +444,7 @@ mod tests {
         })
         .unwrap();
         assert_eq!(sent.lock().unwrap().last(), Some(&ToServer::Create { repo: "/code/shop".into(), name: String::new(), branch: None, isolated: false, agent: None }));
-        assert_eq!(model.read_with(cx, |m, _| m.pending.clone()), Some(("/code/shop".into(), "shop".into())));
+        assert_eq!(model.read_with(cx, |m, _| m.pending.clone()), Some(("/code/shop".into(), "shop".into(), None)));
     }
 
     #[gpui_kit::test]

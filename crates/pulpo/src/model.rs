@@ -12,8 +12,9 @@ use pulpo_server::chats::{self, Note};
 use pulpo_server::client::{self, Event, Link};
 use pulpo_server::proto::{ChatInfo, ChatStatus, Checks, PullInfo, PullState, Review, TermInfo, ToClient, ToServer};
 use pulpo_server::transcript::{Change, Transcript};
-use pulpo_server::workspaces::Workspace;
+use pulpo_server::workspaces::{Phase, Workspace};
 
+use crate::shell::NOTES;
 use crate::term_view::TermView;
 use crate::upgrade;
 
@@ -28,8 +29,8 @@ pub struct Model {
     pub upgraded: bool,
     /// This app's build, from when it started.
     pub built: u64,
-    /// The repository and label of the workspace this app asked for: selected once it shows.
-    pub pending: Option<(PathBuf, String)>,
+    /// The repository and label of the workspace this app asked for, and the note to move there: selected once it shows.
+    pub pending: Option<(PathBuf, String, Option<(u64, u64)>)>,
     pub terminals: Vec<TermInfo>,
     /// The server sent its terminals on this connection.
     pub listed: bool,
@@ -42,6 +43,10 @@ pub struct Model {
     /// The panel tab each workspace shows; Changes when unset.
     pub tabs: HashMap<u64, usize>,
     pub new_workspace: bool,
+    /// The workspace and id of the note the New workspace page was opened from.
+    pub from_note: Option<(u64, u64)>,
+    /// Each a note's workspace and id, and the workspace made from it: the note moves there once it is ready.
+    pub moves: Vec<(u64, u64, u64)>,
     pub views: HashMap<u32, Entity<TermView>>,
     pub agents: Vec<String>,
     pub comments: HashMap<u64, Vec<Comment>>,
@@ -116,13 +121,26 @@ impl Model {
                 }
             }
             Event::Message(ToClient::Workspaces { list }) => {
-                let new = self.pending.as_ref().and_then(|(repo, label)| {
+                let new = self.pending.as_ref().and_then(|(repo, label, _)| {
                     list.iter().filter(|w| &w.repo == repo && &w.label == label && !self.workspaces.iter().any(|o| o.id == w.id)).map(|w| w.id).max()
                 });
-                if new.is_some() {
-                    (self.current, self.pending) = (new, None);
+                if let Some(new) = new {
+                    let note = self.pending.take().and_then(|(_, _, note)| note);
+                    self.current = Some(new);
+                    self.moves.extend(note.map(|(from, id)| (from, id, new)));
                 }
                 self.workspaces = list;
+                for (from, note, to) in std::mem::take(&mut self.moves) {
+                    match self.workspaces.iter().find(|w| w.id == to).map(|w| &w.phase) {
+                        Some(Phase::Creating { .. } | Phase::SettingUp { .. }) => self.moves.push((from, note, to)),
+                        Some(Phase::Ready) => {
+                            if let Err(e) = self.move_note(from, note, to, cx) {
+                                window.push_notification(Notification::error(format!("The note can't be moved: {e}")), cx);
+                            }
+                        }
+                        _ => {}
+                    }
+                }
                 self.comments.retain(|id, _| self.workspaces.iter().any(|w| w.id == *id));
                 self.notes.retain(|id, _| self.workspaces.iter().any(|w| w.id == *id));
                 self.tabs.retain(|id, _| self.workspaces.iter().any(|w| w.id == *id));
@@ -303,6 +321,21 @@ impl Model {
         chats::save_notes(workspace, notes)
     }
 
+    /// Saved in `to` before it leaves `from`, so a failed save loses nothing.
+    fn move_note(&mut self, from: u64, id: u64, to: u64, cx: &mut Context<Self>) -> io::Result<()> {
+        let Some(mut note) = self.notes(from)?.iter().find(|n| n.id == id).cloned() else { return Ok(()) };
+        self.change_notes(
+            to,
+            |notes| {
+                (note.id, note.in_prompt) = (notes.iter().map(|n| n.id).max().unwrap_or(0) + 1, true);
+                notes.insert(0, note);
+            },
+            cx,
+        )?;
+        self.tabs.insert(to, NOTES);
+        self.change_notes(from, |notes| notes.retain(|n| n.id != id), cx)
+    }
+
     pub fn tab(&self) -> usize {
         self.current.and_then(|ws| self.tabs.get(&ws)).copied().unwrap_or(0)
     }
@@ -450,13 +483,34 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn selects_the_workspace_it_asked_for_once_it_shows(cx: &mut TestAppContext) {
         let old = Workspace { label: "fix".into(), ..ws(1, "/a") };
-        let model = cx.new(|_| Model { workspaces: vec![old.clone()], current: Some(1), link: None, connected: true, upgraded: false, pending: Some(("/a".into(), "fix".into())), ..Default::default() });
+        let model = cx.new(|_| Model { workspaces: vec![old.clone()], current: Some(1), link: None, connected: true, upgraded: false, pending: Some(("/a".into(), "fix".into(), None)), ..Default::default() });
         let cx = cx.add_empty_window();
         let apply = |cx: &mut VisualTestContext, list| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(ToClient::Workspaces { list }), window, cx)));
         apply(cx, vec![old.clone(), ws(2, "/a")]);
         assert_eq!(model.read_with(cx, |m, _| m.current), Some(1));
         apply(cx, vec![old.clone(), ws(2, "/a"), Workspace { label: "fix".into(), ..ws(3, "/b") }, Workspace { label: "fix".into(), ..ws(4, "/a") }]);
         assert_eq!(model.read_with(cx, |m, _| (m.current, m.pending.clone())), (Some(4), None));
+    }
+
+    #[gpui_kit::test]
+    fn a_note_moves_into_the_prompt_of_its_workspace_once_set_up(cx: &mut TestAppContext) {
+        pulpo_server::paths::use_test_root(&crate::layout::scratch("move-note"));
+        let note = |id, text: &str, in_prompt| Note { id, text: text.into(), images: Default::default(), in_prompt };
+        chats::save_notes(1, &[note(1, "keep", false), note(2, "ship", false)]).unwrap();
+        let fix = |phase| Workspace { label: "fix".into(), phase, ..ws(2, "/a") };
+        let model = cx.new(|_| Model { workspaces: vec![ws(1, "/a")], current: Some(1), pending: Some(("/a".into(), "fix".into(), Some((1, 2)))), ..Default::default() });
+        let cx = cx.add_empty_window();
+        let apply = |cx: &mut VisualTestContext, list| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(ToClient::Workspaces { list }), window, cx)));
+        apply(cx, vec![ws(1, "/a"), fix(Phase::Creating { pid: 1 })]);
+        apply(cx, vec![ws(1, "/a"), fix(Phase::SettingUp { pid: 1, log: "/log".into() })]);
+        assert_eq!(model.read_with(cx, |m, _| (m.current, m.moves.clone(), m.tab())), (Some(2), vec![(1, 2, 2)], 0));
+        assert_eq!(chats::notes(1).unwrap(), [note(1, "keep", false), note(2, "ship", false)]);
+        model.update(cx, |m, _| m.pending = Some(("/a".into(), "other".into(), None)));
+        apply(cx, vec![ws(1, "/a"), fix(Phase::SettingUp { pid: 1, log: "/log".into() }), Workspace { label: "other".into(), phase: Phase::Creating { pid: 1 }, ..ws(3, "/a") }]);
+        model.update(cx, |m, _| m.current = Some(2));
+        apply(cx, vec![ws(1, "/a"), fix(Phase::Ready), Workspace { label: "other".into(), phase: Phase::Creating { pid: 1 }, ..ws(3, "/a") }]);
+        assert_eq!(model.read_with(cx, |m, _| (m.moves.clone(), m.tab(), m.notes[&2].clone())), (vec![], NOTES, vec![note(1, "ship", true)]));
+        assert_eq!((chats::notes(1).unwrap(), chats::notes(2).unwrap()), (vec![note(1, "keep", false)], vec![note(1, "ship", false)]));
     }
 
     #[gpui_kit::test]
