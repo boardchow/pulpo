@@ -699,7 +699,7 @@ impl ChangesView {
                         row.on_action(move |_: &Escape, window, cx| {
                             view.update(cx, |this, cx| this.close(window, cx)).ok();
                         })
-                        .child(h_flex().items_end().gap_2().child(div().flex_1().min_w_0().child(Textarea::new(input).appearance(false).cursor_text())).child(send))
+                        .child(h_flex().items_end().gap_2().child(div().flex_1().min_w_0().child(Textarea::new(input).cursor_text())).child(send))
                         .when(offline, |el| el.child(div().id("not-connected").test_support().aria_label(NOT_CONNECTED).text_color(cx.theme().danger).child(NOT_CONNECTED)))
                         .into_any_element()
                     }

@@ -109,15 +109,15 @@ impl NotesView {
         window.dispatch_action(Box::new(FocusComposer), cx);
     }
 
-    fn card(&self, note: &Note, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+    fn card(&self, note: &Note, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (id, muted) = (note.id, cx.theme().muted_foreground);
         let group = SharedString::from(format!("note-{id}"));
         let editing = self.editing.as_ref().filter(|(editing, ..)| *editing == id);
-        let border = if editing.is_some() { cx.theme().ring } else { theme::raised() };
-        let card = v_flex().id(group.clone()).test_support().aria_label(note.text.clone()).group(group.clone()).gap_1().rounded(px(8.)).border_1().border_color(border).bg(theme::raised());
+        let card = v_flex().id(group.clone()).test_support().aria_label(note.text.clone()).group(group.clone()).gap_1().rounded(px(8.)).border_1().border_color(theme::raised()).bg(theme::raised());
         if let Some((_, input, _)) = editing {
             // The input pads its text by 10px across and 8px down; 1.6 is the Markdown view's line height.
-            return card
+            let focused = input.focus_handle(cx).is_focused(window);
+            return theme::focus_outline(card, focused, window, cx)
                 .px(px(2.))
                 .on_action(cx.listener(|this, _: &Escape, _, cx| {
                     this.editing = None;
@@ -164,7 +164,7 @@ impl Focusable for NotesView {
 }
 
 impl Render for NotesView {
-    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let root = v_flex().size_full().track_focus(&self.focus).text_size(theme::text());
         let Some(workspace) = self.model.read(cx).current else { return root };
         let notes = match self.model.update(cx, |m, _| m.notes(workspace).map(|notes| notes.clone())) {
@@ -174,9 +174,10 @@ impl Render for NotesView {
         let list = if notes.is_empty() {
             theme::empty_state("notes-empty", Icon::new(LucideIcon::NotebookPen), "No notes", "Jot down what to do later, then add it to a prompt.", cx).into_any_element()
         } else {
-            let cards: Vec<_> = notes.iter().map(|note| self.card(note, cx)).collect();
-            div().id("notes-list").test_support().size_full().overflow_y_scroll().track_scroll(&self.scroll).px_2().pb_2().child(v_flex().gap_2().children(cards)).into_any_element()
+            let cards: Vec<_> = notes.iter().map(|note| self.card(note, window, cx)).collect();
+            div().id("notes-list").test_support().size_full().overflow_y_scroll().track_scroll(&self.scroll).px_2().pt_1().pb_2().child(v_flex().gap_2().children(cards)).into_any_element()
         };
-        root.child(div().id("notes-input").test_support().p_2().child(Textarea::new(&self.new).cursor_text())).child(div().flex_1().min_h_0().child(list))
+        // The list's top padding leaves room for the focus outline of the first card.
+        root.child(div().id("notes-input").test_support().px_2().pt_2().pb_1().child(Textarea::new(&self.new).cursor_text())).child(div().flex_1().min_h_0().child(list))
     }
 }

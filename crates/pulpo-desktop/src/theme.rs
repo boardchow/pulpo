@@ -2,8 +2,8 @@ use std::sync::Arc;
 
 use gpui_kit::base::{ReduceMotionPreference, set_reduce_motion_preference};
 use gpui_kit::component::button::{Button, ButtonVariants as _};
-use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, Theme, ThemeMode, v_flex};
-use gpui_kit::{App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement as _, Pixels, SharedString, StatefulInteractiveElement as _, Styled as _, TestSupportExt as _, div, hsla, px, rgb, rgba};
+use gpui_kit::component::{ActiveTheme as _, Icon, Sizable as _, Size, Theme, ThemeStyled as _, ThemeMode, v_flex};
+use gpui_kit::{App, Div, ElementId, Hsla, InteractiveElement as _, IntoElement, ParentElement, Pixels, SharedString, StatefulInteractiveElement as _, Styled, TestSupportExt as _, Window, div, hsla, px, rgb, rgba};
 
 pub fn pane_header() -> Pixels {
     px(40.)
@@ -15,6 +15,11 @@ pub fn text() -> Pixels {
 
 pub fn icon_size() -> Pixels {
     px(16.)
+}
+
+/// The kit's focused input outline, for a bordered box around a borderless input.
+pub fn focus_outline<E: Styled + ParentElement>(el: E, focused: bool, window: &Window, cx: &App) -> E {
+    if focused { el.focus_ring_style(window, cx) } else { el }
 }
 
 /// The kit draws a button's icon at three quarters of the button, whatever size the icon asks for.

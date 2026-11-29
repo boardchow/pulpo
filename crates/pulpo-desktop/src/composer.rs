@@ -15,7 +15,7 @@ use gpui_kit::component::tooltip::Tooltip;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, IndexPath, Sizable as _, Size, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{
-    AnyElement, App, AppContext as _, ClipboardEntry, Context, Div, Entity, ExternalPaths, Image, ImageFormat, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
+    AnyElement, App, AppContext as _, ClipboardEntry, Context, Div, Entity, ExternalPaths, Focusable as _, Image, ImageFormat, InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled as _,
     Subscription, Task, TestSupportExt as _, TextRun, Window, div, px,
 };
 use pulpo_server::acp;
@@ -679,6 +679,7 @@ impl Render for Composer {
                     .rounded(px(16.))
                     .border_1()
                     .border_color(border)
+                    .map(|el| theme::focus_outline(el, self.input.focus_handle(cx).is_focused(window), window, cx))
                     .drag_over::<ExternalPaths>(|style, _, _, cx| style.border_color(cx.theme().ring))
                     .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
                         this.attach(&[ClipboardEntry::ExternalPaths(paths.clone())], window, cx);
