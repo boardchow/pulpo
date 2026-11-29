@@ -41,6 +41,7 @@ fn main() {
     }
     let mut sessions = 0;
     let mut async_tasks = false;
+    let mut subagents = false;
     let mut turn: Option<(Value, Value)> = None;
     for line in std::io::stdin().lock().lines() {
         let message: Value = serde_json::from_str(&line.unwrap()).unwrap();
@@ -66,7 +67,9 @@ fn main() {
         }
         match method {
             "initialize" => {
-                async_tasks = params["clientCapabilities"]["_meta"]["jetbrains"]["air"]["capabilities"].as_array().is_some_and(|c| c.contains(&json!("asyncTasks")));
+                let air = params["clientCapabilities"]["_meta"]["jetbrains"]["air"]["capabilities"].as_array();
+                async_tasks = air.is_some_and(|c| c.contains(&json!("asyncTasks")));
+                subagents = air.is_some_and(|c| c.contains(&json!("nativeSubagentSessions")));
                 respond(id, json!({
                     "protocolVersion": 1,
                     "agentCapabilities": { "loadSession": std::env::var_os("FAKE_AGENT_NO_LOAD").is_none() }
@@ -128,8 +131,19 @@ fn main() {
                     update(session, json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": "b2", "state": "completed" }));
                     respond(id, json!({ "stopReason": "end_turn" }));
                 }
+                "subagent" if subagents => {
+                    update(session, json!({ "sessionUpdate": "subagent_spawned", "subagentSessionId": "c1", "name": "Review the change", "task": "Review", "capabilities": {} }));
+                    let child = json!("c1");
+                    update(&child, json!({ "sessionUpdate": "config_option_update", "configOptions": [] }));
+                    update(&child, json!({ "sessionUpdate": "tool_call", "toolCallId": "c1-t1", "title": "git diff", "kind": "execute", "status": "completed" }));
+                    update(&child, json!({ "sessionUpdate": "agent_thought_chunk", "content": { "type": "text", "text": "Hmm." } }));
+                    say(&child, "Looks ");
+                    say(&child, "good.");
+                    respond(id, json!({ "stopReason": "end_turn" }));
+                }
                 "settle" => {
                     update(session, json!({ "sessionUpdate": "async_task_state_update", "asyncTaskId": "b1", "state": "failed" }));
+                    update(session, json!({ "sessionUpdate": "subagent_state_update", "subagentSessionId": "c1", "state": "completed" }));
                     respond(id, json!({ "stopReason": "end_turn" }));
                 }
                 "bash" => {

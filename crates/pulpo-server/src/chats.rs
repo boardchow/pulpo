@@ -575,7 +575,10 @@ impl Chats {
                 let held_stop = std::mem::take(&mut slot.held);
                 let error = error.filter(|_| !stopped);
                 (slot.chat, slot.ready) = (None, false);
-                slot.tasks.clear();
+                for (id, _) in std::mem::take(&mut slot.tasks) {
+                    let failed = acp::ToolCallUpdateFields::new().status(acp::ToolCallStatus::Failed);
+                    slot.record(Entry::Update { update: acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(id, failed)) });
+                }
                 for request in std::mem::take(&mut slot.waiting) {
                     slot.record(Entry::Answered { request, option: None });
                 }

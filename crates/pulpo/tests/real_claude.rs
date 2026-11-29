@@ -89,6 +89,15 @@ fn real_claude() {
     show(&turn(&mut conn, ws, true));
     println!("IN BACKGROUND: {:?}", chat(&mut conn, ws, |c| !c.tasks.is_empty()).tasks);
     chat(&mut conn, ws, |c| c.tasks.is_empty());
+    let text = "Start `sleep 3` with your Bash tool in the background and end your turn at once. When it has finished, start a subagent in the background with your Agent tool, with the description `Nap reviewer`, that runs `sleep 10` and replies done, and end that turn at once too.";
+    conn.send(&ToServer::Prompt { workspace: ws, text: text.into(), images: vec![], files: vec![] });
+    show(&turn(&mut conn, ws, true));
+    let napping = |c: &ChatInfo| c.tasks.iter().any(|t| t == "Nap reviewer");
+    println!("IN BACKGROUND: {:?}", chat(&mut conn, ws, napping).tasks);
+    chat(&mut conn, ws, |c| !napping(c));
+    conn.send(&ToServer::Chat { workspace: Some(ws) });
+    let ToClient::Transcript { entries, .. } = conn.until(|m| matches!(m, ToClient::Transcript { .. })) else { unreachable!() };
+    show(&entries[entries.iter().rposition(|e| matches!(e, Entry::Prompt { .. })).unwrap()..]);
     let _ = server.kill();
     let _ = server.wait();
     drop(_first);

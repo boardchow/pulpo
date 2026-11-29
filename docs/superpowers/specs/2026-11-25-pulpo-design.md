@@ -272,8 +272,10 @@ build) starts a chat only when its app first shows it, and its chats don't keep 
 - **Client capabilities** *(my call)*: the MVP does not offer the ACP file system or terminal capabilities.
   Agents read, write and run commands with their own tools, which they all have; their tool-call updates still
   carry the diffs and output the chat shows. Offering them later is additive. One vendor extension is
-  declared: JetBrains' `asyncTasks` (`_meta.jetbrains.air`), the only way Claude's adapter tells a client
-  about background commands and the turns it starts by itself. Being an AIR client also titles a
+  declared: JetBrains' `asyncTasks` and `nativeSubagentSessions` (`_meta.jetbrains.air`), the only way
+  Claude's adapter tells a client about background commands, the turns it starts by itself, and when a
+  subagent ends. Each subagent then runs in a child session: the chat shows it as a tool call that holds what it
+  said once it ends, its tool calls inline, and lists it as background work until then. Being an AIR client also titles a
   single-question prompt "Asking for your input" (the question stays in its content).
 - **The transcript** is kept by the server: every prompt and every `session/update` in order, persisted per
   chat. A window attaching gets its newest entries, up to 16 MB, then live updates; older entries stay in the file

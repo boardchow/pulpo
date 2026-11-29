@@ -6,7 +6,7 @@ use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::thread::JoinHandle;
 
 use agent_client_protocol::schema::ProtocolVersion;
@@ -57,6 +57,12 @@ pub struct Chat {
 
 type Emit = Arc<dyn Fn(ChatEvent) + Send + Sync>;
 type Waiting = Arc<Mutex<HashMap<u64, Responder<acp::RequestPermissionResponse>>>>;
+
+#[derive(Default)]
+struct Subagents {
+    root: OnceLock<String>,
+    said: Mutex<HashMap<String, String>>,
+}
 
 enum Step {
     Turn(Result<acp::PromptResponse, Error>),
@@ -163,11 +169,12 @@ async fn handle(
 ) -> Result<End, Error> {
     let waiting = Waiting::default();
     let replaying = Arc::new(AtomicBool::new(false));
+    let subagents = Arc::new(Subagents::default());
     Client
         .v1()
         .on_receive_notification(
             {
-                let (emit, replaying) = (emit.clone(), replaying.clone());
+                let (emit, replaying, subagents) = (emit.clone(), replaying.clone(), subagents.clone());
                 async move |message: UntypedMessage, _cx| {
                     let replayed = replaying.load(Ordering::SeqCst);
                     if acp::SessionNotification::matches_method(&message.method)
@@ -175,14 +182,21 @@ async fn handle(
                     {
                         if !replayed {
                             emit(task);
+                            if let Some(update) = subagents.card(&message.params["update"]) {
+                                emit(ChatEvent::Entry(Entry::Update { update }));
+                            }
                         }
                         return Ok(());
                     }
                     let Ok(notification) = acp::SessionNotification::parse_message(&message.method, &message.params) else { return Ok(()) };
+                    let child = subagents.root.get().is_some_and(|root| **root != *notification.session_id.0);
                     use acp::SessionUpdate as U;
                     match notification.update {
+                        U::AvailableCommandsUpdate(_) | U::CurrentModeUpdate(_) | U::ConfigOptionUpdate(_) | U::UsageUpdate(_) if child => {}
                         info @ (U::AvailableCommandsUpdate(_) | U::CurrentModeUpdate(_) | U::ConfigOptionUpdate(_) | U::UsageUpdate(_)) => emit(ChatEvent::Info(info)),
                         _ if replayed => {}
+                        U::AgentMessageChunk(chunk) if child => subagents.hear(&notification.session_id.0, chunk.content),
+                        U::AgentThoughtChunk(_) if child => {}
                         mut update => {
                             slim(&mut update);
                             emit(ChatEvent::Entry(Entry::Update { update }))
@@ -207,7 +221,7 @@ async fn handle(
             },
             agent_client_protocol::on_receive_request!(),
         )
-        .connect_with(transport, async |cx| run(cx, cwd, start, commands, &emit, &waiting, &replaying).await)
+        .connect_with(transport, async |cx| run(cx, cwd, start, commands, &emit, &waiting, &replaying, &subagents.root).await)
         .await
 }
 
@@ -219,7 +233,11 @@ async fn run(
     emit: &Emit,
     waiting: &Waiting,
     replaying: &AtomicBool,
+    root: &OnceLock<String>,
 ) -> Result<End, Error> {
+    if let Start::Load(id) | Start::Resume(id) | Start::Adopt { session: id } = &start {
+        let _ = root.set(id.clone());
+    }
     let opened = match start {
         Start::Adopt { session } => Some(session),
         Start::New => open(&cx, &cwd, None, commands, emit, replaying).await?,
@@ -227,6 +245,7 @@ async fn run(
         Start::Resume(id) => open(&cx, &cwd, Some((id, true)), commands, emit, replaying).await?,
     };
     let Some(session) = opened else { return Ok(End::Stopped) };
+    let _ = root.set(session.clone());
     // shortcut: a Prompt during a turn drops it without Ended, queue here if the server stops queuing.
     let mut turn: Option<future::Boxed<Result<acp::PromptResponse, Error>>> = None;
     loop {
@@ -308,8 +327,8 @@ async fn open(
     replaying: &AtomicBool,
 ) -> Result<Option<String>, Error> {
     let opening = async {
-        // Claude's adapter reports background work only to a client that declares JetBrains' asyncTasks.
-        let air = serde_json::json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks"]}}});
+        // Claude's adapter reports background work only to a client that declares JetBrains' asyncTasks, and a subagent's end only with nativeSubagentSessions.
+        let air = serde_json::json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks", "nativeSubagentSessions"]}}});
         let initialize = acp::InitializeRequest::new(ProtocolVersion::V1).client_capabilities(acp::ClientCapabilities::new().meta(air.as_object().cloned()));
         let caps = cx.send_request(initialize).block_task().await?.agent_capabilities;
         let (session, read_only, modes, options) = match restore {
@@ -354,13 +373,37 @@ fn tail(log: &Path) -> String {
 }
 
 fn task(update: &serde_json::Value) -> Option<ChatEvent> {
-    let id = update["asyncTaskId"].as_str()?.to_string();
+    let id = update["asyncTaskId"].as_str().or(update["subagentSessionId"].as_str())?.to_string();
     let (description, running) = match update["sessionUpdate"].as_str()? {
         "async_task_spawned" => (update["description"].as_str().map(String::from), true),
-        "async_task_state_update" => (None, matches!(update["state"].as_str(), Some("running" | "paused"))),
+        "subagent_spawned" => (update["name"].as_str().map(String::from), true),
+        "async_task_state_update" | "subagent_state_update" => (None, matches!(update["state"].as_str(), Some("running" | "paused"))),
         _ => return None,
     };
     Some(ChatEvent::Task { id, description, running })
+}
+
+impl Subagents {
+    fn card(&self, update: &serde_json::Value) -> Option<acp::SessionUpdate> {
+        let id = update["subagentSessionId"].as_str()?;
+        if update["sessionUpdate"] == "subagent_spawned" {
+            let call = acp::ToolCall::new(id.to_string(), update["name"].as_str()?).kind(acp::ToolKind::Think).status(acp::ToolCallStatus::InProgress);
+            return Some(acp::SessionUpdate::ToolCall(call));
+        }
+        let status = if update["state"] == "completed" { acp::ToolCallStatus::Completed } else { acp::ToolCallStatus::Failed };
+        let mut fields = acp::ToolCallUpdateFields::new().status(status);
+        // shortcut: the text lives in memory until the end, so an upgrade mid-subagent keeps only what came after it; persist it if that matters.
+        if let Some(text) = self.said.lock().unwrap().remove(id) {
+            fields = fields.content(vec![acp::ContentBlock::from(text).into()]);
+        }
+        Some(acp::SessionUpdate::ToolCallUpdate(acp::ToolCallUpdate::new(id.to_string(), fields)))
+    }
+
+    fn hear(&self, child: &str, content: acp::ContentBlock) {
+        if let acp::ContentBlock::Text(text) = content {
+            self.said.lock().unwrap().entry(child.to_string()).or_default().push_str(&text.text);
+        }
+    }
 }
 
 fn slim(update: &mut acp::SessionUpdate) {

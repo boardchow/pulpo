@@ -395,6 +395,33 @@ fn background_work_shows_until_it_ends() {
     assert!(!Transcript::from_entries(&s.show(ws)).items.iter().any(|i| matches!(i, Item::Agent { .. })), "the tasks stay out of the transcript");
 }
 
+#[test]
+fn a_subagent_shows_as_a_tool_call_and_in_the_background_until_it_ends() {
+    let (mut s, ws) = served();
+    let options = s.chat(ws, |c| quiet(c) && !c.options.is_empty()).options;
+    s.prompt(ws, "subagent");
+    let chat = s.chat(ws, |c| c.status == ChatStatus::ToRead && c.tasks == ["Review the change"]);
+    assert_eq!(chat.options, options, "a subagent's options are its own");
+    s.prompt(ws, "settle");
+    s.chat(ws, |c| c.status == ChatStatus::ToRead && c.tasks.is_empty());
+    let said = vec![acp::ToolCallContent::from("Looks good.".to_string())];
+    let items = Transcript::from_entries(&s.show(ws)).items;
+    let card = Item::Tool { id: "c1".into(), title: "Review the change".into(), kind: acp::ToolKind::Think, status: acp::ToolCallStatus::Completed, content: said };
+    assert_eq!(items[1..4], [card, Item::Tool { id: "c1-t1".into(), title: "git diff".into(), kind: acp::ToolKind::Execute, status: acp::ToolCallStatus::Completed, content: vec![] }, Item::Ended { stop_reason: Some(acp::StopReason::EndTurn), error: None }]);
+}
+
+#[test]
+fn a_subagent_the_agent_takes_down_with_it_fails() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    s.prompt(ws, "subagent");
+    s.chat(ws, |c| c.tasks == ["Review the change"]);
+    s.prompt(ws, "crash");
+    s.chat(ws, |c| c.tasks.is_empty());
+    let items = Transcript::from_entries(&s.show(ws)).items;
+    assert!(items.iter().any(|i| matches!(i, Item::Tool { id, status: acp::ToolCallStatus::Failed, .. } if id == "c1")), "{items:?}");
+}
+
 fn user(text: &str) -> Item {
     Item::User { text: text.into(), images: vec![], files: vec![] }
 }
