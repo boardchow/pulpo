@@ -1,6 +1,6 @@
 import { readFileSync } from "node:fs";
 
-const version = readFileSync(new URL("../Cargo.toml", import.meta.url), "utf8").match(/^version = "(.+)"/m)![1];
+const version = readFileSync(new URL("../crates/pulpo/Cargo.toml", import.meta.url), "utf8").match(/^version = "(.+)"/m)![1];
 
 export default defineNuxtConfig({
   compatibilityDate: "2026-11-01",
