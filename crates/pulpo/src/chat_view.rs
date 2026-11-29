@@ -478,6 +478,10 @@ fn activity(items: &[Item]) -> &'static str {
     })
 }
 
+pub fn encode(image: &Image) -> transcript::Image {
+    transcript::Image { mime: image.format.mime_type().into(), data: transcript::base64(&image.bytes) }
+}
+
 pub fn decode(image: &transcript::Image) -> Option<Arc<Image>> {
     let format = ImageFormat::from_mime_type(&image.mime)?;
     Some(Arc::new(Image::from_bytes(format, unbase64(&image.data))))

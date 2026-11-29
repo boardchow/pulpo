@@ -1578,6 +1578,31 @@ mod tests {
         (model, sent)
     }
 
+    #[gpui_kit::test]
+    fn a_note_takes_pasted_images_to_the_prompt(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        let (_, sent) = chatting(cx, &shell);
+        act(cx, handle, |window, cx| window.dispatch_action(Box::new(ShowNotes), cx));
+        cx.update(|cx| cx.write_to_clipboard(gpui_kit::ClipboardItem::new_image(&gpui_kit::Image::from_bytes(gpui_kit::ImageFormat::Png, b"png".to_vec()))));
+        act(cx, handle, |window, cx| window.press("cmd-v", cx));
+        act(cx, handle, |window, cx| window.press("enter", cx));
+        let image = pulpo_server::transcript::Image { mime: "image/png".into(), data: pulpo_server::transcript::base64(b"png") };
+        let saved = pulpo_server::chats::notes(1).unwrap();
+        assert_eq!((saved[0].text.as_str(), &saved[0].images[..]), ("", std::slice::from_ref(&image)), "an image alone makes a note");
+        act(cx, handle, |window, cx| window.click("note-1", cx));
+        act(cx, handle, |window, cx| window.press("enter", cx));
+        assert_eq!(pulpo_server::chats::notes(1).unwrap().len(), 1, "saving its empty text keeps an image note");
+        assert_eq!(act(cx, handle, |window, _| window.find("note-1").label().map(str::to_string)), Some("1 image".into()));
+        act(cx, handle, |window, cx| {
+            window.hover("note-1", cx);
+            window.click("prompt-note-1", cx);
+        });
+        act(cx, handle, |window, cx| window.input("look", cx));
+        act(cx, handle, |window, cx| window.press("enter", cx));
+        let prompts: Vec<_> = sent.lock().unwrap().iter().filter_map(|m| if let ToServer::Prompt { text, images, .. } = m { Some((text.clone(), images.clone())) } else { None }).collect();
+        assert_eq!(prompts, [("look".to_string(), vec![image])]);
+    }
+
     fn edit_a_file(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<Shell>) {
         let (handle, shell) = open(cx, |_| Phase::Ready, None);
         cx.update(|cx| ask_before_quitting(handle, shell.clone(), cx));

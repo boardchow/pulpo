@@ -19,7 +19,7 @@ pub enum Entry {
     Ended { stop_reason: Option<acp::StopReason>, error: Option<String> },
 }
 
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Eq)]
 pub struct Image {
     pub mime: String,
     pub data: String,

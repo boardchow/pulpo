@@ -102,6 +102,41 @@ fn image_format(path: &Path) -> Option<ImageFormat> {
     }
 }
 
+/// The images among pasted or dropped entries, warning about those too large; None when nothing was an image.
+pub fn images(entries: &[ClipboardEntry], window: &mut Window, cx: &mut App) -> Option<Vec<Arc<Image>>> {
+    let mut large_files = 0;
+    let (images, too_large): (Vec<Arc<Image>>, Vec<_>) = entries
+        .iter()
+        .flat_map(|entry| match entry {
+            ClipboardEntry::Image(image) => vec![image.clone()],
+            ClipboardEntry::ExternalPaths(paths) => paths
+                .paths()
+                .iter()
+                .filter_map(|path| {
+                    let format = image_format(path)?;
+                    if std::fs::metadata(path).ok()?.len() > MAX_IMAGE as u64 {
+                        large_files += 1;
+                        return None;
+                    }
+                    Some(Image::from_bytes(format, std::fs::read(path).ok()?))
+                })
+                .collect(),
+            _ => vec![],
+        })
+        .filter(|image| matches!(image.format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Webp))
+        .map(Arc::new)
+        .partition(|image| image.bytes.len() <= MAX_IMAGE);
+    let refused = too_large.len() + large_files;
+    if refused > 0 {
+        window.push_notification(Notification::warning("Image too large: 5 MB at most."), cx);
+    }
+    (!images.is_empty() || refused > 0).then_some(images)
+}
+
+pub fn note_title(note: &Note) -> String {
+    if note.text.is_empty() { format!("{} image{}", note.images.len(), if note.images.len() == 1 { "" } else { "s" }) } else { note.text.clone() }
+}
+
 fn busy(chat: &ChatInfo) -> bool {
     matches!(chat.status, ChatStatus::Working | ChatStatus::Waiting)
 }
@@ -184,38 +219,11 @@ impl Composer {
         });
     }
 
-    /// Takes the images among pasted or dropped entries; false when there are none.
     fn attach(&mut self, entries: &[ClipboardEntry], window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let mut large_files = 0;
-        let (images, too_large): (Vec<Arc<Image>>, Vec<_>) = entries
-            .iter()
-            .flat_map(|entry| match entry {
-                ClipboardEntry::Image(image) => vec![image.clone()],
-                ClipboardEntry::ExternalPaths(paths) => paths
-                    .paths()
-                    .iter()
-                    .filter_map(|path| {
-                        let format = image_format(path)?;
-                        if std::fs::metadata(path).ok()?.len() > MAX_IMAGE as u64 {
-                            large_files += 1;
-                            return None;
-                        }
-                        Some(Image::from_bytes(format, std::fs::read(path).ok()?))
-                    })
-                    .collect(),
-                _ => vec![],
-            })
-            .filter(|image| matches!(image.format, ImageFormat::Png | ImageFormat::Jpeg | ImageFormat::Gif | ImageFormat::Webp))
-            .map(Arc::new)
-            .partition(|image| image.bytes.len() <= MAX_IMAGE);
-        let refused = too_large.len() + large_files;
-        if refused > 0 {
-            window.push_notification(Notification::warning("Image too large: 5 MB at most."), cx);
-        }
-        let took = !images.is_empty() || refused > 0;
+        let Some(images) = images(entries, window, cx) else { return false };
         self.draft.images.extend(images);
         cx.notify();
-        took
+        true
     }
 
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -229,9 +237,9 @@ impl Composer {
         let m = self.model.read(cx);
         let Some(workspace) = m.current_chat().map(|c| c.workspace).filter(|ws| self.shown == Some(*ws) && m.link.is_some()) else { return };
         let attached: Vec<Arc<Image>> = draft.images.drain(..).collect();
-        let images = attached.iter().map(|image| transcript::Image { mime: image.format.mime_type().into(), data: transcript::base64(&image.bytes) }).collect();
+        let images = notes.iter().flat_map(|note| note.images.iter().cloned()).chain(attached.iter().map(|image| crate::chat_view::encode(image))).collect();
         let (typed, comments_text) = (text.trim_end().to_string(), changes::message(&comments));
-        let notes_text = notes.iter().map(|note| note.text.as_str()).collect::<Vec<_>>().join("\n\n");
+        let notes_text = notes.iter().map(|note| note.text.as_str()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n\n");
         // A /command only works at the start of the prompt.
         let parts = if typed.starts_with('/') { [typed, comments_text, notes_text] } else { [comments_text, notes_text, typed] };
         let text = parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
@@ -451,7 +459,7 @@ impl Composer {
             let (id, workspace) = (note.id, self.shown);
             chip(format!("note-{id}"))
                 .media(AttachmentMedia::new().child(Icon::new(LucideIcon::NotebookPen).size(theme::icon_size())))
-                .content(AttachmentContent::new().title(AttachmentTitle::new(note.text.clone())).description(AttachmentDescription::new("Note")))
+                .content(AttachmentContent::new().title(AttachmentTitle::new(note_title(note))).description(AttachmentDescription::new("Note")))
                 .on_remove(cx.listener(move |this, _, window, cx| {
                     if let Some(workspace) = workspace {
                         this.change_notes(workspace, |notes| notes.iter_mut().filter(|n| n.id == id).for_each(|n| n.in_prompt = false), window, cx);
@@ -1094,7 +1102,7 @@ mod tests {
     #[gpui_kit::test]
     fn notes_ride_along_with_the_prompt_and_leave_the_list(cx: &mut TestAppContext) {
         let (handle, composer, sent) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
-        let note = |id, text: &str, in_prompt| Note { id, text: text.into(), in_prompt };
+        let note = |id, text: &str, in_prompt| Note { id, text: text.into(), images: Default::default(), in_prompt };
         composer.update(cx, |c, cx| c.model.update(cx, |m, cx| m.change_notes(1, |notes| *notes = vec![note(1, "Add a placeholder", true), note(2, "Later", false), note(3, "Not this one", true)], cx).unwrap()));
         cx.update_window(handle, |_, window, cx| {
             window.render_frame(cx);

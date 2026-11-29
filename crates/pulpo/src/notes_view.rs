@@ -1,11 +1,15 @@
+use std::sync::Arc;
+
 use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::attachment::{Attachment, AttachmentGroup, AttachmentMedia};
 use gpui_kit::component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::text::TextView;
-use gpui_kit::component::{ActiveTheme as _, Icon, IconName, WindowExt as _, h_flex, v_flex};
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div, px, relative};
+use gpui_kit::{App, AppContext as _, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, Image, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, TestSupportExt as _, Window, div, img, px, relative};
 use pulpo_server::chats::Note;
+use pulpo_server::transcript;
 
 use crate::keys::FocusComposer;
 use crate::model::Model;
@@ -15,6 +19,9 @@ pub struct NotesView {
     model: Entity<Model>,
     focus: FocusHandle,
     new: Entity<TextareaState>,
+    images: Vec<Arc<Image>>,
+    /// Decoded once per note, keyed by the note's images, whose allocation they keep alive.
+    thumbs: Vec<(Arc<[transcript::Image]>, Vec<Arc<Image>>)>,
     editing: Option<(u64, Entity<TextareaState>, Subscription)>,
     scroll: ScrollHandle,
     seen: (Option<u64>, Option<Vec<Note>>),
@@ -44,7 +51,7 @@ impl NotesView {
                 }
             }),
         ];
-        Self { model, focus: cx.focus_handle(), new, editing: None, scroll: ScrollHandle::new(), seen: (None, None), _subscriptions }
+        Self { model, focus: cx.focus_handle(), new, images: vec![], thumbs: vec![], editing: None, scroll: ScrollHandle::new(), seen: (None, None), _subscriptions }
     }
 
     pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -58,19 +65,29 @@ impl NotesView {
         }
     }
 
+    fn attach(&mut self, entries: &[ClipboardEntry], window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some(images) = crate::composer::images(entries, window, cx) else { return false };
+        self.images.extend(images);
+        cx.notify();
+        true
+    }
+
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.new.read(cx).value().trim().to_string();
-        if text.is_empty() {
+        if text.is_empty() && self.images.is_empty() {
             return;
         }
+        let attached = std::mem::take(&mut self.images);
+        let images = attached.iter().map(|image| crate::chat_view::encode(image)).collect();
         self.change(
             |notes| {
                 let id = notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
-                notes.insert(0, Note { id, text, in_prompt: false });
+                notes.insert(0, Note { id, text, images, in_prompt: false });
             },
             window,
             cx,
         );
+        attached.into_iter().for_each(|image| image.remove_asset(cx));
         self.new.update(cx, |input, cx| input.set_value("", window, cx));
     }
 
@@ -98,7 +115,7 @@ impl NotesView {
         let text = input.read(cx).value().trim().to_string();
         self.change(
             |notes| match notes.iter().position(|n| n.id == id) {
-                Some(ix) if text.is_empty() => _ = notes.remove(ix),
+                Some(ix) if text.is_empty() && notes[ix].images.is_empty() => _ = notes.remove(ix),
                 Some(ix) => notes[ix].text = text,
                 None => {}
             },
@@ -123,7 +140,8 @@ impl NotesView {
         let (id, muted) = (note.id, cx.theme().muted_foreground);
         let group = SharedString::from(format!("note-{id}"));
         let editing = self.editing.as_ref().filter(|(editing, ..)| *editing == id);
-        let card = v_flex().id(group.clone()).test_support().aria_label(note.text.clone()).group(group.clone()).gap_1().rounded(px(8.)).border_1().border_color(theme::raised()).bg(theme::raised());
+        let thumbs = self.thumbs.iter().find(|(images, _)| Arc::ptr_eq(images, &note.images)).map(|(_, thumbs)| h_flex().flex_wrap().gap_2().children(thumbs.iter().map(|image| img(image.clone()).size(px(64.)).rounded(px(6.)).object_fit(ObjectFit::Cover))));
+        let card = v_flex().id(group.clone()).test_support().aria_label(crate::composer::note_title(note)).group(group.clone()).gap_1().rounded(px(8.)).border_1().border_color(theme::raised()).bg(theme::raised());
         if let Some((_, input, _)) = editing {
             // The input pads its text by 10px across and 8px down; 1.6 is the Markdown view's line height.
             let focused = input.focus_handle(cx).is_focused(window);
@@ -135,7 +153,8 @@ impl NotesView {
                     }
                     cx.notify();
                 }))
-                .child(Textarea::new(input).appearance(false).cursor_text().text_size(theme::text()).line_height(relative(1.6)));
+                .child(Textarea::new(input).appearance(false).cursor_text().text_size(theme::text()).line_height(relative(1.6)))
+                .children(thumbs.map(|thumbs| thumbs.px(px(10.)).pb_2()));
         }
         let button = |name: &str, icon: Icon, tooltip: &'static str| theme::icon_button(SharedString::from(format!("{name}-note-{id}")), icon.text_color(muted)).tooltip(tooltip);
         let clicked = note.clone();
@@ -147,7 +166,14 @@ impl NotesView {
                 h_flex()
                     .items_start()
                     .gap_2()
-                    .child(div().flex_1().min_w_0().child(TextView::markdown(SharedString::from(format!("note-text-{id}")), note.text.clone())))
+                    .child(
+                        v_flex()
+                            .flex_1()
+                            .min_w_0()
+                            .gap_2()
+                            .when(!note.text.is_empty(), |el| el.child(TextView::markdown(SharedString::from(format!("note-text-{id}")), note.text.clone())))
+                            .children(thumbs),
+                    )
                     .child(
                         h_flex()
                             .gap_1()
@@ -183,13 +209,45 @@ impl Render for NotesView {
             Ok(notes) => notes,
             Err(e) => return root.child(div().p_3().text_color(cx.theme().danger).child(format!("The notes can't be read: {e}"))),
         };
+        self.thumbs.retain(|(images, thumbs)| {
+            let kept = notes.iter().any(|note| Arc::ptr_eq(&note.images, images));
+            if !kept {
+                thumbs.iter().for_each(|image| image.clone().remove_asset(cx));
+            }
+            kept
+        });
+        for note in notes.iter().filter(|note| !note.images.is_empty()) {
+            if !self.thumbs.iter().any(|(images, _)| Arc::ptr_eq(images, &note.images)) {
+                self.thumbs.push((note.images.clone(), note.images.iter().filter_map(crate::chat_view::decode).collect()));
+            }
+        }
         let list = if notes.is_empty() {
             theme::empty_state("notes-empty", Icon::new(LucideIcon::NotebookPen), "No notes", "Jot down what to do later, then add it to a prompt.", cx).into_any_element()
         } else {
             let cards: Vec<_> = notes.iter().map(|note| self.card(note, window, cx)).collect();
             div().id("notes-list").test_support().size_full().overflow_y_scroll().track_scroll(&self.scroll).px_2().pt_1().pb_2().child(v_flex().gap_2().children(cards)).into_any_element()
         };
+        let attached = self.images.iter().enumerate().map(|(ix, image)| {
+            Attachment::new().id(SharedString::from(format!("note-image-{ix}"))).with_size(Size::Size(theme::icon_size())).media(AttachmentMedia::new().src(image.clone())).on_remove(cx.listener(move |this, _, _, cx| {
+                this.images.remove(ix).remove_asset(cx);
+                cx.notify();
+            }))
+        });
+        let this = cx.entity().downgrade();
+        let input = v_flex()
+            .id("notes-input")
+            .test_support()
+            .gap_2()
+            .px_2()
+            .pt_2()
+            .pb_1()
+            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().accent))
+            .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
+                this.attach(&[ClipboardEntry::ExternalPaths(paths.clone())], window, cx);
+            }))
+            .when(!self.images.is_empty(), |el| el.child(AttachmentGroup::new("note-images").children(attached)))
+            .child(Textarea::new(&self.new).cursor_text().on_paste(move |item, window, cx| this.update(cx, |this, cx| this.attach(item.entries(), window, cx)).unwrap_or(false)));
         // The list's top padding leaves room for the focus outline of the first card.
-        root.child(div().id("notes-input").test_support().px_2().pt_2().pb_1().child(Textarea::new(&self.new).cursor_text())).child(div().flex_1().min_h_0().child(list))
+        root.child(input).child(div().flex_1().min_h_0().child(list))
     }
 }

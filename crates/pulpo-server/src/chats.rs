@@ -125,6 +125,9 @@ pub fn choose(workspace: u64, agent: Option<String>) {
 pub struct Note {
     pub id: u64,
     pub text: String,
+    /// shortcut: images live inline in notes.json and every change rewrites it, move them to files if notes get slow.
+    #[serde(default)]
+    pub images: Arc<[Image]>,
     #[serde(skip)]
     pub in_prompt: bool,
 }
@@ -142,14 +145,16 @@ pub fn notes(workspace: u64) -> io::Result<Vec<Note>> {
         Err(e) => {
             missing(e)?;
             let old = fs::read_to_string(dir(workspace).join("notes.md")).or_else(missing)?;
-            Ok(Some(old.trim()).filter(|text| !text.is_empty()).map(|text| Note { id: 1, text: text.into(), in_prompt: false }).into_iter().collect())
+            Ok(Some(old.trim()).filter(|text| !text.is_empty()).map(|text| Note { id: 1, text: text.into(), images: Default::default(), in_prompt: false }).into_iter().collect())
         }
     }
 }
 
 pub fn save_notes(workspace: u64, notes: &[Note]) -> io::Result<()> {
     make_dir(workspace)?;
-    server::write_private(&notes_path(workspace), &serde_json::to_vec_pretty(notes)?)
+    let (file, tmp) = (notes_path(workspace), dir(workspace).join("notes.json.tmp"));
+    server::write_private(&tmp, &serde_json::to_vec_pretty(notes)?)?;
+    fs::rename(&tmp, &file)
 }
 
 /// Both servers' chats: the workspace is gone for every server.
@@ -612,7 +617,7 @@ mod tests {
         assert_eq!(notes(1).unwrap(), []);
         make_dir(1).unwrap();
         fs::write(dir(1).join("notes.md"), "- [ ] ship\n").unwrap();
-        assert_eq!(notes(1).unwrap(), [Note { id: 1, text: "- [ ] ship".into(), in_prompt: false }]);
+        assert_eq!(notes(1).unwrap(), [Note { id: 1, text: "- [ ] ship".into(), images: Default::default(), in_prompt: false }]);
         save_notes(1, &[]).unwrap();
         assert_eq!(notes(1).unwrap(), []);
     }

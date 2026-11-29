@@ -312,7 +312,7 @@ mod tests {
         let (a, _) = add_isolated(&repo, "one", None, &Config::default(), |_| {}).unwrap();
         let (b, _) = add_isolated(&repo, "two", None, &Config::default(), |_| {}).unwrap();
         let folder = add_folder(&repo).unwrap();
-        chats::save_notes(folder.id, &[chats::Note { id: 1, text: "ship".into(), in_prompt: false }]).unwrap();
+        chats::save_notes(folder.id, &[chats::Note { id: 1, text: "ship".into(), images: Default::default(), in_prompt: false }]).unwrap();
         forget_root(&repo).unwrap();
         assert_eq!(all().len(), 3);
         forget_root(&a.root).unwrap();
