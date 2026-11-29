@@ -121,14 +121,35 @@ pub fn choose(workspace: u64, agent: Option<String>) {
     }
 }
 
-/// In the chat's folder, so it goes with its workspace.
-pub fn notes_path(workspace: u64) -> PathBuf {
-    dir(workspace).join("notes.md")
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Note {
+    pub id: u64,
+    pub text: String,
+    #[serde(skip)]
+    pub in_prompt: bool,
 }
 
-pub fn save_notes(workspace: u64, text: &str) -> io::Result<()> {
+/// In the chat's folder, so they go with their workspace.
+fn notes_path(workspace: u64) -> PathBuf {
+    dir(workspace).join("notes.json")
+}
+
+/// The first version kept one Markdown note: it becomes the first card.
+pub fn notes(workspace: u64) -> io::Result<Vec<Note>> {
+    let missing = |e: io::Error| if e.kind() == io::ErrorKind::NotFound { Ok(Default::default()) } else { Err(e) };
+    match fs::read(notes_path(workspace)) {
+        Ok(bytes) => serde_json::from_slice(&bytes).map_err(io::Error::other),
+        Err(e) => {
+            missing(e)?;
+            let old = fs::read_to_string(dir(workspace).join("notes.md")).or_else(missing)?;
+            Ok(Some(old.trim()).filter(|text| !text.is_empty()).map(|text| Note { id: 1, text: text.into(), in_prompt: false }).into_iter().collect())
+        }
+    }
+}
+
+pub fn save_notes(workspace: u64, notes: &[Note]) -> io::Result<()> {
     make_dir(workspace)?;
-    server::write_private(&notes_path(workspace), text.as_bytes())
+    server::write_private(&notes_path(workspace), &serde_json::to_vec_pretty(notes)?)
 }
 
 /// Both servers' chats: the workspace is gone for every server.
@@ -581,6 +602,17 @@ impl Chats {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_first_versions_note_becomes_the_first_card() {
+        paths::use_test_root(&crate::scratch("notes"));
+        assert_eq!(notes(1).unwrap(), []);
+        make_dir(1).unwrap();
+        fs::write(dir(1).join("notes.md"), "- [ ] ship\n").unwrap();
+        assert_eq!(notes(1).unwrap(), [Note { id: 1, text: "- [ ] ship".into(), in_prompt: false }]);
+        save_notes(1, &[]).unwrap();
+        assert_eq!(notes(1).unwrap(), []);
+    }
 
     #[test]
     fn file_uris_escape_what_a_uri_cant_hold() {

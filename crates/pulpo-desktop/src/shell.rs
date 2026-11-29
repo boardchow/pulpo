@@ -59,7 +59,7 @@ pub struct Shell {
     chat: Entity<ChatView>,
     changes: Option<Entity<ChangesView>>,
     files: Option<Entity<FilesView>>,
-    notes: Entity<NotesView>,
+    notes: Option<Entity<NotesView>>,
     asking: Weak<()>,
 }
 
@@ -79,7 +79,6 @@ impl Shell {
         })
         .detach();
         let chat = cx.new(|cx| ChatView::new(model.clone(), cx));
-        let notes = cx.new(|cx| NotesView::new(model.clone(), cx));
         cx.subscribe(&chat, |this, _, RunCommand(command), cx| this.run(command.clone(), true, cx)).detach();
         let mut this = Self {
             model,
@@ -103,7 +102,7 @@ impl Shell {
             chat,
             changes: None,
             files: None,
-            notes,
+            notes: None,
             asking: Weak::new(),
         };
         this.refresh_has_log(cx);
@@ -225,7 +224,7 @@ impl Shell {
     /// The chat hides when the panel expands, and its focus would leave the window's keys with nowhere to go.
     fn toggle_expanded(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let expand = self.layout.panel != Panel::Expanded;
-        let in_panel = self.model.read(cx).views.values().any(|view| view.focus_handle(cx).is_focused(window)) || self.changes.as_ref().is_some_and(|changes| changes.focus_handle(cx).contains_focused(window, cx)) || self.files.as_ref().is_some_and(|files| files.focus_handle(cx).contains_focused(window, cx)) || self.notes.focus_handle(cx).contains_focused(window, cx);
+        let in_panel = self.model.read(cx).views.values().any(|view| view.focus_handle(cx).is_focused(window)) || self.changes.as_ref().is_some_and(|changes| changes.focus_handle(cx).contains_focused(window, cx)) || self.files.as_ref().is_some_and(|files| files.focus_handle(cx).contains_focused(window, cx)) || self.notes.as_ref().is_some_and(|notes| notes.focus_handle(cx).contains_focused(window, cx));
         if expand && !in_panel {
             window.focus(&self.focus, cx);
         }
@@ -434,10 +433,11 @@ impl Render for Shell {
             }
         };
         let files = self.files.get_or_insert_with(|| cx.new(|cx| FilesView::new(self.model.clone(), window, cx))).clone();
+        let notes = self.notes.get_or_insert_with(|| cx.new(|cx| NotesView::new(self.model.clone(), window, cx))).clone();
         let changed = changes.read(cx).files();
         let shown = self.shown_terminals(cx);
         let changes_hidden = self.tab != 0 || self.layout.panel == Panel::Hidden || !changes.read(cx).shows_diff();
-        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window)) || (changes_hidden && changes.focus_handle(cx).contains_focused(window, cx)) || changes.read(cx).hides_focus(window, cx) || ((self.tab != 1 || self.layout.panel == Panel::Hidden) && files.focus_handle(cx).contains_focused(window, cx)) || ((self.tab != NOTES || self.layout.panel == Panel::Hidden) && self.notes.focus_handle(cx).contains_focused(window, cx));
+        let hidden_focus = self.model.read(cx).views.iter().any(|(id, view)| !shown.contains(id) && view.focus_handle(cx).is_focused(window)) || (changes_hidden && changes.focus_handle(cx).contains_focused(window, cx)) || changes.read(cx).hides_focus(window, cx) || ((self.tab != 1 || self.layout.panel == Panel::Hidden) && files.focus_handle(cx).contains_focused(window, cx)) || ((self.tab != NOTES || self.layout.panel == Panel::Hidden) && notes.focus_handle(cx).contains_focused(window, cx));
         if hidden_focus || window.focused(cx).is_none() {
             let focus = self.focus.clone();
             window.defer(cx, move |window, cx| window.focus(&focus, cx));
@@ -734,7 +734,7 @@ impl Render for Shell {
                 Some(id) => terminals::pane(id, &self.model, cx),
                 None if self.tab == 0 => changes.cached(StyleRefinement::default().size_full()).into_any_element(),
                 None if self.tab == 1 => files.cached(StyleRefinement::default().size_full()).into_any_element(),
-                None if self.tab == NOTES => self.notes.clone().cached(StyleRefinement::default().size_full()).into_any_element(),
+                None if self.tab == NOTES => notes.cached(StyleRefinement::default().size_full()).into_any_element(),
                 None => placeholder(TABS[self.tab].2, cx).into_any_element(),
             };
             let panel = v_flex().size_full().bg(theme.background).child(top("panel-header", panel_row)).child(div().flex_1().min_h_0().child(content));
@@ -785,8 +785,8 @@ impl Render for Shell {
             }))
             .on_action(cx.listener(|this, _: &ShowNotes, window, cx| {
                 this.show_tab(NOTES, cx);
-                if this.form.is_none() {
-                    this.notes.update(cx, |notes, cx| notes.focus_note(window, cx));
+                if let Some(notes) = this.notes.clone().filter(|_| this.form.is_none()) {
+                    notes.update(cx, |notes, cx| notes.focus_input(window, cx));
                 }
             }))
             .on_action(cx.listener(|this, _: &FindFile, window, cx| {
@@ -1522,14 +1522,31 @@ mod tests {
     }
 
     #[gpui_kit::test]
-    fn cmd_shift_n_opens_the_notes_and_saves_what_is_typed(cx: &mut TestAppContext) {
-        let (handle, _) = open(cx, |_| Phase::Ready, None);
-        pulpo_server::chats::save_notes(1, "a").unwrap();
+    fn notes_are_added_edited_deleted_and_handed_to_the_prompt(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |_| Phase::Ready, None);
+        let saved = || pulpo_server::chats::notes(1).unwrap().into_iter().map(|note| note.text).collect::<Vec<_>>();
         act(cx, handle, |window, cx| window.dispatch_action(Box::new(ShowNotes), cx));
         assert_eq!(act(cx, handle, |window, _| window.find("tab-notes").selected()), Some(true));
-        act(cx, handle, |window, cx| window.input("b", cx));
-        let saved = std::fs::read_to_string(pulpo_server::chats::notes_path(1)).unwrap();
-        assert!(saved == "ab" || saved == "ba", "{saved}");
+        for text in ["first", "second"] {
+            act(cx, handle, |window, cx| window.input(text, cx));
+            act(cx, handle, |window, cx| window.press("enter", cx));
+        }
+        assert_eq!(saved(), ["second", "first"], "the newest note comes first");
+        act(cx, handle, |window, cx| window.click("note-1", cx));
+        act(cx, handle, |window, cx| window.input(" again", cx));
+        act(cx, handle, |window, cx| window.press("enter", cx));
+        assert_eq!(saved(), ["second", "first again"]);
+        act(cx, handle, |window, cx| {
+            window.hover("note-2", cx);
+            window.click("delete-note-2", cx);
+        });
+        assert_eq!(saved(), ["first again"]);
+        act(cx, handle, |window, cx| {
+            window.hover("note-1", cx);
+            window.click("prompt-note-1", cx);
+        });
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        assert!(model.read_with(cx, |m, _| m.notes[&1][0].in_prompt));
     }
 
     fn edit_a_file(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<Shell>) {

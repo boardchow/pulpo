@@ -374,8 +374,10 @@ The mockup the owner approved is `docs/superpowers/mockups/layout.html`.
   unresolved comment count.
 - **Chat** (middle): as above.
 - **Right panel** with browser-style tabs **Changes · Files · Notes · Terminal** (an icon and a label each, the active one on a
-  subtle rounded background) and **+**. One tab visible at a time. Notes is one Markdown file per workspace, saved as
-  you type in the workspace's chat folder, so it goes when the workspace is deleted. Between the chat and the panel, a draggable
+  subtle rounded background) and **+**. One tab visible at a time. Notes holds a workspace's notes as cards: Enter in the
+  field on top adds one, a click edits it (Enter saves, Esc cancels, emptied means deleted), and its hover buttons
+  delete it or add it to the prompt, where it rides as a card like a comment and leaves the list once sent. Kept in
+  `notes.json` in the workspace's chat folder, so they go when the workspace is deleted. Between the chat and the panel, a draggable
   divider; its position is remembered. *(My call.)*
   - At the right of the tab strip, expand gives the panel the whole content area (sidebar and chat hidden, the tabs
     inset past the traffic lights) until pressed again, and hide collapses it so the chat takes the space; a button at the right of the main column's top shows it again. The

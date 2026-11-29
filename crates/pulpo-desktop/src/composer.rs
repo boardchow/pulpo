@@ -21,6 +21,7 @@ use gpui_kit::{
 use pulpo_server::acp;
 use pulpo_server::proto::{ChatInfo, ChatStatus, PullState, ToClient, ToServer};
 use pulpo_server::changes::{self, Comment};
+use pulpo_server::chats::Note;
 use pulpo_server::transcript;
 
 use crate::keys::Stop;
@@ -220,8 +221,9 @@ impl Composer {
     fn send(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let text = self.input.read(cx).value();
         let comments = self.comments(cx).to_vec();
+        let notes: Vec<Note> = self.notes(cx).cloned().collect();
         let draft = &mut self.draft;
-        if text.trim().is_empty() && draft.files.is_empty() && draft.images.is_empty() && comments.is_empty() {
+        if text.trim().is_empty() && draft.files.is_empty() && draft.images.is_empty() && comments.is_empty() && notes.is_empty() {
             return;
         }
         let m = self.model.read(cx);
@@ -229,14 +231,18 @@ impl Composer {
         let attached: Vec<Arc<Image>> = draft.images.drain(..).collect();
         let images = attached.iter().map(|image| transcript::Image { mime: image.format.mime_type().into(), data: transcript::base64(&image.bytes) }).collect();
         let (typed, comments_text) = (text.trim_end().to_string(), changes::message(&comments));
+        let notes_text = notes.iter().map(|note| note.text.as_str()).collect::<Vec<_>>().join("\n\n");
         // A /command only works at the start of the prompt.
-        let parts = if typed.starts_with('/') { [typed, comments_text] } else { [comments_text, typed] };
+        let parts = if typed.starts_with('/') { [typed, comments_text, notes_text] } else { [comments_text, notes_text, typed] };
         let text = parts.into_iter().filter(|part| !part.is_empty()).collect::<Vec<_>>().join("\n\n");
         m.send(&ToServer::Prompt { workspace, text, images, files: std::mem::take(&mut draft.files) });
         if !comments.is_empty() {
             m.send(&ToServer::Comments { workspace, list: vec![] });
         }
         attached.into_iter().for_each(|image| image.remove_asset(cx));
+        if !notes.is_empty() {
+            self.change_notes(workspace, |notes| notes.retain(|note| !note.in_prompt), window, cx);
+        }
         self.input.update(cx, |input, cx| input.set_value("", window, cx));
         cx.notify();
     }
@@ -244,6 +250,16 @@ impl Composer {
     fn remove_comment(&self, id: u64, cx: &App) {
         if let Some(workspace) = self.shown {
             self.model.read(cx).send(&ToServer::Comments { workspace, list: self.comments(cx).iter().filter(|c| c.id != id).cloned().collect() });
+        }
+    }
+
+    fn notes<'a>(&self, cx: &'a App) -> impl Iterator<Item = &'a Note> {
+        self.shown.and_then(|ws| self.model.read(cx).notes.get(&ws)).into_iter().flatten().filter(|note| note.in_prompt)
+    }
+
+    fn change_notes(&self, workspace: u64, change: impl FnOnce(&mut Vec<Note>), window: &mut Window, cx: &mut App) {
+        if let Err(e) = self.model.update(cx, |m, cx| m.change_notes(workspace, change, cx)) {
+            window.push_notification(Notification::error(format!("The notes can't be saved: {e}")), cx);
         }
     }
 
@@ -431,7 +447,20 @@ impl Composer {
                 .on_remove(cx.listener(move |this, _, _, cx| this.remove_comment(id, cx)))
                 .into_any_element()
         });
-        comments.chain(files).chain(images).collect()
+        let notes = self.notes(cx).map(|note| {
+            let (id, workspace) = (note.id, self.shown);
+            chip(format!("note-{id}"))
+                .media(AttachmentMedia::new().child(Icon::new(LucideIcon::NotebookPen).size(theme::icon_size())))
+                .content(AttachmentContent::new().title(AttachmentTitle::new(note.text.clone())).description(AttachmentDescription::new("Note")))
+                .on_remove(cx.listener(move |this, _, window, cx| {
+                    if let Some(workspace) = workspace {
+                        this.change_notes(workspace, |notes| notes.iter_mut().filter(|n| n.id == id).for_each(|n| n.in_prompt = false), window, cx);
+                    }
+                }))
+                .into_any_element()
+        });
+        let notes: Vec<AnyElement> = notes.collect();
+        comments.chain(notes).chain(files).chain(images).collect()
     }
 }
 
@@ -1059,6 +1088,23 @@ mod tests {
         press(cx, handle, "enter");
         let text = format!("/review\n\n{}", changes::message(&[comment(4, "Look here")]));
         assert_eq!(prompts(&sent).last(), Some(&ToServer::Prompt { workspace: 1, text, images: vec![], files: vec![] }), "a command stays first");
+    }
+
+    #[gpui_kit::test]
+    fn notes_ride_along_with_the_prompt_and_leave_the_list(cx: &mut TestAppContext) {
+        let (handle, composer, sent) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
+        let note = |id, text: &str, in_prompt| Note { id, text: text.into(), in_prompt };
+        composer.update(cx, |c, cx| c.model.update(cx, |m, cx| m.change_notes(1, |notes| *notes = vec![note(1, "Add a placeholder", true), note(2, "Later", false), note(3, "Not this one", true)], cx).unwrap()));
+        cx.update_window(handle, |_, window, cx| {
+            window.render_frame(cx);
+            let at = window.try_find((gpui_kit::ElementId::from("note-3"), "remove")).unwrap().bounds().center();
+            window.drag(at, at, cx);
+        })
+        .unwrap();
+        type_in(cx, handle, "Please");
+        press(cx, handle, "enter");
+        assert_eq!(prompts(&sent), [ToServer::Prompt { workspace: 1, text: "Add a placeholder\n\nPlease".into(), images: vec![], files: vec![] }]);
+        assert_eq!(pulpo_server::chats::notes(1).unwrap(), [note(2, "Later", false), note(3, "Not this one", false)], "a sent note leaves the list");
     }
 
     fn switch(cx: &mut TestAppContext, handle: AnyWindowHandle, composer: &Entity<Composer>, ws: u64) {

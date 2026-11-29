@@ -1,4 +1,6 @@
 use std::collections::HashMap;
+use std::collections::hash_map::Entry;
+use std::io;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -6,6 +8,7 @@ use gpui_kit::component::WindowExt as _;
 use gpui_kit::component::notification::Notification;
 use gpui_kit::{App, AppContext as _, ClipboardItem, Context, Entity, EventEmitter, Focusable as _, SystemNotification, Window};
 use pulpo_server::changes::Comment;
+use pulpo_server::chats::{self, Note};
 use pulpo_server::client::{self, Event, Link};
 use pulpo_server::proto::{ChatInfo, ChatStatus, Checks, PullInfo, PullState, Review, TermInfo, ToClient, ToServer};
 use pulpo_server::transcript::{Change, Transcript};
@@ -40,6 +43,8 @@ pub struct Model {
     pub views: HashMap<u32, Entity<TermView>>,
     pub agents: Vec<String>,
     pub comments: HashMap<u64, Vec<Comment>>,
+    /// Read from disk the first time a workspace's notes are asked for.
+    pub notes: HashMap<u64, Vec<Note>>,
     pub chats: Vec<ChatInfo>,
     /// Workspaces whose agent waits for the user, the latest to start waiting first.
     pub attention: Vec<u64>,
@@ -117,6 +122,7 @@ impl Model {
                 }
                 self.workspaces = list;
                 self.comments.retain(|id, _| self.workspaces.iter().any(|w| w.id == *id));
+                self.notes.retain(|id, _| self.workspaces.iter().any(|w| w.id == *id));
                 if self.current().is_none() {
                     self.current = self.workspaces.first().map(|w| w.id);
                 }
@@ -278,6 +284,20 @@ impl Model {
         let (rows, cols) = self.area(cx);
         self.focus_spawned = self.link.is_some();
         self.send(&ToServer::Run { workspace, terminal: self.last_terminal.get(&workspace).copied().filter(|_| reuse), command, rows, cols });
+    }
+
+    pub fn notes(&mut self, workspace: u64) -> io::Result<&mut Vec<Note>> {
+        Ok(match self.notes.entry(workspace) {
+            Entry::Occupied(notes) => notes.into_mut(),
+            Entry::Vacant(notes) => notes.insert(chats::notes(workspace)?),
+        })
+    }
+
+    pub fn change_notes(&mut self, workspace: u64, change: impl FnOnce(&mut Vec<Note>), cx: &mut Context<Self>) -> io::Result<()> {
+        let notes = self.notes(workspace)?;
+        change(notes);
+        cx.notify();
+        chats::save_notes(workspace, notes)
     }
 
     pub fn current(&self) -> Option<&Workspace> {

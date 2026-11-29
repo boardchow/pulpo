@@ -1,83 +1,152 @@
-use std::collections::HashMap;
-use std::{fs, io};
+use gpui_kit::assets::IconName as LucideIcon;
+use gpui_kit::component::input::{Escape, InputEvent, Textarea, TextareaState};
+use gpui_kit::component::notification::Notification;
+use gpui_kit::component::text::TextView;
+use gpui_kit::component::{ActiveTheme as _, Icon, IconName, WindowExt as _, h_flex, v_flex};
+use gpui_kit::prelude::FluentBuilder as _;
+use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div, px};
+use pulpo_server::chats::Note;
 
-use gpui_kit::component::input::{Editor, EditorState, InputEvent};
-use gpui_kit::component::{ActiveTheme as _, v_flex};
-use gpui_kit::{App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, SharedString, Styled as _, Subscription, Task, Window, div};
-use pulpo_server::chats;
-
+use crate::keys::FocusComposer;
 use crate::model::Model;
+use crate::theme;
 
 pub struct NotesView {
     model: Entity<Model>,
     focus: FocusHandle,
-    notes: HashMap<u64, (Entity<EditorState>, Subscription)>,
-    shown: Option<u64>,
-    failed: Option<(u64, SharedString)>,
-    _save: Option<Task<()>>,
-    _model: Subscription,
+    new: Entity<TextareaState>,
+    editing: Option<(u64, Entity<TextareaState>, Subscription)>,
+    scroll: ScrollHandle,
+    seen: (Option<u64>, Option<Vec<Note>>),
+    _subscriptions: [Subscription; 2],
 }
 
 impl NotesView {
-    pub fn new(model: Entity<Model>, cx: &mut Context<Self>) -> Self {
-        let _model = cx.observe(&model, |this, model, cx| {
-            let m = model.read(cx);
-            // A new workspace can take a deleted one's id.
-            this.notes.retain(|id, _| m.workspaces.iter().any(|ws| ws.id == *id));
-            if this.shown != m.current {
-                this.shown = m.current;
-                cx.notify();
-            }
-        });
-        let shown = model.read(cx).current;
-        Self { model, focus: cx.focus_handle(), notes: HashMap::new(), shown, failed: None, _save: None, _model }
-    }
-
-    pub fn focus_note(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if let Some(state) = self.note(window, cx) {
-            state.update(cx, |state, cx| state.focus(window, cx));
-        }
-    }
-
-    fn note(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Option<Entity<EditorState>> {
-        let id = self.model.read(cx).current?;
-        if let Some((state, _)) = self.notes.get(&id) {
-            return Some(state.clone());
-        }
-        let text = match fs::read_to_string(chats::notes_path(id)) {
-            Ok(text) => text,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => String::new(),
-            Err(e) => {
-                self.failed = Some((id, format!("The notes can't be read: {e}").into()));
-                return None;
-            }
-        };
-        let state = cx.new(|cx| EditorState::new(window, cx).language("markdown").line_number(false).soft_wrap(true).placeholder("Notes and to-dos for this workspace, in Markdown").default_value(text));
-        let change = cx.subscribe(&state, move |this, state, event: &InputEvent, cx| {
-            if let InputEvent::Change = event {
-                this.save(id, state.read(cx).value().to_string(), cx);
-            }
-        });
-        self.notes.insert(id, (state.clone(), change));
-        Some(state)
-    }
-
-    fn save(&mut self, id: u64, text: String, cx: &mut Context<Self>) {
-        let previous = self._save.take();
-        self._save = Some(cx.spawn(async move |this, cx| {
-            if let Some(previous) = previous {
-                previous.await;
-            }
-            let result = cx.background_spawn(async move { chats::save_notes(id, &text) }).await;
-            this.update(cx, |this, cx| {
-                let failed = result.err().map(|e| (id, SharedString::from(format!("The notes can't be saved: {e}"))));
-                if this.failed != failed {
-                    this.failed = failed;
+    pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let new = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true).placeholder("Add a note"));
+        let _subscriptions = [
+            cx.observe(&model, |this, model, cx| {
+                let m = model.read(cx);
+                let seen = (m.current, m.current.and_then(|ws| m.notes.get(&ws)).cloned());
+                if this.seen != seen {
+                    if this.seen.0 != seen.0 {
+                        this.editing = None;
+                    }
+                    this.seen = seen;
                     cx.notify();
                 }
-            })
-            .ok();
-        }));
+            }),
+            cx.subscribe_in(&new, window, |this, _, event: &InputEvent, window, cx| {
+                if let InputEvent::PressEnter { shift: false, .. } = event {
+                    this.add(window, cx);
+                }
+            }),
+        ];
+        Self { model, focus: cx.focus_handle(), new, editing: None, scroll: ScrollHandle::new(), seen: (None, None), _subscriptions }
+    }
+
+    pub fn focus_input(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.new.update(cx, |input, cx| input.focus(window, cx));
+    }
+
+    fn change(&mut self, change: impl FnOnce(&mut Vec<Note>), window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.model.read(cx).current else { return };
+        if let Err(e) = self.model.update(cx, |m, cx| m.change_notes(workspace, change, cx)) {
+            window.push_notification(Notification::error(format!("The notes can't be saved: {e}")), cx);
+        }
+    }
+
+    fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let text = self.new.read(cx).value().trim().to_string();
+        if text.is_empty() {
+            return;
+        }
+        self.change(
+            |notes| {
+                let id = notes.iter().map(|n| n.id).max().unwrap_or(0) + 1;
+                notes.insert(0, Note { id, text, in_prompt: false });
+            },
+            window,
+            cx,
+        );
+        self.new.update(cx, |input, cx| input.set_value("", window, cx));
+    }
+
+    fn edit(&mut self, note: &Note, window: &mut Window, cx: &mut Context<Self>) {
+        self.save(window, cx);
+        let input = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 12).submit_on_enter(true));
+        input.update(cx, |input, cx| {
+            input.set_value(note.text.clone(), window, cx);
+            input.set_selected_range(note.text.len()..note.text.len(), cx);
+            input.focus(window, cx);
+        });
+        let enter = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
+            if let InputEvent::PressEnter { shift: false, .. } = event {
+                this.save(window, cx);
+            }
+        });
+        self.editing = Some((note.id, input, enter));
+        cx.notify();
+    }
+
+    fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some((id, input, _)) = self.editing.take() else { return };
+        let text = input.read(cx).value().trim().to_string();
+        self.change(
+            |notes| match notes.iter().position(|n| n.id == id) {
+                Some(ix) if text.is_empty() => _ = notes.remove(ix),
+                Some(ix) => notes[ix].text = text,
+                None => {}
+            },
+            window,
+            cx,
+        );
+    }
+
+    fn to_prompt(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        self.change(|notes| notes.iter_mut().filter(|n| n.id == id).for_each(|n| n.in_prompt = true), window, cx);
+        window.dispatch_action(Box::new(FocusComposer), cx);
+    }
+
+    fn card(&self, note: &Note, cx: &mut Context<Self>) -> impl IntoElement + use<> {
+        let (id, muted) = (note.id, cx.theme().muted_foreground);
+        let group = SharedString::from(format!("note-{id}"));
+        let card = v_flex().id(group.clone()).test_support().aria_label(note.text.clone()).group(group.clone()).px_3().py_2().gap_1().rounded(px(8.)).bg(theme::raised());
+        if let Some((_, input, _)) = self.editing.as_ref().filter(|(editing, ..)| *editing == id) {
+            return card
+                .on_action(cx.listener(|this, _: &Escape, _, cx| {
+                    this.editing = None;
+                    cx.notify();
+                }))
+                .child(Textarea::new(input).appearance(false).cursor_text());
+        }
+        let button = |name: &str, icon: Icon, tooltip: &'static str| theme::icon_button(SharedString::from(format!("{name}-note-{id}")), icon.text_color(muted)).tooltip(tooltip);
+        let editing = note.clone();
+        card.cursor_pointer()
+            .on_click(cx.listener(move |this, _, window, cx| this.edit(&editing, window, cx)))
+            .child(
+                h_flex()
+                    .items_start()
+                    .gap_2()
+                    .child(div().flex_1().min_w_0().child(TextView::markdown(SharedString::from(format!("note-text-{id}")), note.text.clone())))
+                    .child(
+                        h_flex()
+                            .gap_1()
+                            .opacity(0.)
+                            .group_hover(group, |style| style.opacity(1.))
+                            .when(!note.in_prompt, |el| {
+                                el.child(button("prompt", Icon::new(LucideIcon::CornerDownLeft), "Add to prompt").on_click(cx.listener(move |this, _, window, cx| {
+                                    cx.stop_propagation();
+                                    this.to_prompt(id, window, cx);
+                                })))
+                            })
+                            .child(button("delete", Icon::new(IconName::Close), "Delete").on_click(cx.listener(move |this, _, window, cx| {
+                                cx.stop_propagation();
+                                this.change(|notes| notes.retain(|n| n.id != id), window, cx);
+                            }))),
+                    ),
+            )
+            .when(note.in_prompt, |el| el.child(div().text_color(muted).child("Added to prompt")))
     }
 }
 
@@ -88,13 +157,19 @@ impl Focusable for NotesView {
 }
 
 impl Render for NotesView {
-    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let note = self.note(window, cx);
-        let failed = self.failed.as_ref().filter(|(id, _)| Some(*id) == self.shown).map(|(_, text)| text.clone());
-        v_flex()
-            .size_full()
-            .track_focus(&self.focus)
-            .children(failed.map(|text| div().px_3().py_2().text_size(crate::theme::text()).text_color(cx.theme().danger).child(text)))
-            .children(note.map(|note| div().flex_1().min_h_0().p_1().child(Editor::new(&note).bordered(false).h_full().cursor_text().font_family(cx.theme().font_family.clone()).text_size(crate::theme::text()))))
+    fn render(&mut self, _: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let root = v_flex().size_full().track_focus(&self.focus).text_size(theme::text());
+        let Some(workspace) = self.model.read(cx).current else { return root };
+        let notes = match self.model.update(cx, |m, _| m.notes(workspace).map(|notes| notes.clone())) {
+            Ok(notes) => notes,
+            Err(e) => return root.child(div().p_3().text_color(cx.theme().danger).child(format!("The notes can't be read: {e}"))),
+        };
+        let list = if notes.is_empty() {
+            theme::empty_state("notes-empty", Icon::new(LucideIcon::NotebookPen), "No notes", "Jot down what to do later, then add it to a prompt.", cx).into_any_element()
+        } else {
+            let cards: Vec<_> = notes.iter().map(|note| self.card(note, cx)).collect();
+            div().id("notes-list").test_support().size_full().overflow_y_scroll().track_scroll(&self.scroll).px_2().pb_2().child(v_flex().gap_2().children(cards)).into_any_element()
+        };
+        root.child(div().id("notes-input").test_support().p_2().child(Textarea::new(&self.new).cursor_text())).child(div().flex_1().min_h_0().child(list))
     }
 }
