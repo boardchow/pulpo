@@ -67,15 +67,26 @@ Good, when the why isn't visible:
 ### Style
 
 - Write it like the code around it: same names, same idioms.
-- Use Pulpo's words in code, UI and docs: project, workspace, terminal, files, changes. "Session" only means an agent's session.
+- Use Pulpo's words in code, UI and docs: project, workspace, chat, terminal, files, changes, notes, pull request. "Session" only means an agent's session.
 - Never use the em dash, in code, UI text, docs or commit messages.
 
 ### Before you finish
 
 - `make test` passes.
 - List every comment you added (`git diff -U0 | grep '^+.*//'`) and cut each one the code already says. Usually that's all of them.
+- Fix what the change makes wrong in the docs. Before adding anything, ask: does this really need to be in the public docs? Usually it doesn't. See [web/content/AGENTS.md](web/content/AGENTS.md).
+- For a code change, once its tests pass: read [.agents/review.md](.agents/review.md) and have it reviewed as it says.
+- Ship it, without waiting to be asked: commit and push.
 - End your reply with one or two lines: what you skipped or didn't check, and any risk the user must know.
 
 ### A sandboxed Pulpo
 
 A Pulpo with its own `XDG_STATE_HOME` and `XDG_CONFIG_HOME` starts its own server, and that server outlives the window. Start it with `PULPO_SERVER_IDLE_SECS=5`, and stop its server before you finish: the pid is on the last `server started, pid` or `server upgraded, pid` line of `<XDG_STATE_HOME>/pulpo/server/log` (`server-nested/log` when started from a Pulpo terminal). Check with `pgrep -fl 'pulpo serve'` that none of yours is left. The server under `/Applications` is the owner's: never stop it.
+
+## Committing
+
+Once the change is reviewed and its tests pass, commit it and push to `main`. Read [.agents/commit.md](.agents/commit.md) and follow it.
+
+## Releasing
+
+Don't release yet: read [.agents/release.md](.agents/release.md) for why, and for the version rules.
