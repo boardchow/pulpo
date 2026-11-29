@@ -80,12 +80,13 @@ impl NotesView {
             input.set_selected_range(note.text.len()..note.text.len(), cx);
             input.focus(window, cx);
         });
-        let enter = cx.subscribe_in(&input, window, |this, _, event: &InputEvent, window, cx| {
-            if let InputEvent::PressEnter { shift: false, .. } = event {
+        let id = note.id;
+        let done = cx.subscribe_in(&input, window, move |this, _, event: &InputEvent, window, cx| {
+            if matches!(event, InputEvent::PressEnter { shift: false, .. } | InputEvent::Blur) && this.editing.as_ref().is_some_and(|(editing, ..)| *editing == id) {
                 this.save(window, cx);
             }
         });
-        self.editing = Some((note.id, input, enter));
+        self.editing = Some((id, input, done));
         cx.notify();
     }
 
@@ -111,8 +112,10 @@ impl NotesView {
     fn card(&self, note: &Note, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (id, muted) = (note.id, cx.theme().muted_foreground);
         let group = SharedString::from(format!("note-{id}"));
-        let card = v_flex().id(group.clone()).test_support().aria_label(note.text.clone()).group(group.clone()).gap_1().rounded(px(8.)).bg(theme::raised());
-        if let Some((_, input, _)) = self.editing.as_ref().filter(|(editing, ..)| *editing == id) {
+        let editing = self.editing.as_ref().filter(|(editing, ..)| *editing == id);
+        let border = if editing.is_some() { cx.theme().ring } else { theme::raised() };
+        let card = v_flex().id(group.clone()).test_support().aria_label(note.text.clone()).group(group.clone()).gap_1().rounded(px(8.)).border_1().border_color(border).bg(theme::raised());
+        if let Some((_, input, _)) = editing {
             // The input pads its text by 10px across and 8px down; 1.6 is the Markdown view's line height.
             return card
                 .px(px(2.))
@@ -123,11 +126,11 @@ impl NotesView {
                 .child(Textarea::new(input).appearance(false).cursor_text().text_size(theme::text()).line_height(relative(1.6)));
         }
         let button = |name: &str, icon: Icon, tooltip: &'static str| theme::icon_button(SharedString::from(format!("{name}-note-{id}")), icon.text_color(muted)).tooltip(tooltip);
-        let editing = note.clone();
+        let clicked = note.clone();
         card.px_3()
             .py_2()
             .cursor_pointer()
-            .on_click(cx.listener(move |this, _, window, cx| this.edit(&editing, window, cx)))
+            .on_click(cx.listener(move |this, _, window, cx| this.edit(&clicked, window, cx)))
             .child(
                 h_flex()
                     .items_start()

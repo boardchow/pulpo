@@ -1542,6 +1542,10 @@ mod tests {
         act(cx, handle, |window, cx| window.input(" again", cx));
         act(cx, handle, |window, cx| window.press("enter", cx));
         assert_eq!(saved(), ["second", "first again"]);
+        act(cx, handle, |window, cx| window.click("note-2", cx));
+        act(cx, handle, |window, cx| window.input(" too", cx));
+        act(cx, handle, |window, cx| window.click("notes-input", cx));
+        assert_eq!(saved(), ["second too", "first again"], "clicking away saves");
         act(cx, handle, |window, cx| {
             window.hover("note-2", cx);
             window.click("delete-note-2", cx);
