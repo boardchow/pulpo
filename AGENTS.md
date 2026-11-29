@@ -1,6 +1,6 @@
-# Pulpo Desktop
+# Pulpo
 
-Pulpo Desktop is a Mac app (GPUI), written in Rust, that runs coding agents side by side, each in its own workspace. [docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md](docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md) explains how it's built.
+Pulpo is a Mac app (GPUI), written in Rust, that runs coding agents side by side, each in its own workspace. [docs/superpowers/specs/2026-11-25-pulpo-design.md](docs/superpowers/specs/2026-11-25-pulpo-design.md) explains how it's built.
 
 ## Writing code
 
@@ -78,4 +78,4 @@ Good, when the why isn't visible:
 
 ### A sandboxed Pulpo
 
-A Pulpo with its own `XDG_STATE_HOME` and `XDG_CONFIG_HOME` starts its own server, and that server outlives the window. Start it with `PULPO_DESKTOP_SERVER_IDLE_SECS=5`, and stop its server before you finish: the pid is on the last `server started, pid` or `server upgraded, pid` line of `<XDG_STATE_HOME>/pulpo-desktop/server/log` (`server-nested/log` when started from a Pulpo terminal). Check with `pgrep -fl 'pulpo-desktop serve'` that none of yours is left. The server under `/Applications` is the owner's: never stop it.
+A Pulpo with its own `XDG_STATE_HOME` and `XDG_CONFIG_HOME` starts its own server, and that server outlives the window. Start it with `PULPO_SERVER_IDLE_SECS=5`, and stop its server before you finish: the pid is on the last `server started, pid` or `server upgraded, pid` line of `<XDG_STATE_HOME>/pulpo/server/log` (`server-nested/log` when started from a Pulpo terminal). Check with `pgrep -fl 'pulpo serve'` that none of yours is left. The server under `/Applications` is the owner's: never stop it.

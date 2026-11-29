@@ -204,12 +204,8 @@ pub fn slug(text: &str) -> String {
     slug.trim_matches('-').to_string()
 }
 
-fn settings_file(dir: PathBuf, repo: &Path) -> PathBuf {
-    dir.join("repos").join(format!("{}.toml", repo.file_name().unwrap_or_default().to_string_lossy()))
-}
-
 pub fn config_path(repo: &Path) -> PathBuf {
-    settings_file(paths::config_dir(), repo)
+    paths::config_dir().join("repos").join(format!("{}.toml", repo.file_name().unwrap_or_default().to_string_lossy()))
 }
 
 pub fn config(repo: &Path, checkout: &Path) -> Result<(Config, Vec<String>)> {
@@ -232,11 +228,9 @@ pub fn config(repo: &Path, checkout: &Path) -> Result<(Config, Vec<String>)> {
     let warnings = guessed.warnings;
 
     let path = config_path(repo);
-    let pulpos = settings_file(paths::pulpo_config_dir(), repo);
-    let source = if !path.exists() && pulpos.is_file() { pulpos } else { path.clone() };
-    match fs::read_to_string(&source) {
+    match fs::read_to_string(&path) {
         Ok(text) => {
-            let mut mine: Layer = toml::from_str(&text).with_context(|| format!("reading {}", source.display()))?;
+            let mut mine: Layer = toml::from_str(&text).with_context(|| format!("reading {}", path.display()))?;
             // The first worktree release wrote every line: its empty values meant nothing.
             if text.contains("compose file; edit freely.") {
                 mine.forget_empty();
@@ -886,7 +880,7 @@ pub fn removal_script(wt: &Worktree, exe: &Path) -> String {
 
 pub fn teardown_script(wt: &Worktree, config: &Config, exe: &Path) -> String {
     let repo_gone = !wt.repo.is_dir();
-    // Only ever what Pulpo made: one of the repository's worktrees in `~/.pulpo-desktop/workspaces/<repo>`,
+    // Only ever what Pulpo made: one of the repository's worktrees in `~/.pulpo/workspaces/<repo>`,
     // its folder deleted by hand (the worktree's record left in main's `.git`), or its repository gone.
     let ours = || wt.root.canonicalize().is_ok_and(|root| in_workspaces_folder(&root));
     let safe = is_our_worktree(&wt.repo, &wt.root) || (in_workspaces_folder(&wt.root) && (!wt.root.exists() || (repo_gone && ours())));
@@ -1304,21 +1298,6 @@ pub(crate) mod tests {
         let (c, _) = config(&repo, &repo).unwrap();
         assert_eq!((c.setup.as_str(), c.teardown.as_str()), ("", "make down"));
         assert_eq!(branch_name(&repo, "fix", &c.branch_prefix), "team/fix");
-    }
-
-    #[test]
-    fn reads_pulpos_settings_until_the_app_has_its_own() {
-        let s = Scratch::new("fallback");
-        let repo = s.join("shop");
-        fs::create_dir_all(&repo).unwrap();
-        run_git(&repo, &["init", "-q"]);
-        fs::create_dir_all(paths::pulpo_config_dir().join("repos")).unwrap();
-        fs::write(paths::pulpo_config_dir().join("repos/shop.toml"), "setup = \"make seed\"\n").unwrap();
-        assert_eq!(config(&repo, &repo).unwrap().0.setup, "make seed");
-        assert!(!config_path(&repo).exists());
-        fs::create_dir_all(paths::config_dir().join("repos")).unwrap();
-        fs::write(config_path(&repo), "setup = \"make other\"\n").unwrap();
-        assert_eq!(config(&repo, &repo).unwrap().0.setup, "make other");
     }
 
     #[test]

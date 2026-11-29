@@ -1,0 +1,19 @@
+[package]
+name = "pulpo"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.92"
+license = "MIT"
+
+[dependencies]
+gpui-kit = { workspace = true, features = ["syntect"] }
+ignore.workspace = true
+nucleo-matcher.workspace = true
+pulpo-server = { path = "../pulpo-server" }
+serde.workspace = true
+serde_json.workspace = true
+smol.workspace = true
+
+[dev-dependencies]
+gpui-kit = { workspace = true, features = ["test-support"] }
+pulpo-server = { path = "../pulpo-server", features = ["test-support"] }

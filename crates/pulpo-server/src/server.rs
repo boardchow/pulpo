@@ -47,7 +47,7 @@ const MAX_SOCKET_PATH: usize = 103;
 
 /// Started in one of our own terminals: a development build, which must not attach to the server that owns that terminal.
 pub fn nested() -> bool {
-    std::env::var_os("PULPO_DESKTOP_TAB").is_some()
+    std::env::var_os("PULPO_TAB").is_some()
 }
 
 pub fn dir() -> PathBuf {
@@ -219,7 +219,7 @@ pub fn serve(args: &[String]) -> Result<()> {
         [flag, file] if flag == "--check-resume" => read_resume(Path::new(file)).map(drop),
         [flag, file] if flag == "--resume" => resume(Path::new(file)),
         [] => start(),
-        _ => bail!("usage: pulpo-desktop serve"),
+        _ => bail!("usage: pulpo serve"),
     }
 }
 
@@ -247,7 +247,7 @@ fn start() -> Result<()> {
     let listener = UnixListener::bind(&path).with_context(|| format!("listening on {}", path.display()))?;
     fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
     scripts::capture_login_env();
-    eprintln!("pulpo-desktop server started, pid {}", std::process::id());
+    eprintln!("pulpo server started, pid {}", std::process::id());
     let (mut server, rx) = Server::new(lock, listener)?;
     server.reopen();
     server.broadcast();
@@ -300,7 +300,7 @@ fn resume(file: &Path) -> Result<()> {
         server.chats.adopt(chat, &list);
     }
     let (scripts, terminals, chats) = (server.scripts.len(), server.terminals.len(), server.chats.running().count());
-    eprintln!("pulpo-desktop server upgraded, pid {}, {scripts} script(s) kept, {terminals} terminal(s) kept, {chats} chat(s) kept", std::process::id());
+    eprintln!("pulpo server upgraded, pid {}, {scripts} script(s) kept, {terminals} terminal(s) kept, {chats} chat(s) kept", std::process::id());
     server.broadcast();
     server.serve(&rx);
     Ok(())
@@ -339,8 +339,8 @@ impl Server {
                 }
             }
         });
-        let idle = std::env::var("PULPO_DESKTOP_SERVER_IDLE_SECS").ok().and_then(|s| s.parse().ok()).map_or(IDLE, Duration::from_secs);
-        let poll = std::env::var("PULPO_DESKTOP_PR_POLL_SECS").ok().and_then(|s| s.parse().ok()).map_or(pulls::POLL, Duration::from_secs);
+        let idle = std::env::var("PULPO_SERVER_IDLE_SECS").ok().and_then(|s| s.parse().ok()).map_or(IDLE, Duration::from_secs);
+        let poll = std::env::var("PULPO_PR_POLL_SECS").ok().and_then(|s| s.parse().ok()).map_or(pulls::POLL, Duration::from_secs);
         let server = Server {
             clients: Vec::new(),
             next_client: 1,
@@ -376,7 +376,7 @@ impl Server {
     fn serve(&mut self, rx: &Receiver<Event>) {
         self.run(rx);
         let _ = fs::remove_file(socket());
-        eprintln!("pulpo-desktop server stopped: idle");
+        eprintln!("pulpo server stopped: idle");
     }
 
     fn run(&mut self, rx: &Receiver<Event>) {
@@ -902,7 +902,7 @@ impl Server {
         Ok(id)
     }
 
-    /// `tag` is what the apps know the terminal by; `PULPO_DESKTOP_TAB` always names this server's pid and the terminal's id.
+    /// `tag` is what the apps know the terminal by; `PULPO_TAB` always names this server's pid and the terminal's id.
     fn open(&mut self, ws: &Workspace, tag: String, cwd: PathBuf, rows: u16, cols: u16) -> Result<u32> {
         let (id, (rows, cols)) = (self.next_terminal, terminal::clamp(rows, cols));
         let env = terminal_env(ws, &format!("{}-{id}", std::process::id()));
@@ -1203,7 +1203,7 @@ pub(crate) fn terminal_env(ws: &Workspace, tab: &str) -> Vec<(String, String)> {
     let mut env = scripts::env(ws.worktree.as_ref().map(worktree::env).unwrap_or_default());
     // Don't let programs assume the features of the terminal the server was started from.
     env.retain(|(k, _)| !k.starts_with("TERM_PROGRAM"));
-    env.extend([("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("PULPO_DESKTOP_TAB", tab)].map(|(k, v)| (k.to_string(), v.to_string())));
+    env.extend([("TERM", "xterm-256color"), ("COLORTERM", "truecolor"), ("PULPO_TAB", tab)].map(|(k, v)| (k.to_string(), v.to_string())));
     env
 }
 

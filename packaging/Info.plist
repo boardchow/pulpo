@@ -7,9 +7,9 @@
 	<key>CFBundleDisplayName</key>
 	<string>Pulpo</string>
 	<key>CFBundleIdentifier</key>
-	<string>sh.pulpo.desktop</string>
+	<string>sh.pulpo.app</string>
 	<key>CFBundleExecutable</key>
-	<string>pulpo-desktop</string>
+	<string>pulpo</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>

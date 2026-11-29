@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 2024, gpui-kit 0.11 (`SystemNotification`, `TestAppContext::shown_system_notifications`, `simulate_system_notification_response`, `VisualTestContext::deactivate_window`), the `gh` CLI (`gh api graphql`, `gh run view --log-failed`), Lucide icons already in gpui-kit-assets (`GitPullRequest`, `GitPullRequestDraft`, `GitMerge`, `GitPullRequestClosed`). No new crates.
 
-**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md`: Notifications; PR watcher; Status; Persistence.
+**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-design.md`: Notifications; PR watcher; Status; Persistence.
 
 ## Global Constraints
 

@@ -27,7 +27,7 @@ background server, so they keep running when the app quits and survive a server 
   scroll, never its own `tty`/`EventLoop`).
 - Everything from slice 1: GPUI via `gpui-kit 0.11`, `libc`, `serde`, `serde_json`.
 
-**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md`. Read "Architecture", "Terminal tab",
+**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-design.md`. Read "Architecture", "Terminal tab",
 "Keys", "Look" and "Persistence".
 
 **Source being ported (read-only):** `/Users/valentin.karkouz/Documents/code/pulpo`:
@@ -610,7 +610,7 @@ assert_eq!(mouse(MouseKind::Down, Button::Left, 4, 2, Modifiers::default(), &sgr
 ### Task 12: Spec and polish
 
 **Files:**
-- Modify: `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md` ("Architecture": the single emulator in the
+- Modify: `docs/superpowers/specs/2026-11-25-pulpo-design.md` ("Architecture": the single emulator in the
   server and frames to the app, ruling S2-1; "Terminal tab": what shipped; the upgrade replay limit),
   `docs/superpowers/backlog.md` (add this slice's deferred items).
 

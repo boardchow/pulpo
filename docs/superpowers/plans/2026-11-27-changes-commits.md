@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust, GPUI via gpui-kit 0.11 (`ListItem`, `Diff`, `TreeState`), git CLI.
 
-**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md`, Changes tab (the Commits bullet and the "Commits (owner, 2026-11-27)" build decision).
+**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-design.md`, Changes tab (the Commits bullet and the "Commits (owner, 2026-11-27)" build decision).
 
 ## Global Constraints
 

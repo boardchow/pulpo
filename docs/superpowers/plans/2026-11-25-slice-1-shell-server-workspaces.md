@@ -28,7 +28,7 @@ The app talks to the server over a Unix socket using Pulpo's framing. It calls p
 - `smol` for the channel into GPUI.
 - From Pulpo's `Cargo.toml`: `anyhow`, `serde`, `serde_json`, `toml`, `libc`, `ignore`.
 
-**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md`. Read its sections "Architecture",
+**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-design.md`. Read its sections "Architecture",
 "Coexistence with the Pulpo TUI", "Workspaces", "The screen", "Keys", "Look" and "Persistence" before starting.
 
 **Source being ported:** `/Users/valentin.karkouz/Documents/code/pulpo` (read-only; never modify it). File

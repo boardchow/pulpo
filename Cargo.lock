@@ -5770,7 +5770,7 @@ dependencies = [
 ]
 
 [[package]]
-name = "pulpo-desktop"
+name = "pulpo"
 version = "0.1.0"
 dependencies = [
  "gpui-kit",

@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 2024, `agent-client-protocol` 5.6.1 (v1 API, no features), `smol` 2, gpui-kit 0.11 (`text::TextView`, `message_scroller`, `input`, `collapsible`, `select`, `attachment`).
 
-**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md`: Architecture (chats, "An upgrade waits until every chat is idle"), Agents, Chats (ACP) with "What the chat view shows" and Command blocks, The screen (sidebar dots, top row "Update pending"), Keys (⌘L), Persistence (per chat).
+**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-design.md`: Architecture (chats, "An upgrade waits until every chat is idle"), Agents, Chats (ACP) with "What the chat view shows" and Command blocks, The screen (sidebar dots, top row "Update pending"), Keys (⌘L), Persistence (per chat).
 
 ## Global Constraints
 

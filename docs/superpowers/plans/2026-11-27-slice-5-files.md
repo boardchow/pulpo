@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 2024, gpui-kit 0.11 (`component::tree::{tree, TreeItem, TreeState, TreeEvent}`, `component::input::{Editor, EditorState, Input, InputState, InputEvent}`, `component::menu::PopupMenuItem`, dialogs as in `actions.rs`), `ignore` (already a dependency), `nucleo-matcher` 0.3.1 (new, named by the spec, the version Pulpo uses), `/usr/bin/trash` (macOS 15+, the bundle's `LSMinimumSystemVersion`).
 
-**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md`: Files tab; Keys (⌘⇧F, ⌘P, ⌘F); Look (Files at 12px monospace, one 13px UI size, 16px icons); The screen (right panel).
+**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-design.md`: Files tab; Keys (⌘⇧F, ⌘P, ⌘F); Look (Files at 12px monospace, one 13px UI size, 16px icons); The screen (right panel).
 
 ## Global Constraints
 
@@ -204,7 +204,7 @@ Behavior:
 ### Task 5: The tab, ⌘P and the Quit guard
 
 **Files:**
-- Modify: `crates/pulpo-desktop/src/shell.rs`, `crates/pulpo-desktop/src/keys.rs`, `crates/pulpo-desktop/src/main.rs`, `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md`
+- Modify: `crates/pulpo-desktop/src/shell.rs`, `crates/pulpo-desktop/src/keys.rs`, `crates/pulpo-desktop/src/main.rs`, `docs/superpowers/specs/2026-11-25-pulpo-design.md`
 
 **Interfaces:**
 - Consumes: `FilesView::{new, focus_filter, modified_files}`.

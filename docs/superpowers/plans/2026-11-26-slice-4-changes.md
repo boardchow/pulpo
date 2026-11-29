@@ -8,7 +8,7 @@
 
 **Tech Stack:** Rust 2024, gpui-kit 0.11 (`component::diff::{Diff, DiffState, DiffFile, DiffAnnotation, DiffLinePosition, DiffLineRange, DiffSide, DiffEvent}`, `component::tree`, `input::TextareaState`), git.
 
-**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md`: Changes tab, The screen (right panel, tab counter), Look (Changes at 12px monospace, one 13px UI size, 16px icons), Architecture (`changes` in the server).
+**Spec:** `docs/superpowers/specs/2026-11-25-pulpo-design.md`: Changes tab, The screen (right panel, tab counter), Look (Changes at 12px monospace, one 13px UI size, 16px icons), Architecture (`changes` in the server).
 
 ## Global Constraints
 
@@ -195,7 +195,7 @@ A bar at the bottom of the Changes view while the current workspace has comments
 ### Task 6: File tree, look and spec
 
 **Files:**
-- Modify: `crates/pulpo-desktop/src/changes_view.rs`, `crates/pulpo-desktop/src/shell.rs`, `docs/superpowers/specs/2026-11-25-pulpo-desktop-design.md`, `docs/superpowers/backlog.md`
+- Modify: `crates/pulpo-desktop/src/changes_view.rs`, `crates/pulpo-desktop/src/shell.rs`, `docs/superpowers/specs/2026-11-25-pulpo-design.md`, `docs/superpowers/backlog.md`
 
 **Interfaces:**
 - Consumes: `ChangesView::scroll_to`.
