@@ -1551,12 +1551,31 @@ mod tests {
             window.click("delete-note-2", cx);
         });
         assert_eq!(saved(), ["first again"]);
+        act(cx, handle, |window, cx| window.click("note-1", cx));
+        act(cx, handle, |window, cx| window.press("enter", cx));
+        let (model, sent) = chatting(cx, &shell);
         act(cx, handle, |window, cx| {
             window.hover("note-1", cx);
             window.click("prompt-note-1", cx);
         });
-        let model = shell.read_with(cx, |shell, _| shell.model.clone());
         assert!(model.read_with(cx, |m, _| m.notes[&1][0].in_prompt));
+        act(cx, handle, |window, cx| window.input("go", cx));
+        act(cx, handle, |window, cx| window.press("enter", cx));
+        let prompts: Vec<_> = sent.lock().unwrap().iter().filter_map(|m| if let ToServer::Prompt { text, .. } = m { Some(text.clone()) } else { None }).collect();
+        assert_eq!(prompts, ["first again\n\ngo"], "after an edit, what's typed next lands in the composer");
+    }
+
+    fn chatting(cx: &mut TestAppContext, shell: &Entity<Shell>) -> (Entity<Model>, std::sync::Arc<std::sync::Mutex<Vec<ToServer>>>) {
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        let (link, sent) = pulpo_server::client::recorder();
+        let chat = pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status: pulpo_server::proto::ChatStatus::Quiet, session: Some("s1".into()), read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None, tasks: vec![] };
+        cx.update(|cx| {
+            model.update(cx, |m, cx| {
+                (m.link, m.chats) = (Some(link), vec![chat]);
+                cx.notify();
+            })
+        });
+        (model, sent)
     }
 
     fn edit_a_file(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<Shell>) {

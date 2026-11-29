@@ -25,12 +25,14 @@ impl NotesView {
     pub fn new(model: Entity<Model>, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let new = cx.new(|cx| TextareaState::new(window, cx).auto_grow(1, 8).submit_on_enter(true).placeholder("Add a note"));
         let _subscriptions = [
-            cx.observe(&model, |this, model, cx| {
+            cx.observe_in(&model, window, |this, model, window, cx| {
                 let m = model.read(cx);
                 let seen = (m.current, m.current.and_then(|ws| m.notes.get(&ws)).cloned());
                 if this.seen != seen {
-                    if this.seen.0 != seen.0 {
-                        this.editing = None;
+                    if this.seen.0 != seen.0
+                        && let Some((_, input, _)) = this.editing.take()
+                    {
+                        this.keep_focus(&input, window, cx);
                     }
                     this.seen = seen;
                     cx.notify();
@@ -92,6 +94,7 @@ impl NotesView {
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some((id, input, _)) = self.editing.take() else { return };
+        self.keep_focus(&input, window, cx);
         let text = input.read(cx).value().trim().to_string();
         self.change(
             |notes| match notes.iter().position(|n| n.id == id) {
@@ -102,6 +105,13 @@ impl NotesView {
             window,
             cx,
         );
+    }
+
+    /// A focused input that goes away would leave actions like FocusComposer nowhere to go.
+    fn keep_focus(&self, input: &Entity<TextareaState>, window: &mut Window, cx: &mut Context<Self>) {
+        if input.focus_handle(cx).is_focused(window) {
+            window.focus(&self.focus, cx);
+        }
     }
 
     fn to_prompt(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
@@ -119,8 +129,10 @@ impl NotesView {
             let focused = input.focus_handle(cx).is_focused(window);
             return theme::focus_outline(card, focused, window, cx)
                 .px(px(2.))
-                .on_action(cx.listener(|this, _: &Escape, _, cx| {
-                    this.editing = None;
+                .on_action(cx.listener(|this, _: &Escape, window, cx| {
+                    if let Some((_, input, _)) = this.editing.take() {
+                        this.keep_focus(&input, window, cx);
+                    }
                     cx.notify();
                 }))
                 .child(Textarea::new(input).appearance(false).cursor_text().text_size(theme::text()).line_height(relative(1.6)));
