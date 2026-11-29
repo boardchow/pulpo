@@ -1,33 +1,42 @@
 ---
 title: Agents
-description: "Pulpo runs any coding agent that works in a terminal. With its hooks, it knows exactly what Claude Code and Codex are doing."
+description: "Pulpo runs any coding agent that speaks the Agent Client Protocol, one per workspace, and keeps it running until you delete the workspace."
 section: Concepts
-order: 12
+order: 14
 ---
 
-An agent is a program you give a coding task to in a terminal, like Claude Code or Codex. You start it yourself, in a [workspace](/docs/projects-and-workspaces)'s terminal. Pulpo doesn't pick, install or configure agents.
+Pulpo runs any coding agent that speaks the Agent Client Protocol, one per workspace, and keeps it running until you delete the workspace.
 
-## Status from what the terminal prints
+## How Pulpo talks to agents
 
-For every agent, Pulpo watches what its terminal prints:
+An agent is a program you give coding tasks to, like Claude, Codex or Gemini. Pulpo starts it in the [workspace](/docs/projects-and-workspaces)'s folder, with the workspace's environment, and talks to it over the Agent Client Protocol (ACP). That's how the [chat](/docs/chat-with-an-agent) shows the agent's replies, the tools it runs and the permissions it asks for.
 
-- A program that prints on its own is working.
-- A terminal waits for you when its bell rings, or when a program stops after running for a second or more.
+## agents.toml
 
-This works with any agent, but it's a guess from the output.
+`~/.config/pulpo/agents.toml` lists the agents Pulpo can run. Pulpo writes it on first launch, with Claude turned on, and Codex and Gemini as examples commented out. To turn one on, remove the `#` in front of its lines:
 
-## Status from the hooks
+```toml
+[[agent]]
+name = "Codex"
+command = "npx"
+args = ["-y", "@agentclientprotocol/codex-acp"]
+```
 
-Hooks are commands an agent runs at each step of its work. Pulpo's hooks pass each step to Pulpo. Claude Code and Codex support them.
+The first agent in the file is the default. With more than one, the New workspace page shows a picker. For every field, see [Configuration](/docs/configuration#agentstoml).
 
-| With the hooks | Without them |
-| --- | --- |
-| Pulpo knows when the agent works, asks something or finishes | Pulpo guesses from the output |
-| Your terminal app shows a notification when the agent asks something or finishes | No notification |
-| After a reboot, the agent's session resumes in its terminal | The terminal reopens with a shell |
+Pulpo reads the file each time it starts an agent, so a change applies to the next workspace you create, after **Reset conversation**, or when you click **Retry** on an agent that failed.
 
-To add them, run `pulpo hooks install`. See [Connect your agents](/docs/installation#connect-your-agents) for each agent.
+## One agent per workspace
 
-## Status from other programs
+A workspace keeps its agent for its whole life. To give a task to another agent, create another workspace.
 
-Any program can report its status with [OSC 7501](https://mitchellh.com/writing/program-status-osc7501). Pulpo shows `working` as working, and `blocked` as waiting for you.
+The agent keeps running for as long as the workspace exists, even when Pulpo is closed: see [What keeps running](/docs/terminals). Deleting the workspace stops it.
+
+## Sessions
+
+Pulpo keeps each chat's messages itself. When the agent starts again, after a reboot for example, Pulpo picks its session back up:
+
+- If the agent can resume or load a session, the chat goes on where it was.
+- If it can't, the chat shows its history read-only, with "This session can't be continued here." Click **Continue in a new session** to go on with a fresh session.
+
+The **Reset conversation** button in the top row starts the agent over on a new session, without the messages so far.

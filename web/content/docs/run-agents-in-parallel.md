@@ -5,39 +5,50 @@ section: Guides
 order: 4
 ---
 
+Give each agent its own [workspace](/docs/projects-and-workspaces), so several tasks move forward at once and none touches another's files.
+
 ## Create a workspace
 
-A [workspace](/docs/projects-and-workspaces) is a copy of your project in its own folder, on its own branch.
+::steps
+1. Click **New workspace** at the top of the sidebar (:k[⌘N]). The New workspace page lists your recent repositories.
+2. Click a repository, or click **Open folder…** to pick another one on your Mac.
+3. Turn on **Isolated** to give the agent its own branch, then type a name like `fix-login`.
+4. If you set up several [agents](/docs/agents), pick one in **Agent**.
+5. Click **Create** (:k[⏎]). The new workspace appears in the sidebar and opens.
+::
 
-1. Press :kp[n], the [prefix](/docs/prefix-key) then n. The list of repositories opens: your projects first, the one you're in on top, then the other git repositories in your home folder. Type to filter, or type a path like `~/code/api`.
-2. Press :k[⏎] on the repository. The popup asks for the name.
-3. Type a name, like `fix-login`, and press :k[⏎]. Names use lowercase letters, digits, `-` and `_`: spaces turn into `-`.
+A workspace keeps its agent for life: for another agent, create another workspace.
 
-A shell opens in the workspace. Pulpo makes it from origin's default branch, fetched first, on the branch `<you>/fix-login`. `<you>` is your git user name in lowercase, unless you [set a branch prefix](/docs/configuration).
+## Pick the kind of workspace
 
-## Name the branch yourself
+| Kind | What it is | Use it when |
+| --- | --- | --- |
+| Isolated (switch on) | A git worktree on its own branch, with its own ports and [setup](/docs/workspace-setup) | Several agents work on the same repository at once |
+| In the repo folder (switch off) | The repository's own folder, on the branch it's on | You work alone in it, or want to ask something without a new branch |
 
-To use a branch name of your own, for example a ticket's, press :k[tab] after typing the workspace's name. Type or paste the branch, then press :k[⏎]. The workspace's name stays the folder's name.
+Several workspaces can share the repository's folder, but their agents then edit the same files.
 
-If a branch of that name already has commits of its own, Pulpo refuses: pick another name.
+## Name the branch
 
-## Start from a Linear issue
+An isolated workspace starts from origin's default branch, fetched first. Its branch is `<you>/<name>`, like `riley/fix-login`, where `<you>` is your git user name in lowercase, with dashes for spaces. To change the `<you>` part for a repository, set `branch_prefix` in its [repository settings](/docs/configuration#repository-settings).
 
-Press :kp[l] to read your open Linear issues full screen. Type to search all of Linear, including descriptions and comments, and add `@name`, `#project` or `is:state` to narrow the results. Issues are open ones unless you ask for a state: `@riley is:done` lists what Riley finished. Press :kp[n] on an issue, pick its repository, and Pulpo makes the workspace named after the issue, like `app-52`, on the issue's own branch, and starts `claude` in it with the prompt `Work on Linear issue APP-52`. Set `PULPO_LINEAR_PROMPT` to use another, where `{id}` is the issue's number.
+To use a branch name of your own, type it in **Branch**. If a branch of that name already has commits of its own, Pulpo refuses: pick another name.
 
-Pulpo only reads Linear, with a personal API key from `LINEAR_API_KEY` or from a file called `linear` in `~/.config/pulpo`. Create one in Linear's settings, under Security.
+## Watch it start
 
-## Start an agent
-
-Type your agent's command, like `claude` or `codex`, in the workspace's shell. To run something next to it, like tests or a dev server, press :kp[t] to open another terminal. :kp{k="["} and :kp{k="]"} switch between them.
+A workspace in the repo folder is ready at once. An isolated one shows its setup log in place of the chat while Pulpo makes the worktree and runs your setup, then the chat once the agent has started. Then [give the agent its task](/docs/chat-with-an-agent).
 
 ## Move between workspaces
 
+Click a workspace in the sidebar to open it, or use the keys:
+
 | To | Press |
 | --- | --- |
-| Go to the first to ninth workspace in the list | :kp[1] to :kp[9] |
-| Go to the previous, next workspace | :kp[⇧↑], :kp[⇧↓] |
-| Go to the agent that waits for you, or a workspace whose setup ended | :kp[a] |
-| Pick from the list | :kp[w], then type to filter, :k[↑] :k[↓] and :k[⏎] |
+| Open the first to ninth workspace in the sidebar | :k[⌘1] to :k[⌘9] |
+| Open the next or previous workspace | :k[⌘⇧↓] or :k[⌘⇧↑] |
 
-The numbers follow [the workspace list](/docs/projects-and-workspaces#the-workspace-list), which moves the workspaces that wait for you to the top.
+Hold :k[⌘] to see each workspace's number in the sidebar.
+
+## Rename a workspace
+
+Right-click it in the sidebar and choose **Rename**. Only the name shown changes: its branch and folder keep the first name.

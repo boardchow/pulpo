@@ -31,9 +31,11 @@ export default defineNuxtConfig({
   routeRules: {
     "/docs/workspaces-and-sessions": { redirect: "/docs/projects-and-workspaces" },
     "/docs/files-and-changes": { redirect: "/docs/review-changes" },
+    "/docs/prefix-key": { redirect: "/docs/keybinds" },
+    "/docs/cli": { redirect: "/docs/configuration" },
   },
   nitro: {
-    prerender: { crawlLinks: true, routes: ["/", "/docs", "/sitemap.xml", "/robots.txt", "/search.json", "/docs/workspaces-and-sessions", "/docs/files-and-changes"], failOnError: true },
+    prerender: { crawlLinks: true, routes: ["/", "/docs", "/sitemap.xml", "/robots.txt", "/search.json", "/docs/workspaces-and-sessions", "/docs/files-and-changes", "/docs/prefix-key", "/docs/cli"], failOnError: true },
   },
   devtools: { enabled: false },
 });

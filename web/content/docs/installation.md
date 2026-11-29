@@ -1,101 +1,75 @@
 ---
 title: Installation
-description: "Install Pulpo and connect it to your agents, so it knows when each one works or waits for you."
+description: "Build Pulpo from source and open it from Applications, ready to run its first agent."
 section: Get started
 order: 2
 ---
 
+Build Pulpo from source and open it from Applications, ready to run its first agent.
+
 ## Requirements
 
-- macOS, with git.
-- Any terminal app.
-- [Claude Code](https://claude.com/claude-code) or [Codex](https://developers.openai.com/codex). Optional: without them, Pulpo still runs any agent, and guesses its status from the terminal's output.
+- macOS 15 or later.
+- git and the Xcode Command Line Tools (`xcode-select --install`).
+- Rust 1.92 or later, to build Pulpo.
+- Node, for the default agent: Pulpo runs Claude's ACP adapter with `npx`.
 
-## Install
+Optional:
 
-Run the install script:
+- `gh`, logged in, to see each workspace's [pull request](/docs/follow-a-pull-request) and send its feedback to the agent.
+- Docker with `docker compose`, for repositories with a Compose file: see [Run your app in each workspace](/docs/docker).
 
-```sh
-curl -fsSL https://pulpo.sh/install | sh
-```
+Pulpo finds these tools on the `PATH` of your login shell.
 
-It downloads the latest Pulpo into `~/.local/bin`. If Claude Code or Codex is installed, it also adds Pulpo's [hooks](#connect-your-agents) to it.
+## Coming from the terminal app
 
-Then open a new terminal window, so your shell finds `pulpo`, and check the install:
+If you used Pulpo's terminal app, uninstall it first: run `pulpo uninstall` in a terminal. It asks before changing anything, then deletes its workspaces, its hooks and the `pulpo` command.
 
-```sh
-pulpo doctor
-```
+::careful
+Never run the terminal app's `pulpo uninstall` once the Mac app has workspaces: both use the same folders, so it would delete the app's workspaces too.
+::
 
-The last line says `All good.` If something is missing, the line marked `✗` says how to fix it.
-
-### From source
-
-With Rust 1.88 or later:
+## From source
 
 ```sh
 git clone https://github.com/boardchow/pulpo
 cd pulpo
 make install
-pulpo hooks install
 ```
 
-## Connect your agents
+`make install` builds `Pulpo.app` and puts it in `/Applications`. Then open Pulpo from Applications, Launchpad or Spotlight.
 
-The [hooks](/docs/agents) tell Pulpo when an agent works, waits for you or stops. They also let Pulpo resume agent sessions after a reboot. The install script adds them to each agent it finds; to add them yourself, run:
+## First launch
 
-```sh
-pulpo hooks install
-```
+Pulpo opens on the New workspace page. It also writes `~/.config/pulpo/agents.toml`, which lists the agents it can run, with Claude turned on. The first time a workspace starts Claude, `npx` downloads its adapter. The adapter uses your Claude Code login, so sign in to Claude Code on this Mac first.
 
-It adds them to Claude Code and Codex, whichever you have, and says which it skipped. Each hook shows as `added`. To add them to one agent only, name it, as below.
-
-Other agents run in Pulpo too, without hooks: Pulpo guesses their status from what they print.
-
-### Claude Code
-
-```sh
-pulpo hooks install claude
-```
-
-The hooks go in `~/.claude/settings.json`, next to any hooks of your own. Only Claude sessions started after this report to Pulpo: start a new one to see its status.
-
-### Codex
-
-```sh
-pulpo hooks install codex
-```
-
-The hooks go in `~/.codex/hooks.json`, next to any hooks of your own. Codex runs new hooks only once you trust them: start Codex, type `/hooks`, and trust Pulpo's. Only Codex sessions started after this report to Pulpo.
-
-To check or remove the hooks, see the [CLI reference](/docs/cli).
+To run another agent, like Codex or Gemini, see [Agents](/docs/agents) and [Configuration](/docs/configuration#agentstoml). To make your first workspaces, follow the [Quick start](/docs/quick-start).
 
 ## Update
 
+In your clone, pull and build again:
+
 ```sh
-pulpo update
+git pull
+make install
 ```
 
-It runs the install script again: it downloads the latest Pulpo and refreshes the hooks. The next time you open Pulpo, its server switches to the new build. Your terminals keep running.
+Then quit Pulpo and open it again. Your agents, chats and terminals keep running: Pulpo's [background server](/docs/terminals) switches to the new build once no agent is in the middle of a reply or waiting for a permission.
 
 ## Uninstall
 
-Quit Pulpo, then run:
+Pulpo has no uninstall command. To remove it by hand:
 
-```sh
-pulpo uninstall
-```
+::steps
+1. Delete each workspace: right-click it in the sidebar, then click **Delete**. Pulpo removes its worktree, its containers and its untouched branch.
 
-It lists what it removes and asks before changing anything. Then it:
+2. Quit Pulpo. Its background server exits about a minute later, once nothing runs. To stop it at once, see [Troubleshooting](/docs/troubleshooting).
 
-1. Stops every terminal, as :kp[Q] does.
-2. Deletes each workspace, as deleting it in Pulpo does: its folder or worktree, its containers and its untouched branch.
-3. Removes the hooks from Claude Code and Codex.
-4. Deletes every folder Pulpo writes: `~/.pulpo`, the settings in `~/.config/pulpo` and the state in `~/.local/state/pulpo`. Those two follow `XDG_CONFIG_HOME` and `XDG_STATE_HOME` if you set them.
-5. Uninstalls the `pulpo` command.
+3. Delete `/Applications/Pulpo.app`, and the folders Pulpo writes: `~/.config/pulpo`, `~/.local/state/pulpo` and `~/.pulpo`.
+::
 
-If a workspace can't be deleted, it stops there and leaves the rest. Fix what it shows, then run it again.
+`~/.config` and `~/.local/state` follow `XDG_CONFIG_HOME` and `XDG_STATE_HOME` if you set them.
 
 ::careful
-Each workspace goes with everything in it that wasn't committed. The list says which ones have changes you'd lose. Commits stay on their branches in your repository.
+Deleting a workspace deletes everything in it that wasn't committed. The Delete dialog lists the uncommitted changes you'd lose. Commits stay on their branches in your repository.
 ::

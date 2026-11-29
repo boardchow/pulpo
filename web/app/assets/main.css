@@ -175,7 +175,6 @@ kbd {
   border-radius: 5px;
   white-space: nowrap;
 }
-kbd.prefix { color: #fff; background: var(--accent); border-color: var(--accent); }
 .keys { display: inline-flex; gap: 4px; vertical-align: 1px; }
 
 table { width: 100%; margin: 0 0 18px; border-collapse: collapse; font-size: 14px; }
@@ -224,26 +223,6 @@ td:first-child { white-space: nowrap; }
   border: 1px solid var(--border);
   border-radius: 50%;
 }
-
-.screen {
-  margin: 0 0 24px;
-  padding: 14px 16px;
-  overflow-x: auto;
-  font: 12px/1.35 var(--mono);
-  white-space: pre;
-  color: var(--muted);
-  background: var(--bg);
-  border: 1px solid var(--border);
-  border-radius: 10px;
-}
-.screen .a { color: var(--accent); }
-.screen .f { color: var(--fg); }
-.screen .b { color: var(--blue); }
-.screen .g { color: var(--green); }
-.screen .r { color: var(--red); }
-.screen .m { color: #D27CDB; }
-.screen .y { color: var(--yellow); }
-.screen .d { color: var(--dim); }
 
 .pager { display: flex; gap: 12px; margin-top: 56px; }
 .pager a {
@@ -308,5 +287,4 @@ td:first-child { white-space: nowrap; }
   .cards { grid-template-columns: 1fr; }
   td:first-child { white-space: normal; }
 }
-.screen img.pulpo { width: 3ch; height: 1.9ch; vertical-align: -0.2ch; }
 th kbd { text-transform: none; letter-spacing: 0; }

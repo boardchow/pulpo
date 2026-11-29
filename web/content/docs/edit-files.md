@@ -2,40 +2,45 @@
 title: Find and edit files
 description: "Find any file or line in a workspace, read it, and make a quick edit without leaving Pulpo."
 section: Guides
-order: 7
+order: 9
 ---
 
-## Open Files
+Find any file or line in a [workspace](/docs/projects-and-workspaces), read it, and make a quick edit without leaving Pulpo.
 
-Press :kp[f], the [prefix](/docs/prefix-key) then f. Files takes the whole screen: the workspace as a tree on the left, the selected file on the right. Names are colored by what the workspace changed: green new, blue changed, red deleted. :kp[f] again, or :k[esc] from the tree, goes back to the terminal.
+## Open the Files tab
 
-| To | Press |
-| --- | --- |
-| Move, fold a folder | :k[↑] :k[↓], :k[←] :k[→] |
-| Read the file | :k[⏎] or click it, then :k[tab] back to the tree |
-| Scroll it | :k[j] :k[k], :k[d] :k[u], :k[pgdn] :k[pgup], and sideways :k[h] :k[l] |
+Click **Files** at the top of the panel (:k[⌘⇧F]). The tab shows the workspace's folder as a tree, and the open file beside it. Files git ignores are dimmed, dotfiles are shown, and `.git` is hidden.
 
-The line cursor's line ends with who changed it last, when, and the commit's subject.
+## Find a file
 
-## Search
+Type part of a file's name in the **Filter, or ? to search** field (:k[⌘P] from anywhere). The tree narrows to the best matches. :k[↑] and :k[↓] move the selection, and :k[⏎] opens the file. :k[esc] clears the field.
 
-In Files, press :kp[/] and type part of a file's name. Press :k[tab] to search inside files instead, and :k[tab] again to go back to names. :k[⏎] opens the file, at the line.
+## Search inside files
 
-Search covers the files of the workspace, except the ones git ignores. Text in lowercase matches any case; type a capital letter to match case exactly. Files over 1 MB and binary files are skipped.
+Start the field with `?`, then type at least two characters, like `?login`. Pulpo lists each matching line, under its file. Click a line to open the file there.
 
-## Create, rename and delete
-
-In Files, :kp[n] makes a file in the selected folder and opens it in the editor; end the name with `/` to make a folder. :kp[r] renames the selected file or folder, and :kp[d] deletes it, after asking whether git can restore it. Names stay inside the workspace.
+The search is literal. Text in lowercase matches any case; type a capital letter to match case exactly. It skips files git ignores, binary files and files over 1 MB, and stops at 500 matches.
 
 ## Edit a file
 
-Press :kp[e] on a file in Files, or in the [review](/docs/review-changes) on the line to fix. From a terminal, Ctrl-click a path like `src/app.rs:120`. The editor opens at that line.
+Click a file in the tree, or press :k[⏎] on it, and edit it in place. A dot beside its name marks unsaved changes.
 
-| To | Press |
+| To | Do |
 | --- | --- |
-| Save | :k[⌃s] |
-| Undo, redo | :k[⌃z], :k[⌃y] |
-| Find | :k[⌃f], then :k[⏎] for the next match and :k[⇧⏎] for the previous one |
-| Leave | :k[esc]. With unsaved changes, press it twice to throw them away |
+| Save | :k[⌘S] |
+| Find in the file | :k[⌘F] |
+| Go back to the tree or the filter | :k[esc] |
 
-See [Keybinds](/docs/keybinds#editor) for every key. While you have unsaved changes, Pulpo won't switch workspace or quit.
+When the agent changes the file you have open, Pulpo reloads it. If you have unsaved changes too, a **Changed on disk** bar asks: **Reload** takes the file on disk, **Keep** keeps your version. Opening another file with unsaved changes asks **Save changes to …?** first. Pulpo also asks before it quits with unsaved files.
+
+Some files don't open: Pulpo shows **Binary file**, or **Too large to open** for files over 1 MB.
+
+## Create, rename and delete
+
+Right-click in the tree:
+
+- **New file** or **New folder** makes one in the folder you clicked. A new file opens in the editor.
+- **Rename** renames the file or folder.
+- **Delete** moves it to the Trash, without asking. Restore it from the Trash if you need it back.
+
+To see what the agent changed rather than the whole file, use the [Changes tab](/docs/review-changes).

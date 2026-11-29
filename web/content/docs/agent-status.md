@@ -2,35 +2,48 @@
 title: Know when an agent needs you
 description: "See at a glance which agents are working and which wait for you, then go straight to the one that needs you."
 section: Guides
-order: 5
+order: 6
 ---
 
-## Read the marks
+See at a glance which agents are working and which wait for you, then go straight to the one that needs you.
 
-| Mark | Means |
+## Read the sidebar
+
+Each workspace in the sidebar shows its agent's status as a dot on the right. Hover the dot to read it.
+
+| Dot | Means |
 | --- | --- |
-| Spinner | The terminal is working: its program prints on its own |
-| ◆ | The terminal waits for you: the agent asked something or finished, the bell rang, or a program stopped after running for a second or more |
-| ○ | Quiet |
+| Blue, blinking | Working |
+| Pink | Waiting for you: the agent asks your permission |
+| Pink | To read: the agent finished, and you haven't opened its chat since |
+| Red | The agent failed |
+| None | Quiet, or starting |
 
-Each terminal's frame shows its mark. A workspace shows the mark of its most urgent terminal. A ◆ clears once you look at that terminal.
+While a workspace is being created, [set up](/docs/workspace-setup) or removed, a spinner takes the dot's place. A red warning sign means the setup or the removal failed: click it to read the log.
 
-A workspace being [set up](/docs/workspace-setup) shows the spinner, then ✓ or ✗ until you go there.
+## Go to the one that needs you
 
-## Go to the agent that waits
+Inside each project, the workspaces whose agent waits for you or has a turn to read come first, the latest on top. The others follow, newest first. Open a pink one, and it's to read no more.
 
-Press :kp[a]. Pulpo goes first to a workspace whose setup ended, then to the terminal that has waited longest, in any workspace. Terminals that asked something come before those that finished. Press :kp[a] again for the next one.
+Click a workspace to open it, or press :k[⌘1] to :k[⌘9] for the first to ninth in the sidebar. Hold :k[⌘] to see each one's number.
 
-## Get exact status
+## Follow the agent you're in
 
-Without [hooks](/docs/agents), Pulpo guesses from what the terminal prints. Install them, so Claude Code and Codex report exactly when they work, ask something, or finish:
-
-```sh
-pulpo hooks install
-```
-
-Each hook shows as `added`. Start a new session to see its status: sessions started before don't report. In Codex, also type `/hooks` and trust Pulpo's.
+Above the composer, a line says what the agent is doing and for how long, like "Editing files 12s" or "Running a command 3s". It reads "Waiting for you" when the agent asks your permission.
 
 ## Get notified
 
-With the hooks installed, Pulpo asks your terminal app to show a notification when an agent asks something or finishes. Not every terminal app shows them. It names the terminal, its workspace, and what the agent asked. Each terminal notifies at most once every 10 seconds.
+While Pulpo isn't the active window, macOS notifies you when an agent needs you. The text names your agent, like Claude:
+
+| Notification | When |
+| --- | --- |
+| "Claude is waiting for your permission" | The agent asks your permission |
+| "Claude finished" | The agent ended its turn |
+
+The title is the workspace's name, and clicking it opens the workspace. Each workspace notifies at most once every 10 seconds. A workspace with a [pull request](/docs/follow-a-pull-request) also notifies when it's merged, approved, gets a failing check or a new comment.
+
+Notifications need Pulpo installed as an app, with `make install` (see [Installation](/docs/installation)).
+
+## Watch your terminals
+
+In the Terminal tab, a terminal you're not looking at shows a spinner while its program prints. Once a long run of output stops, or the program rings the bell, a pink dot replaces it until you open that terminal.

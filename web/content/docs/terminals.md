@@ -1,49 +1,38 @@
 ---
-title: Persistent terminals
-description: "Terminals run in a background server, so agents keep working when you quit Pulpo, and come back after a reboot."
+title: What keeps running
+description: "Agents, terminals and setups run in a background server, so they keep working when you quit Pulpo, and come back after a reboot."
 section: Concepts
-order: 13
+order: 15
 ---
 
-## Terminals outlive Pulpo
+Agents, terminals and setups run in a background server, so they keep working when you quit Pulpo, and come back after a reboot.
 
-Pulpo's terminals run in a background server, not in Pulpo's window. Pulpo starts the server the first time you open it.
+## The background server
 
-- :kp[q] quits Pulpo. The terminals keep running, and so do the agents in them.
-- Running `pulpo` again brings them back, with what's on their screens.
-- :kp[Q] asks, then stops every terminal and quits. Nothing reopens the next time.
+Pulpo's window shows what a background server runs. Pulpo starts the server when you open it, if it isn't running yet. The server holds:
 
-When you install a new build, the server switches to it the next time you open Pulpo. The terminals keep running.
+- Each workspace's [agent](/docs/agents) and its chat.
+- Each workspace's terminals.
+- The [setups](/docs/workspace-setup) of new workspaces.
+- The watcher that checks each workspace's [pull request](/docs/follow-a-pull-request).
+
+## When you quit
+
+Press :k[⌘Q], or close the window: closing it quits Pulpo. The server keeps everything running, and agents keep working on their tasks. Open Pulpo again: each chat shows what its agent did meanwhile, and each terminal shows what's on its screen.
+
+Edits you haven't saved in the [Files](/docs/edit-files) tab live in the window, not in the server. Pulpo asks before it quits with unsaved files.
+
+## When you update
+
+After you [update](/docs/installation#update) and open Pulpo again, the server switches to the new build in place. It waits until no agent is in the middle of a reply or waiting for a permission. Agents, chats and terminals keep running across the switch.
 
 ## After a reboot
 
-A reboot stops the server and its terminals. The next time you open Pulpo, it reopens each terminal in its folder. Terminals that ran Claude Code or Codex resume that session, with `claude --resume` or `codex resume`, then leave you a shell. This needs the [hooks](/docs/agents).
+A reboot stops the server. The next time you open Pulpo:
 
-The bottom line says how many terminals came back, and how many agent sessions resumed. What they printed before the reboot doesn't come back.
+- Each chat comes back, and its agent picks its session back up if it can: see [Sessions](/docs/agents#sessions).
+- Each terminal reopens as a fresh shell in its workspace's folder. Nothing runs again on its own, and what terminals printed before the reboot is gone.
 
-## Panes
+## When the server stops on its own
 
-Each project and workspace shows its terminals side by side, as panes. A pane's frame shows the program running in it, like `claude` or `codex`, and its [mark](/docs/agent-status#read-the-marks). The focused pane has the bright frame.
-
-| To | Press | Or |
-| --- | --- | --- |
-| Open a terminal, in a split of the focused pane | :kp[t] | |
-| Split the pane right, down | :kp[\\], :kp[-] | |
-| Move between panes | :kp[←] :kp[↑] :kp[↓] :kp[→]. Within a second, the arrows keep moving without the prefix | Click a pane |
-| Go to the previous, next pane | :kp{k="["}, :kp{k="]"} | |
-| Zoom the pane, or show them all | :kp[z] | |
-| Close the terminal | :kp[x]. Pulpo asks if a program still runs in it | |
-
-Closing a pane's terminal gives its room to the next pane. Pulpo keeps your panes when you quit and open it again.
-
-A project or workspace always has a terminal. A shell opens, in your `$SHELL`, when you go to one without any, and when you close or exit its last one.
-
-Every key goes to the program in the terminal, except the [prefix](/docs/prefix-key). Terminals in a workspace have [its variables](/docs/docker#use-the-workspaces-ports), like `PULPO_PORT`.
-
-## Mouse
-
-| Action | Does |
-| --- | --- |
-| Wheel | Scrolls back through the output, up to 5,000 lines. In full-screen programs like `less`, it sends the arrow keys |
-| Drag | Selects text and copies it. Hold :k[shift] when the program uses the mouse |
-| Ctrl-click | Opens a link in your browser, or a path like `src/app.rs:120` in the [editor](/docs/edit-files) |
+The server exits a minute after it has nothing left to run: no window open, no terminal, no agent and no setup. Since each workspace's agent keeps running, it stays up for as long as you have workspaces. To stop it by hand, see [Troubleshooting](/docs/troubleshooting). Stopping it stops every agent and terminal.

@@ -1,6 +1,6 @@
 <script setup>
 const title = "Pulpo: run coding agents side by side on your Mac";
-const description = "Run several coding agents at once, each in its own git worktree, branch and ports. Pulpo marks the one waiting for you. Free, open source, macOS beta.";
+const description = "A Mac app that runs several coding agents at once, each with its own chat, branch and ports. Pulpo marks the one waiting for you. Free, open source, macOS beta.";
 const { site, version } = useRuntimeConfig().public;
 useSeoMeta({
   title,
@@ -15,7 +15,7 @@ useSeoMeta({
 });
 useHead({ link: [{ rel: "canonical", href: site }] });
 
-const command = "curl -fsSL https://pulpo.sh/install | sh";
+const command = "git clone https://github.com/boardchow/pulpo && cd pulpo && make install";
 const copied = ref("Copy");
 async function copy() {
   try {
@@ -44,14 +44,6 @@ onMounted(() => {
   turning = setInterval(() => (side.value = (side.value + 1) % sides.length), 1500);
 });
 onBeforeUnmount(() => clearInterval(turning));
-
-const playing = ref(false);
-// Without playsinline, iPhones play it full screen on their own.
-function start({ el }) {
-  el.play();
-  if (matchMedia("(max-width: 560px)").matches) el.requestFullscreen?.().catch(() => {});
-  else el.focus({ preventScroll: true });
-}
 </script>
 
 <template>
@@ -68,21 +60,12 @@ function start({ el }) {
       <main>
         <p class="badge"><span class="dot" />v{{ version }} · beta</p>
         <h1>Stop checking<br>every tab.</h1>
-        <p class="pitch">Run several coding agents, each on its own branch and ports. Pulpo marks the one waiting for you and takes you straight to it.</p>
+        <p class="pitch">Chat with several coding agents, each on its own branch and ports, with its changes and terminals beside it. Pulpo marks the one waiting for you.</p>
         <div class="install">
           <code><span class="prompt">$ </span><span>{{ command }}</span></code>
           <button type="button" @click="copy">{{ copied }}</button>
         </div>
       </main>
-      <div class="shot" :class="{ playing }">
-        <video v-if="playing" src="/demo.mp4" poster="/screenshot.png" width="1920" height="1080" controls aria-label="Pulpo demo, with a voiceover" @vue:mounted="start" />
-        <template v-else>
-          <img src="/screenshot.png" width="2560" height="1440" alt="Pulpo reviewing what an agent changed: the files on the left, the code on the right, with a comment for the agent on line 13">
-          <button type="button" class="play" aria-label="Play the demo, with sound" @click="playing = true">
-            <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 5.5v13l11-6.5z" /></svg>
-          </button>
-        </template>
-      </div>
       <footer>
         <div class="meta">
           <span>Built across time zones <span class="globe" aria-hidden="true">{{ sides[side] }}</span></span>
@@ -235,12 +218,6 @@ h1 {
   transition: color 0.15s, border-color 0.15s;
 }
 .install button:hover { color: var(--fg); border-color: var(--dim); }
-.shot {
-  position: relative;
-  width: 100%;
-  max-width: 1080px;
-  margin: 56px auto 0;
-}
 footer {
   position: relative;
   z-index: 1;
@@ -269,39 +246,9 @@ footer nav { display: flex; gap: 28px; }
 footer a { color: inherit; text-decoration: none; transition: color 0.15s; }
 footer a:hover { color: var(--fg); }
 footer .globe { display: inline-block; margin-left: 4px; }
-.shot :is(img, video) {
-  display: block;
-  width: 100%;
-  height: auto;
-  border: 1px solid var(--border);
-  border-radius: 10px;
-}
-.play {
-  position: absolute;
-  top: 50%;
-  left: 50%;
-  display: grid;
-  place-items: center;
-  width: 84px;
-  height: 84px;
-  border: 1px solid var(--border);
-  border-radius: 50%;
-  background: rgb(9 9 9 / 0.7);
-  backdrop-filter: blur(6px);
-  color: var(--fg);
-  cursor: pointer;
-  transform: translate(-50%, -50%);
-  transition: transform 0.15s, border-color 0.15s, background 0.15s;
-}
-.play:hover { border-color: var(--accent); background: rgb(94 106 210 / 0.35); transform: translate(-50%, -50%) scale(1.06); }
-.play svg { width: 34px; height: 34px; margin-left: 4px; fill: currentColor; }
 @media (max-width: 560px) {
   .install { font-size: 12px; }
   footer { padding: 16px 0; }
   footer .meta { flex-direction: column-reverse; align-items: center; gap: 12px; }
-  /* Readable size, starting at the left margin and cut by the window's right edge. */
-  .shot { width: 800px; max-width: none; margin-left: 0; }
-  .play { left: calc(50vw - 16px); }
-  .shot.playing { width: 100%; }
 }
 </style>

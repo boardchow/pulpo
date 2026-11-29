@@ -1,34 +1,39 @@
 ---
 title: Review what an agent changed
-description: "Read every change an agent made under the code it sits in, approve each one, and send your comments back to it."
+description: "Read every change an agent made, comment on the lines you want done differently, and send your comments to the agent with your next message."
 section: Guides
-order: 6
+order: 7
 ---
 
-## Open the review
+Read every change an agent made, comment on the lines you want done differently, and send your comments to the agent with your next message.
 
-When a workspace has changes neither approved nor commented on, the terminal's frame says so on the right, like `3 to review`. Press :kp[r], the [prefix](/docs/prefix-key) then r, or click it, to open the review full screen: the list of files on the left, the file on the right.
+## Open the changes
 
-The review shows everything the workspace's branch changed since it left the default branch, committed or not. Green is new, blue is changed, and red is deleted.
+Click **Changes** in the panel beside the chat (:k[⌘⇧C]). The tab's counter says how many files changed.
 
-## Read the changes
+The Changes tab shows everything the workspace's branch changed since it left origin's default branch, committed or not, new files included. In a workspace on the default branch itself, it shows only what isn't committed yet. It updates as the agent works.
 
-The file shows its changes inline, between the old and new line numbers. Each change shows with 3 lines around it; the lines between fold into one row that names the code they hide, like `impl App { › fn set_current(...) {`. Marks on the right edge show where the file changed: click one to jump there.
+To jump to a file, click **Show changed files** in the panel's header (:k[⌘⇧B]) and click the file in the tree. To give the diff the whole window, click **Expand** (:k[⌘⇧E]): the tree then always shows. Press :k[⌘⇧E] again to restore it.
 
-| To | Press |
-| --- | --- |
-| Move the line cursor | :k[↑] :k[↓] or :k[j] :k[k], or click a line |
-| Go between the file and the list | :k[tab] |
-| Close the review | :k[esc] from the list, or :kp[r] |
+## Comment on a line
 
-## Go change by change
+::steps
+1. Hover a line in the diff and click the **+** that shows. To comment on several lines, drag across them.
+2. Type your comment and press :k[⏎]. The comment is saved and the cursor moves to the composer. Press :k[esc] to drop it instead.
+::
 
-:k[n] and :k[p] go to the next and previous change, across files. :k[a] approves one: it shrinks to a line and the next comes up, and :k[a] again takes it back. Approvals are kept when Pulpo quits, and a change the agent didn't touch since stays approved.
+The comment shows under its lines, labelled like "Lines 12–14 · Added to prompt", and as a card in the composer. Hover a comment to **Edit** or **Delete** it. Removing its card from the composer deletes it too.
 
-## Comment for the agent
+When the agent edits the file again, a comment moves with its lines. If its lines are gone, it reads "Outdated" and quotes the code it was about.
 
-Select lines with :k[shift] :k[↓] or a drag, press :k[c] and type your comment. :k[⏎] keeps it, and :k[c] on that change opens it again. In the list of files, :kp[n] comments on the whole file, and :kp[d] deletes a comment.
+## Send your comments to the agent
 
-Once every change is approved or commented on, the review closes, and Pulpo types your comments into the agent's input, each under its place like `src/app.rs:12-14`. Press :k[⏎] to send them.
+Type what you want, like `Fix these`, and press :k[⏎]. Your comments go first, each with its file, its lines and the code they quote, then your text. You can also send the comments alone. Once sent, they leave the changes.
 
-To fix a line yourself, [edit the file](/docs/edit-files) from the review. Pulpo doesn't stage, commit or undo changes: ask the agent, or use the terminal.
+Comments are kept when you quit Pulpo, and are lost if its background server stops. See [what keeps running](/docs/terminals).
+
+## Look at one commit
+
+When the branch has commits, show the file tree (:k[⌘⇧B]): the **Commits** section under it lists each one, with its subject, short hash, author and age. Click a commit to see only its diff, without comments. Click **All changes** to go back.
+
+To fix a line yourself, [edit the file](/docs/edit-files). To commit, ask the agent or use a terminal: see [Finish a workspace](/docs/finish-a-workspace).
