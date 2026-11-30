@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use gpui_kit::assets::IconName as LucideIcon;
 use gpui_kit::component::attachment::{Attachment, AttachmentGroup, AttachmentMedia};
+use gpui_kit::component::button::{Button, ButtonVariants as _};
+use gpui_kit::component::dialog::{DialogAction, DialogClose, DialogFooter};
 use gpui_kit::component::input::{Escape, InputEvent, Textarea, TextareaState};
 use gpui_kit::component::notification::Notification;
 use gpui_kit::component::text::TextView;
@@ -136,6 +138,28 @@ impl NotesView {
         window.dispatch_action(Box::new(FocusComposer), cx);
     }
 
+    fn delete(&mut self, id: u64, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(workspace) = self.model.read(cx).current else { return };
+        let model = self.model.clone();
+        window.open_alert_dialog(cx, move |alert, _, _| {
+            let model = model.clone();
+            alert
+                .title(theme::dialog_title("Delete this note?"))
+                .centered()
+                .on_ok(move |_, window, cx| {
+                    if let Err(e) = model.update(cx, |m, cx| m.change_notes(workspace, |notes| notes.retain(|n| n.id != id), cx)) {
+                        window.push_notification(Notification::error(format!("The notes can't be saved: {e}")), cx);
+                    }
+                    true
+                })
+                .footer(
+                    DialogFooter::new()
+                        .child(DialogClose::new().child(Button::new("cancel-delete-note").cursor_pointer().label("Cancel")))
+                        .child(DialogAction::new().child(Button::new("confirm-delete-note").cursor_pointer().danger().label("Delete"))),
+                )
+        });
+    }
+
     fn card(&self, note: &Note, window: &Window, cx: &mut Context<Self>) -> impl IntoElement + use<> {
         let (id, muted) = (note.id, cx.theme().muted_foreground);
         let group = SharedString::from(format!("note-{id}"));
@@ -194,7 +218,7 @@ impl NotesView {
                             })))
                             .child(button("delete", Icon::new(IconName::Close), "Delete").on_click(cx.listener(move |this, _, window, cx| {
                                 cx.stop_propagation();
-                                this.change(|notes| notes.retain(|n| n.id != id), window, cx);
+                                this.delete(id, window, cx);
                             }))),
                     ),
             )

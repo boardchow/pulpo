@@ -1583,6 +1583,8 @@ mod tests {
             window.hover("note-2", cx);
             window.click("delete-note-2", cx);
         });
+        assert_eq!(saved(), ["second too", "first again"], "deleting asks first");
+        act(cx, handle, |window, cx| window.click("confirm-delete-note", cx));
         assert_eq!(saved(), ["first again"]);
         act(cx, handle, |window, cx| window.click("note-1", cx));
         act(cx, handle, |window, cx| window.press("enter", cx));
