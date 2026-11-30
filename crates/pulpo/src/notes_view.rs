@@ -185,7 +185,7 @@ impl NotesView {
                                     this.to_prompt(id, window, cx);
                                 })))
                             })
-                            .child(button("workspace", Icon::new(LucideIcon::GitBranchPlus), "New workspace").on_click(cx.listener(move |this, _, _, cx| {
+                            .child(button("workspace", Icon::empty().path("worktree.svg"), "New workspace").on_click(cx.listener(move |this, _, _, cx| {
                                 cx.stop_propagation();
                                 this.model.update(cx, |m, cx| {
                                     (m.from_note, m.new_workspace) = (m.current.map(|ws| (ws, id)), true);
