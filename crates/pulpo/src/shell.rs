@@ -457,6 +457,7 @@ impl Render for Shell {
         let muted = cx.theme().muted_foreground;
         let current = m.current().cloned();
         let chat = current.as_ref().and_then(|ws| m.chats.iter().find(|c| c.workspace == ws.id));
+        let composes = chat.is_some_and(crate::composer::composes);
         let starting: Option<SharedString> = chat.filter(|c| c.status == ChatStatus::Starting).map(|c| format!("Starting {}", c.agent).into());
         if let Some(ws) = &current {
             if setup_log::busy(&ws.phase) {
@@ -519,12 +520,16 @@ impl Render for Shell {
         });
         let status = shows_log.filter(|ws| ws.phase != Phase::Ready || starting.is_some()).map(|ws| setup_log::status(ws, starting.clone(), cx));
         let covered = shows_log.map(|ws| ws.id);
+        let uncovered = covered.is_none() && self.chat_covered.is_some() && self.chat_covered == current.as_ref().map(|ws| ws.id);
         let unclaimed = self.focus.is_focused(window) || window.focused(cx).is_none();
-        if covered.is_none() && self.chat_covered.is_some() && self.chat_covered == current.as_ref().map(|ws| ws.id) && self.layout.panel != Panel::Expanded && unclaimed {
+        if uncovered && composes && self.layout.panel != Panel::Expanded && unclaimed {
             let chat = self.chat.clone();
             window.defer(cx, move |window, cx| chat.update(cx, |chat, cx| chat.focus_composer(window, cx)));
         }
-        self.chat_covered = covered;
+        // After a reconnect or an upgrade the chat can arrive after its workspace is ready: wait for it.
+        if !uncovered || composes {
+            self.chat_covered = covered;
+        }
         let chat = match &self.log {
             Some((_, view)) => view.clone().into_any_element(),
             None if shows_log.is_some() => div().into_any_element(),
@@ -1019,6 +1024,30 @@ mod tests {
             window.press("enter", cx);
         });
         assert!(sent.lock().unwrap().iter().any(|m| matches!(m, ToServer::Prompt { text, .. } if text == "go")), "the composer takes the keys once set up");
+    }
+
+    #[gpui_kit::test]
+    fn the_composer_takes_the_keys_when_the_chat_shows_after_setup(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |log| Phase::SettingUp { pid: 1, log }, Some("a\n"));
+        shown(cx, handle);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        let (link, sent) = pulpo_server::client::recorder();
+        model.update(cx, |m, cx| {
+            (m.workspaces[0].phase, m.link) = (Phase::Ready, Some(link));
+            cx.notify();
+        });
+        act(cx, handle, |_, _| ());
+        let chat = pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status: ChatStatus::Starting, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None, tasks: vec![] };
+        model.update(cx, |m, cx| {
+            m.chats = vec![chat];
+            cx.notify();
+        });
+        cx.run_until_parked();
+        act(cx, handle, |window, cx| {
+            window.input("go", cx);
+            window.press("enter", cx);
+        });
+        assert!(sent.lock().unwrap().iter().any(|m| matches!(m, ToServer::Prompt { text, .. } if text == "go")), "the composer takes the keys once its chat shows");
     }
 
     #[gpui_kit::test]
