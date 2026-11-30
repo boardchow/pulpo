@@ -25,7 +25,7 @@ Pulpo is a Mac app that runs several coding agents side by side, each in its own
 
 ## Writing
 
-- Open each page with one sentence on what the reader gets done, in `description` and the first line. Value first, mechanics second.
+- Open each page with one sentence on what the reader gets done, in `description`. The site shows it under the title, so the body doesn't repeat it. Value first, mechanics second.
 - Use second person, present tense and active voice. Keep sentences short. No filler like "simply", "just" or "easily".
 - Define each term the first time a page uses it, and link it to its Concepts page. Then use that same word every time.
 - Start each step with a verb. After a step that changes something, say what the reader sees.

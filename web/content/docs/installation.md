@@ -5,8 +5,6 @@ section: Get started
 order: 2
 ---
 
-Build Pulpo from source and open it from Applications, ready to run its first agent.
-
 ## Requirements
 
 - macOS 15 or later.

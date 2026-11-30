@@ -5,8 +5,6 @@ section: Guides
 order: 5
 ---
 
-Give an agent its task, answer its questions and steer it while it works, all from the workspace's chat.
-
 ## Write a prompt
 
 Type in the composer at the bottom of the chat (:k[⌘L]) and press :k[⏎] to send. :k[⇧⏎] starts a new line.

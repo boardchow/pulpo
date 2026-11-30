@@ -5,7 +5,7 @@ section: Guides
 order: 11
 ---
 
-Make every new isolated [workspace](/docs/projects-and-workspaces) ready to run: copy the ignored files it needs, and run your own setup commands. A workspace in the repo folder needs no setup.
+A [workspace](/docs/projects-and-workspaces) in the repo folder needs no setup.
 
 ## Copy ignored files
 

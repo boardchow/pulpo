@@ -5,7 +5,7 @@ section: Reference
 order: 18
 ---
 
-What a problem or message means, and how to fix it. Messages are grouped by what you were doing.
+Messages are grouped by what you were doing.
 
 ## Connecting to the server
 

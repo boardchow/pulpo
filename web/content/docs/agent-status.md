@@ -5,8 +5,6 @@ section: Guides
 order: 6
 ---
 
-See at a glance which agents are working and which wait for you, then go straight to the one that needs you.
-
 ## Read the sidebar
 
 Each workspace in the sidebar shows its agent's status as a dot on the right. Hover the dot to read it.

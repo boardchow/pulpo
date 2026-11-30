@@ -5,8 +5,6 @@ section: Get started
 order: 3
 ---
 
-In five minutes, you'll have two coding agents working on separate branches, and you'll send one of them a comment on its changes.
-
 You need Pulpo [installed](/docs/installation), and a git repository with at least one commit.
 
 ::steps

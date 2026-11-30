@@ -5,7 +5,7 @@ section: Reference
 order: 16
 ---
 
-Every keyboard shortcut and mouse action in Pulpo, by where you are. Every button with a shortcut also shows it in its tooltip.
+Every button with a shortcut also shows it in its tooltip.
 
 ## Anywhere
 

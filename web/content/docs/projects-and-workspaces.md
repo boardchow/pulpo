@@ -5,8 +5,6 @@ section: Concepts
 order: 13
 ---
 
-A project is a git repository you work on. A workspace is one place for one agent in it: its own copy on its own branch, or the project's own folder.
-
 ## Projects
 
 A project is a git repository you've made a workspace in. The New workspace page lists the five you used last, the current workspace's first. **Open folder…** picks any other repository: it joins the list once you create a workspace in it. A repository needs at least one commit.

@@ -5,8 +5,6 @@ section: Concepts
 order: 14
 ---
 
-Pulpo runs any coding agent that speaks the Agent Client Protocol, one per workspace, and keeps it running until you delete the workspace.
-
 ## How Pulpo talks to agents
 
 An agent is a program you give coding tasks to, like Claude, Codex or Gemini. Pulpo starts it in the [workspace](/docs/projects-and-workspaces)'s folder, with the workspace's environment, and talks to it over the Agent Client Protocol (ACP). That's how the [chat](/docs/chat-with-an-agent) shows the agent's replies, the tools it runs and the permissions it asks for.

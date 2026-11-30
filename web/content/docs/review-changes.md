@@ -5,8 +5,6 @@ section: Guides
 order: 7
 ---
 
-Read every change an agent made, comment on the lines you want done differently, and send your comments to the agent with your next message.
-
 ## Open the changes
 
 Click **Changes** in the panel beside the chat (:k[⌘⇧C]). The tab's counter says how many files changed.

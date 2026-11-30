@@ -5,8 +5,6 @@ section: Reference
 order: 17
 ---
 
-Every file Pulpo reads, every setting in them, and their defaults. Pulpo works without editing any of them.
-
 ## Files
 
 | File | Sets |

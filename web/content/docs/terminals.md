@@ -5,8 +5,6 @@ section: Concepts
 order: 15
 ---
 
-Agents, terminals and setups run in a background server, so they keep working when you quit Pulpo, and come back after a reboot.
-
 ## The background server
 
 Pulpo's window shows what a background server runs. Pulpo starts the server when you open it, if it isn't running yet. The server holds:

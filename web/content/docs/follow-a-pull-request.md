@@ -5,8 +5,6 @@ section: Guides
 order: 8
 ---
 
-See where each workspace's pull request stands, and let its agent hear about new review comments and failing checks.
-
 Pulpo asks GitHub through `gh`, so install it and log in once:
 
 ```sh

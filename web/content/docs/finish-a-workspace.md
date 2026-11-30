@@ -5,11 +5,9 @@ section: Guides
 order: 12
 ---
 
-Ship what an agent made, then delete its [workspace](/docs/projects-and-workspaces) along with its containers and folder.
-
 ## Commit and push
 
-Pulpo doesn't run git for you. Ask the agent in the chat to commit and push, or run this in the workspace's terminal (:k[⌘T]):
+Pulpo doesn't run git for you. Ask the agent in the chat to commit and push, or run this in the [workspace](/docs/projects-and-workspaces)'s terminal (:k[⌘T]):
 
 ```sh
 git add -A

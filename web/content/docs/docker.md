@@ -5,7 +5,7 @@ section: Guides
 order: 10
 ---
 
-Run your app in several workspaces at once, each on its own ports and, with Docker Compose, its own containers and database. This works in isolated [workspaces](/docs/projects-and-workspaces); a workspace in the repo folder runs your app as you always do.
+This works in isolated [workspaces](/docs/projects-and-workspaces); a workspace in the repo folder runs your app as you always do.
 
 ## Use the workspace's ports
 

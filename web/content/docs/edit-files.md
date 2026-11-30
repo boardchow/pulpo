@@ -5,11 +5,9 @@ section: Guides
 order: 9
 ---
 
-Find any file or line in a [workspace](/docs/projects-and-workspaces), read it, and make a quick edit without leaving Pulpo.
-
 ## Open the Files tab
 
-Click **Files** at the top of the panel (:k[⌘⇧F]). The tab shows the workspace's folder as a tree, and the open file beside it. Files git ignores are dimmed, dotfiles are shown, and `.git` is hidden.
+Click **Files** at the top of the panel (:k[⌘⇧F]). The tab shows the [workspace](/docs/projects-and-workspaces)'s folder as a tree, and the open file beside it. Files git ignores are dimmed, dotfiles are shown, and `.git` is hidden.
 
 ## Find a file
 

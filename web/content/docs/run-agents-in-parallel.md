@@ -5,8 +5,6 @@ section: Guides
 order: 4
 ---
 
-Give each agent its own [workspace](/docs/projects-and-workspaces), so several tasks move forward at once and none touches another's files.
-
 ## Create a workspace
 
 ::steps
@@ -14,7 +12,7 @@ Give each agent its own [workspace](/docs/projects-and-workspaces), so several t
 2. Click a repository, or click **Open folder…** to pick another one on your Mac.
 3. Turn on **Isolated** to give the agent its own branch, then type a name like `fix-login`.
 4. If you set up several [agents](/docs/agents), pick one in **Agent**.
-5. Click **Create** (:k[⏎]). The new workspace appears in the sidebar and opens.
+5. Click **Create** (:k[⏎]). The new [workspace](/docs/projects-and-workspaces) appears in the sidebar and opens.
 ::
 
 A workspace keeps its agent for life: for another agent, create another workspace.
