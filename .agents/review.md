@@ -2,6 +2,8 @@
 
 A fresh reviewer catches what the author can't see. Once a code change is built and its tests pass, have it reviewed before you call it done. Never skip it because the change looks simple. Changes to docs text alone don't need it.
 
+If the `builder:review-changes` skill is available, use it instead of the steps below: it decides how deep the review goes and records it.
+
 1. **Pick the range.** Run `git fetch origin`, then `BASE=$(git merge-base origin/main HEAD)`. If everything is committed, `HEAD_SHA=$(git rev-parse HEAD)`. Otherwise snapshot the working tree without committing: `git add -A`, then `HEAD_SHA=$(git stash create)`, then `git reset -q`. For a fix made after an earlier review, `BASE` is the commit that review ended on.
 2. **Gather the context.** The requirements: what the user asked for, in their words; if that's unclear, ask them for two lines. A description: two or three sentences on what was built and the main decisions. The tests: the commands you ran and what they showed.
 3. **Start the reviewer.** Give a subagent the prompt below with the placeholders filled, and nothing of your session's history. If you can't start one, review it yourself in a separate pass from the same prompt, and tell the user it wasn't independent.
