@@ -1700,6 +1700,23 @@ mod tests {
         act(cx, handle, |window, cx| window.press("cmd-v", cx));
         act(cx, handle, |window, cx| window.press("enter", cx));
         assert_eq!(pulpo_server::chats::notes(1).unwrap()[0].images.len(), 2, "an edited note takes pasted images");
+        let remove_image = |image: &'static str, cx: &mut TestAppContext| {
+            act(cx, handle, |window, cx| {
+                let at = window.find((gpui_kit::ElementId::from(image), "remove")).bounds().center();
+                window.drag(at, at, cx);
+            })
+        };
+        remove_image("note-1-image-1", cx);
+        assert_eq!(pulpo_server::chats::notes(1).unwrap()[0].images.len(), 1, "a note's image can be removed");
+        let dropped = crate::layout::scratch("note-drop").join("shot.png");
+        std::fs::write(&dropped, b"png").unwrap();
+        act(cx, handle, |window, cx| {
+            let position = window.find("note-1").bounds().center();
+            let paths = gpui_kit::ExternalPaths([dropped].into_iter().collect());
+            window.dispatch_event(gpui_kit::PlatformInput::FileDrop(gpui_kit::FileDropEvent::Entered { position, paths }), cx);
+            window.dispatch_event(gpui_kit::PlatformInput::FileDrop(gpui_kit::FileDropEvent::Submit { position }), cx);
+        });
+        assert_eq!(pulpo_server::chats::notes(1).unwrap()[0].images.len(), 2, "a note takes a dropped image without being edited");
         act(cx, handle, |window, cx| {
             window.hover("note-1", cx);
             window.click("prompt-note-1", cx);
@@ -1708,6 +1725,11 @@ mod tests {
         act(cx, handle, |window, cx| window.press("enter", cx));
         let prompts: Vec<_> = sent.lock().unwrap().iter().filter_map(|m| if let ToServer::Prompt { text, images, .. } = m { Some((text.clone(), images.clone())) } else { None }).collect();
         assert_eq!(prompts, [("look".to_string(), vec![image.clone(), image])]);
+        act(cx, handle, |window, cx| window.dispatch_action(Box::new(ShowNotes), cx));
+        act(cx, handle, |window, cx| window.press("cmd-v", cx));
+        act(cx, handle, |window, cx| window.press("enter", cx));
+        remove_image("note-1-image-0", cx);
+        assert!(pulpo_server::chats::notes(1).unwrap().is_empty(), "removing the last image of a note without text deletes it");
     }
 
     fn edit_a_file(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<Shell>) {

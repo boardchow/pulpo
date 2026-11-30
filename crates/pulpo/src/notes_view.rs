@@ -9,7 +9,7 @@ use gpui_kit::component::notification::Notification;
 use gpui_kit::component::text::TextView;
 use gpui_kit::component::{ActiveTheme as _, Icon, IconName, Sizable as _, Size, WindowExt as _, h_flex, v_flex};
 use gpui_kit::prelude::FluentBuilder as _;
-use gpui_kit::{App, AppContext as _, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, Image, InteractiveElement as _, IntoElement, ObjectFit, ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, StyledImage as _, Subscription, TestSupportExt as _, Window, div, img, px, relative};
+use gpui_kit::{App, AppContext as _, ClipboardEntry, Context, Entity, ExternalPaths, FocusHandle, Focusable, Image, InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, TestSupportExt as _, Window, div, px, relative};
 use pulpo_server::chats::Note;
 use pulpo_server::transcript;
 
@@ -23,7 +23,7 @@ pub struct NotesView {
     new: Entity<TextareaState>,
     images: Vec<Arc<Image>>,
     /// Decoded once per note, keyed by the note's images, whose allocation they keep alive.
-    thumbs: Vec<(Arc<[transcript::Image]>, Vec<Arc<Image>>)>,
+    thumbs: Vec<(Arc<[transcript::Image]>, Vec<Option<Arc<Image>>>)>,
     /// The note's images from before the edit, for Escape to put back.
     editing: Option<(u64, Entity<TextareaState>, Arc<[transcript::Image]>, Subscription)>,
     scroll: ScrollHandle,
@@ -80,6 +80,22 @@ impl NotesView {
         }
         cx.notify();
         true
+    }
+
+    fn remove_image(&mut self, id: u64, ix: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let editing = self.editing.as_ref().is_some_and(|(editing, ..)| *editing == id);
+        self.change(
+            |notes| {
+                let Some(at) = notes.iter().position(|n| n.id == id) else { return };
+                let note = &mut notes[at];
+                note.images = note.images.iter().enumerate().filter(|(i, _)| *i != ix).map(|(_, image)| image.clone()).collect();
+                if note.text.is_empty() && note.images.is_empty() && !editing {
+                    notes.remove(at);
+                }
+            },
+            window,
+            cx,
+        );
     }
 
     fn add(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -172,8 +188,28 @@ impl NotesView {
         let (id, muted) = (note.id, cx.theme().muted_foreground);
         let group = SharedString::from(format!("note-{id}"));
         let editing = self.editing.as_ref().filter(|(editing, ..)| *editing == id);
-        let thumbs = self.thumbs.iter().find(|(images, _)| Arc::ptr_eq(images, &note.images)).map(|(_, thumbs)| h_flex().flex_wrap().gap_2().children(thumbs.iter().map(|image| img(image.clone()).size(px(64.)).rounded(px(6.)).object_fit(ObjectFit::Cover))));
-        let card = v_flex().id(group.clone()).test_support().aria_label(crate::composer::note_title(note)).group(group.clone()).gap_1().rounded(px(8.)).border_1().border_color(theme::raised()).bg(theme::raised());
+        let thumbs = self.thumbs.iter().find(|(images, _)| Arc::ptr_eq(images, &note.images)).map(|(_, thumbs)| {
+            h_flex().flex_wrap().gap_2().children(thumbs.iter().enumerate().filter_map(|(ix, image)| {
+                Some(Attachment::new().id(SharedString::from(format!("note-{id}-image-{ix}"))).with_size(Size::Size(theme::icon_size())).media(AttachmentMedia::new().src(image.clone()?)).on_remove(cx.listener(move |this, _, window, cx| {
+                    cx.stop_propagation();
+                    this.remove_image(id, ix, window, cx);
+                })))
+            }))
+        });
+        let card = v_flex()
+            .id(group.clone())
+            .test_support()
+            .aria_label(crate::composer::note_title(note))
+            .group(group.clone())
+            .gap_1()
+            .rounded(px(8.))
+            .border_1()
+            .border_color(theme::raised())
+            .bg(theme::raised())
+            .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().accent))
+            .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                this.attach(Some(id), &[ClipboardEntry::ExternalPaths(paths.clone())], window, cx);
+            }));
         if let Some((_, input, ..)) = editing {
             let focused = input.focus_handle(cx).is_focused(window);
             let this = cx.entity().downgrade();
@@ -186,10 +222,6 @@ impl NotesView {
                         this.change(|notes| notes.iter_mut().filter(|n| n.id == id).for_each(|n| n.images = images.clone()), window, cx);
                     }
                     cx.notify();
-                }))
-                .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().accent))
-                .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
-                    this.attach(Some(id), &[ClipboardEntry::ExternalPaths(paths.clone())], window, cx);
                 }))
                 .child(
                     Textarea::new(input)
@@ -264,13 +296,13 @@ impl Render for NotesView {
         self.thumbs.retain(|(images, thumbs)| {
             let kept = notes.iter().any(|note| Arc::ptr_eq(&note.images, images));
             if !kept {
-                thumbs.iter().for_each(|image| image.clone().remove_asset(cx));
+                thumbs.iter().flatten().for_each(|image| image.clone().remove_asset(cx));
             }
             kept
         });
         for note in notes.iter().filter(|note| !note.images.is_empty()) {
             if !self.thumbs.iter().any(|(images, _)| Arc::ptr_eq(images, &note.images)) {
-                self.thumbs.push((note.images.clone(), note.images.iter().filter_map(crate::chat_view::decode).collect()));
+                self.thumbs.push((note.images.clone(), note.images.iter().map(crate::chat_view::decode).collect()));
             }
         }
         let list = if notes.is_empty() {
