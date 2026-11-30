@@ -45,6 +45,8 @@ pub struct Shell {
     /// Set up while shown: its setup log stays until its agent is ready.
     setting_up: HashSet<u64>,
     log_key: Option<(u64, std::mem::Discriminant<Phase>)>,
+    /// The workspace whose chat the setup log covered on the last frame.
+    chat_covered: Option<u64>,
     branch: Option<String>,
     branch_root: Option<PathBuf>,
     _branch_poll: Option<Task<()>>,
@@ -87,6 +89,7 @@ impl Shell {
             has_log: false,
             setting_up: HashSet::new(),
             log_key: None,
+            chat_covered: None,
             branch: None,
             branch_root: None,
             _branch_poll: None,
@@ -515,6 +518,13 @@ impl Render for Shell {
             crate::theme::icon_button("reset-chat", Icon::new(LucideIcon::RotateCcw).text_color(muted)).tooltip("Reset conversation").on_click(move |_, window, cx| crate::actions::reset_chat(workspace, model.clone(), window, cx))
         });
         let status = shows_log.filter(|ws| ws.phase != Phase::Ready || starting.is_some()).map(|ws| setup_log::status(ws, starting.clone(), cx));
+        let covered = shows_log.map(|ws| ws.id);
+        let unclaimed = self.focus.is_focused(window) || window.focused(cx).is_none();
+        if covered.is_none() && self.chat_covered.is_some() && self.chat_covered == current.as_ref().map(|ws| ws.id) && self.layout.panel != Panel::Expanded && unclaimed {
+            let chat = self.chat.clone();
+            window.defer(cx, move |window, cx| chat.update(cx, |chat, cx| chat.focus_composer(window, cx)));
+        }
+        self.chat_covered = covered;
         let chat = match &self.log {
             Some((_, view)) => view.clone().into_any_element(),
             None if shows_log.is_some() => div().into_any_element(),
@@ -1002,6 +1012,31 @@ mod tests {
         assert_eq!(set(ChatStatus::Starting).as_deref(), Some("Starting Claude"));
         assert_eq!(set(ChatStatus::Quiet), None);
         assert_eq!(set(ChatStatus::Starting), None, "a later restart shows the chat");
+        let (link, sent) = pulpo_server::client::recorder();
+        model.update(cx, |m, _| m.link = Some(link));
+        act(cx, handle, |window, cx| {
+            window.input("go", cx);
+            window.press("enter", cx);
+        });
+        assert!(sent.lock().unwrap().iter().any(|m| matches!(m, ToServer::Prompt { text, .. } if text == "go")), "the composer takes the keys once set up");
+    }
+
+    #[gpui_kit::test]
+    fn the_end_of_setup_leaves_the_keys_where_they_are(cx: &mut TestAppContext) {
+        let (handle, shell) = open(cx, |log| Phase::SettingUp { pid: 1, log }, Some("a\n"));
+        shown(cx, handle);
+        let model = shell.read_with(cx, |shell, _| shell.model.clone());
+        cx.update(|cx| new_workspace::open(&model, cx));
+        act(cx, handle, |_, _| ());
+        let before = act(cx, handle, |window, cx| window.focused(cx));
+        assert!(before.is_some());
+        let chat = pulpo_server::proto::ChatInfo { workspace: 1, agent: "Claude".into(), status: ChatStatus::Quiet, session: None, read_only: false, error: None, queued: 0, queue: vec![], commands: vec![], modes: None, options: vec![], resume: None, usage: None, tasks: vec![] };
+        model.update(cx, |m, cx| {
+            (m.workspaces[0].phase, m.chats) = (Phase::Ready, vec![chat]);
+            cx.notify();
+        });
+        cx.run_until_parked();
+        assert_eq!(act(cx, handle, |window, cx| window.focused(cx)), before, "the New workspace page keeps the keys");
     }
 
     #[gpui_kit::test]

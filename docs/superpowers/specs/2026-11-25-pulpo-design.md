@@ -198,8 +198,8 @@ the window shows. Dialogs are kept for alerts, like the delete confirmation.
 
 The workspace appears at once and sets up in the background, showing a spinner and then an alert icon if it
 failed. While the current workspace is creating, setting up, removing or failed, the main area (where the chat
-will be) shows its log live instead; once it's ready the chat returns, and a "Setup log" button in the title
-bar reopens the log (ANSI codes stripped, the last 5000 lines).
+will be) shows its log live instead; once it's ready the chat returns, with the composer focused unless the keys
+are elsewhere, and a "Setup log" button in the title bar reopens the log (ANSI codes stripped, the last 5000 lines).
 
 **What is ported from Pulpo's `worktree.rs`, keeping its behavior**
 
