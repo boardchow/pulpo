@@ -24,7 +24,8 @@ pub struct NotesView {
     images: Vec<Arc<Image>>,
     /// Decoded once per note, keyed by the note's images, whose allocation they keep alive.
     thumbs: Vec<(Arc<[transcript::Image]>, Vec<Arc<Image>>)>,
-    editing: Option<(u64, Entity<TextareaState>, Subscription)>,
+    /// The note's images from before the edit, for Escape to put back.
+    editing: Option<(u64, Entity<TextareaState>, Arc<[transcript::Image]>, Subscription)>,
     scroll: ScrollHandle,
     seen: (Option<u64>, Option<Vec<Note>>),
     _subscriptions: [Subscription; 2],
@@ -39,7 +40,7 @@ impl NotesView {
                 let seen = (m.current, m.current.and_then(|ws| m.notes.get(&ws)).cloned());
                 if this.seen != seen {
                     if this.seen.0 != seen.0
-                        && let Some((_, input, _)) = this.editing.take()
+                        && let Some((_, input, ..)) = this.editing.take()
                     {
                         this.keep_focus(&input, window, cx);
                     }
@@ -67,9 +68,16 @@ impl NotesView {
         }
     }
 
-    fn attach(&mut self, entries: &[ClipboardEntry], window: &mut Window, cx: &mut Context<Self>) -> bool {
+    /// Into the note `to`, or into the new note when None.
+    fn attach(&mut self, to: Option<u64>, entries: &[ClipboardEntry], window: &mut Window, cx: &mut Context<Self>) -> bool {
         let Some(images) = crate::composer::images(entries, window, cx) else { return false };
-        self.images.extend(images);
+        match to {
+            None => self.images.extend(images),
+            Some(id) => {
+                let added: Vec<_> = images.iter().map(|image| crate::chat_view::encode(image)).collect();
+                self.change(|notes| notes.iter_mut().filter(|n| n.id == id).for_each(|n| n.images = n.images.iter().chain(&added).cloned().collect()), window, cx);
+            }
+        }
         cx.notify();
         true
     }
@@ -107,12 +115,12 @@ impl NotesView {
                 this.save(window, cx);
             }
         });
-        self.editing = Some((id, input, done));
+        self.editing = Some((id, input, note.images.clone(), done));
         cx.notify();
     }
 
     fn save(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some((id, input, _)) = self.editing.take() else { return };
+        let Some((id, input, ..)) = self.editing.take() else { return };
         self.keep_focus(&input, window, cx);
         let text = input.read(cx).value().trim().to_string();
         self.change(
@@ -166,18 +174,31 @@ impl NotesView {
         let editing = self.editing.as_ref().filter(|(editing, ..)| *editing == id);
         let thumbs = self.thumbs.iter().find(|(images, _)| Arc::ptr_eq(images, &note.images)).map(|(_, thumbs)| h_flex().flex_wrap().gap_2().children(thumbs.iter().map(|image| img(image.clone()).size(px(64.)).rounded(px(6.)).object_fit(ObjectFit::Cover))));
         let card = v_flex().id(group.clone()).test_support().aria_label(crate::composer::note_title(note)).group(group.clone()).gap_1().rounded(px(8.)).border_1().border_color(theme::raised()).bg(theme::raised());
-        if let Some((_, input, _)) = editing {
-            // The input pads its text by 10px across and 8px down; 1.6 is the Markdown view's line height.
+        if let Some((_, input, ..)) = editing {
             let focused = input.focus_handle(cx).is_focused(window);
+            let this = cx.entity().downgrade();
+            // The input pads its text by 10px across and 8px down; 1.6 is the Markdown view's line height.
             return theme::focus_outline(card, focused, window, cx)
                 .px(px(2.))
                 .on_action(cx.listener(|this, _: &Escape, window, cx| {
-                    if let Some((_, input, _)) = this.editing.take() {
+                    if let Some((id, input, images, _)) = this.editing.take() {
                         this.keep_focus(&input, window, cx);
+                        this.change(|notes| notes.iter_mut().filter(|n| n.id == id).for_each(|n| n.images = images.clone()), window, cx);
                     }
                     cx.notify();
                 }))
-                .child(Textarea::new(input).appearance(false).cursor_text().text_size(theme::text()).line_height(relative(1.6)))
+                .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().accent))
+                .on_drop(cx.listener(move |this, paths: &ExternalPaths, window, cx| {
+                    this.attach(Some(id), &[ClipboardEntry::ExternalPaths(paths.clone())], window, cx);
+                }))
+                .child(
+                    Textarea::new(input)
+                        .appearance(false)
+                        .cursor_text()
+                        .text_size(theme::text())
+                        .line_height(relative(1.6))
+                        .on_paste(move |item, window, cx| this.update(cx, |this, cx| this.attach(Some(id), item.entries(), window, cx)).unwrap_or(false)),
+                )
                 .children(thumbs.map(|thumbs| thumbs.px(px(10.)).pb_2()));
         }
         let button = |name: &str, icon: Icon, tooltip: &'static str| theme::icon_button(SharedString::from(format!("{name}-note-{id}")), icon.text_color(muted)).tooltip(tooltip);
@@ -274,10 +295,10 @@ impl Render for NotesView {
             .pb_1()
             .drag_over::<ExternalPaths>(|style, _, _, cx| style.bg(cx.theme().accent))
             .on_drop(cx.listener(|this, paths: &ExternalPaths, window, cx| {
-                this.attach(&[ClipboardEntry::ExternalPaths(paths.clone())], window, cx);
+                this.attach(None, &[ClipboardEntry::ExternalPaths(paths.clone())], window, cx);
             }))
             .when(!self.images.is_empty(), |el| el.child(AttachmentGroup::new("note-images").children(attached)))
-            .child(Textarea::new(&self.new).cursor_text().on_paste(move |item, window, cx| this.update(cx, |this, cx| this.attach(item.entries(), window, cx)).unwrap_or(false)));
+            .child(Textarea::new(&self.new).cursor_text().on_paste(move |item, window, cx| this.update(cx, |this, cx| this.attach(None, item.entries(), window, cx)).unwrap_or(false)));
         // The list's top padding leaves room for the focus outline of the first card.
         root.child(input).child(div().flex_1().min_h_0().child(list))
     }

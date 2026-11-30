@@ -1692,6 +1692,14 @@ mod tests {
         act(cx, handle, |window, cx| window.press("enter", cx));
         assert_eq!(pulpo_server::chats::notes(1).unwrap().len(), 1, "saving its empty text keeps an image note");
         assert_eq!(act(cx, handle, |window, _| window.find("note-1").label().map(str::to_string)), Some("1 image".into()));
+        act(cx, handle, |window, cx| window.click("note-1", cx));
+        act(cx, handle, |window, cx| window.press("cmd-v", cx));
+        act(cx, handle, |window, cx| window.press("escape", cx));
+        assert_eq!(pulpo_server::chats::notes(1).unwrap()[0].images.len(), 1, "escape takes back the images pasted while editing");
+        act(cx, handle, |window, cx| window.click("note-1", cx));
+        act(cx, handle, |window, cx| window.press("cmd-v", cx));
+        act(cx, handle, |window, cx| window.press("enter", cx));
+        assert_eq!(pulpo_server::chats::notes(1).unwrap()[0].images.len(), 2, "an edited note takes pasted images");
         act(cx, handle, |window, cx| {
             window.hover("note-1", cx);
             window.click("prompt-note-1", cx);
@@ -1699,7 +1707,7 @@ mod tests {
         act(cx, handle, |window, cx| window.input("look", cx));
         act(cx, handle, |window, cx| window.press("enter", cx));
         let prompts: Vec<_> = sent.lock().unwrap().iter().filter_map(|m| if let ToServer::Prompt { text, images, .. } = m { Some((text.clone(), images.clone())) } else { None }).collect();
-        assert_eq!(prompts, [("look".to_string(), vec![image])]);
+        assert_eq!(prompts, [("look".to_string(), vec![image.clone(), image])]);
     }
 
     fn edit_a_file(cx: &mut TestAppContext) -> (gpui_kit::AnyWindowHandle, Entity<Shell>) {
