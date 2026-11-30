@@ -50,7 +50,7 @@ fn main() -> ExitCode {
 
 struct Assets;
 
-icon_assets!(Icons, [Brain, Circle, CircleDot, CornerDownLeft, FileDiff, GitBranch, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Github, ListTree, Maximize, MessageSquare, Minimize, NotebookPen, PanelLeftClose, PanelLeftOpen, Pencil, RotateCcw, Wrench]);
+icon_assets!(Icons, [Brain, Circle, CircleDot, CornerDownLeft, FileDiff, GitBranch, GitBranchPlus, GitMerge, GitPullRequest, GitPullRequestClosed, GitPullRequestDraft, Github, ListTree, Maximize, MessageSquare, Minimize, NotebookPen, PanelLeftClose, PanelLeftOpen, Pencil, RotateCcw, Wrench]);
 
 impl AssetSource for Assets {
     fn load(&self, path: &str) -> gpui_kit::Result<Option<Cow<'static, [u8]>>> {
@@ -118,4 +118,19 @@ fn on_notification_click(model: Entity<Model>, handle: AnyWindowHandle, cx: &mut
         cx.activate(true);
         handle.update(cx, |_, window, _| window.activate_window()).ok();
     });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn every_icon_the_app_names_is_bundled() {
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");
+        let code: String = std::fs::read_dir(src).unwrap().map(|f| std::fs::read_to_string(f.unwrap().path()).unwrap_or_default()).collect();
+        let used: Vec<&str> = code.split("LucideIcon::").skip(1).filter_map(|rest| rest.split(|c: char| !c.is_alphanumeric()).next()).collect();
+        for icon in gpui_kit::assets::IconName::ALL.iter().filter(|icon| used.contains(&format!("{icon:?}").as_str())) {
+            assert!(matches!(Assets.load(&icon.path()), Ok(Some(_))), "{icon:?} isn't bundled: add it to icon_assets!");
+        }
+    }
 }
