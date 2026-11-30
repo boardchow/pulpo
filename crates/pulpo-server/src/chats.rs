@@ -485,7 +485,8 @@ impl Chats {
             | ToServer::NewSession { workspace }
             | ToServer::ChatSeen { workspace }
             | ToServer::RetryChat { workspace }
-            | ToServer::Unqueue { workspace, .. } => *workspace,
+            | ToServer::Unqueue { workspace, .. }
+            | ToServer::SendNow { workspace, .. } => *workspace,
             _ => return Ok(None),
         };
         let Some(slot) = self.slots.iter_mut().find(|s| s.ws.id == workspace) else { return Ok(None) };
@@ -505,6 +506,14 @@ impl Chats {
                     && edit
                 {
                     return Ok(Some(ToClient::Unqueued { workspace, text, files, images }));
+                }
+            }
+            ToServer::SendNow { id, .. } => {
+                if let Some(pending) = slot.queue.iter().position(|p| p.id == id).and_then(|i| slot.queue.remove(i)) {
+                    slot.queue.push_front(pending);
+                    if slot.turn {
+                        send(Command::Cancel);
+                    }
                 }
             }
             ToServer::Cancel { .. } => _ = send(Command::Cancel),

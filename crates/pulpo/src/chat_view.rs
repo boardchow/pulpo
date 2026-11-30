@@ -360,12 +360,12 @@ fn bubble(cx: &App) -> Div {
 fn queued(model: &Entity<Model>, workspace: u64, queued: &Queued, cx: &App) -> impl IntoElement {
     let (id, muted, group) = (queued.id, cx.theme().muted_foreground, SharedString::from(format!("queued-{}", queued.id)));
     let caption = caption(queued.files.len(), queued.images as usize);
-    let button = |name: &str, icon: Icon, tooltip: &'static str, edit: bool| {
+    let button = |name: &str, icon: Icon, tooltip: &'static str, message: ToServer| {
         let model = model.clone();
         theme::icon_button(SharedString::from(format!("{name}-queued-{id}")), icon.text_color(muted))
             .size_4()
             .tooltip(tooltip)
-            .on_click(move |_, _, cx| model.read(cx).send(&ToServer::Unqueue { workspace, id, edit }))
+            .on_click(move |_, _, cx| model.read(cx).send(&message))
     };
     v_flex()
         .id(group.clone())
@@ -380,7 +380,15 @@ fn queued(model: &Entity<Model>, workspace: u64, queued: &Queued, cx: &App) -> i
                 .gap_2()
                 .text_size(px(11.))
                 .text_color(muted)
-                .child(h_flex().gap_1().opacity(0.4).group_hover(group, |style| style.opacity(1.)).child(button("edit", Icon::new(LucideIcon::Pencil), "Edit", true)).child(button("remove", Icon::new(IconName::Close), "Remove", false)))
+                .child(
+                    h_flex()
+                        .gap_1()
+                        .opacity(0.4)
+                        .group_hover(group, |style| style.opacity(1.))
+                        .child(button("send", Icon::new(IconName::ArrowUp), "Send now", ToServer::SendNow { workspace, id }))
+                        .child(button("edit", Icon::new(LucideIcon::Pencil), "Edit", ToServer::Unqueue { workspace, id, edit: true }))
+                        .child(button("remove", Icon::new(IconName::Close), "Remove", ToServer::Unqueue { workspace, id, edit: false })),
+                )
                 .child(caption),
         )
 }
@@ -781,12 +789,13 @@ mod tests {
             window.render_frame(cx);
             assert_eq!((window.find("queued-4").label(), window.find("queued-5").label()), (Some("Queued · 2 files, 1 image"), Some("Queued")));
             assert_eq!(window.find("working").label(), Some("Working · 1s"));
+            window.click("send-queued-4", cx);
             window.click("edit-queued-4", cx);
             window.click("remove-queued-5", cx);
         })
         .unwrap();
         let sent = sent.lock().unwrap();
-        assert!(sent.contains(&ToServer::Unqueue { workspace: 1, id: 4, edit: true }) && sent.contains(&ToServer::Unqueue { workspace: 1, id: 5, edit: false }), "{sent:?}");
+        assert!(sent.contains(&ToServer::Unqueue { workspace: 1, id: 4, edit: true }) && sent.contains(&ToServer::Unqueue { workspace: 1, id: 5, edit: false }) && sent.contains(&ToServer::SendNow { workspace: 1, id: 4 }), "{sent:?}");
     }
 
     #[gpui_kit::test]

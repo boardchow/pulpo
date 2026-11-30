@@ -441,6 +441,22 @@ fn a_removed_prompt_is_never_sent_nor_recorded() {
 }
 
 #[test]
+fn a_prompt_sent_now_cancels_the_turn_and_goes_first() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    s.prompt(ws, "wait");
+    s.prompt(ws, "second");
+    s.prompt(ws, "third");
+    let id = s.chat(ws, |c| c.queue.len() == 2).queue[1].id;
+    s.conn.send(&ToServer::SendNow { workspace: ws, id });
+    s.chat(ws, |c| c.queue.is_empty() && c.status == ChatStatus::ToRead);
+    let echo = |text: &str| [user(text), Item::Agent { markdown: format!("echo: {text}") }, Item::Ended { stop_reason: Some(acp::StopReason::EndTurn), error: None }];
+    let mut expected = vec![user("wait"), Item::Ended { stop_reason: Some(acp::StopReason::Cancelled), error: None }];
+    expected.extend(echo("third").into_iter().chain(echo("second")));
+    assert_eq!(Transcript::from_entries(&s.show(ws)).items, expected);
+}
+
+#[test]
 fn a_prompt_taken_back_to_edit_returns_whole_and_only_once() {
     let (mut s, ws) = served();
     s.chat(ws, quiet);

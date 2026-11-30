@@ -25,7 +25,7 @@ A shell code block in a reply has a **Run in terminal** button. It runs the comm
 
 ## Steer it
 
-A message you send while the agent works is marked "Queued" and goes once the agent is done. Hover it to **Edit** or **Remove** it. To stop the agent's turn, click **Stop** or press :k[esc].
+A message you send while the agent works is marked "Queued" and goes once the agent is done. Hover it to **Send now** (this stops the agent's turn), **Edit** or **Remove** it. To stop the agent's turn, click **Stop** or press :k[esc].
 
 When the agent offers them, the composer's footer has pickers for its model, effort and mode, and a ring that shows how full its context is. "2 in background" lists the tasks the agent runs in the background.
 

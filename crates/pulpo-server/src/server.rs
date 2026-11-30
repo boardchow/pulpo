@@ -586,7 +586,8 @@ impl Server {
             | ToServer::NewSession { .. }
             | ToServer::ChatSeen { .. }
             | ToServer::RetryChat { .. }
-            | ToServer::Unqueue { .. }) => match self.chats.request(request) {
+            | ToServer::Unqueue { .. }
+            | ToServer::SendNow { .. }) => match self.chats.request(request) {
                 Ok(Some(reply)) => self.send(client, &reply),
                 Ok(None) => {}
                 Err(e) => self.send(client, &ToClient::Error { message: format!("{e:#}") }),
@@ -687,6 +688,7 @@ impl Server {
             | ToServer::ChatSeen { .. }
             | ToServer::RetryChat { .. }
             | ToServer::Unqueue { .. }
+            | ToServer::SendNow { .. }
             | ToServer::Comments { .. }
             | ToServer::WatchPull { .. } => {}
         }

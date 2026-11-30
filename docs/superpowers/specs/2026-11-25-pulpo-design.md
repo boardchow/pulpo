@@ -329,8 +329,9 @@ build) starts a chat only when its app first shows it, and its chats don't keep 
   agent got busy: "12s · Working", or "12s · Waiting for you" while a permission waits.
 - Messages sent while a turn runs are queued and sent when it ends. *(My call.)* Like Claude's, a queued message
   shows above the composer, captioned "Queued", and joins the transcript only once it is sent. Hovering it shows
-  Edit, which takes it back into the composer with its chips, and Remove. If the agent stops first, the queued
-  messages are added to the transcript with a "Not sent" note so they can be sent again.
+  Send now, which stops the turn and sends it next, Edit, which takes it back into the composer with its chips,
+  and Remove. If the agent stops first, the queued messages are added to the transcript with a "Not sent" note so
+  they can be sent again.
 
 ### The screen
 

@@ -49,6 +49,8 @@ pub enum ToServer {
     RetryChat { workspace: u64 },
     /// With `edit`, the prompt comes back as `Unqueued` to this app alone.
     Unqueue { workspace: u64, id: u64, edit: bool },
+    /// Moves a queued prompt to the front and cancels the turn, so it goes next.
+    SendNow { workspace: u64, id: u64 },
     /// Replaces the workspace's comments; an empty list removes them.
     Comments { workspace: u64, list: Vec<Comment> },
     WatchPull { workspace: u64, on: bool },
