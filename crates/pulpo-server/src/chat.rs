@@ -23,6 +23,7 @@ use crate::{acp, server};
 
 pub enum Command {
     Prompt(Vec<acp::ContentBlock>),
+    Steer { id: u64, prompt: Vec<acp::ContentBlock> },
     Cancel,
     Answer { request: u64, option: Option<String> },
     SetMode(String),
@@ -40,7 +41,8 @@ pub enum Start {
 
 #[derive(Debug)]
 pub enum ChatEvent {
-    Ready { session: String, read_only: bool, modes: Option<acp::SessionModeState>, options: Vec<acp::SessionConfigOption> },
+    Ready { session: String, read_only: bool, modes: Option<acp::SessionModeState>, options: Vec<acp::SessionConfigOption>, can_steer: bool },
+    Steered { id: u64, injected: bool },
     Entry(Entry),
     Info(acp::SessionUpdate),
     Task { id: String, description: Option<String>, running: bool },
@@ -77,6 +79,8 @@ enum End {
 }
 
 static REQUESTS: AtomicU64 = AtomicU64::new(1);
+/// Claude's adapter's extension: a message for the running turn, which goes on with it.
+const STEER: &str = "_session/steering";
 
 impl Chat {
     pub fn spawn(
@@ -278,6 +282,22 @@ async fn run(
             Step::Command(Some(Command::Prompt(prompt))) => {
                 turn = Some(cx.send_request(acp::PromptRequest::new(session.clone(), prompt)).block_task().boxed());
             }
+            Step::Command(Some(Command::Steer { id, prompt })) => {
+                let params = serde_json::json!({ "sessionId": session, "prompt": prompt, "_meta": { "steering": { "idleBehavior": "promptRequired" } } });
+                let (sent, emit) = (UntypedMessage::new(STEER, params).map(|message| cx.send_request(message)), emit.clone());
+                let _ = cx.spawn(async move {
+                    let reply = match sent {
+                        Ok(sent) => sent.block_task().await,
+                        Err(e) => Err(e),
+                    };
+                    let injected = reply.as_ref().is_ok_and(|reply| reply["outcome"] == "injected");
+                    if let Err(e) = reply {
+                        eprintln!("the agent refused a steer: {e}");
+                    }
+                    emit(ChatEvent::Steered { id, injected });
+                    Ok(())
+                });
+            }
             Step::Command(Some(Command::Cancel)) => {
                 let _ = cx.send_notification(acp::CancelNotification::new(session.clone()));
                 drop_waiting(waiting, emit);
@@ -330,7 +350,9 @@ async fn open(
         // Claude's adapter reports background work only to a client that declares JetBrains' asyncTasks, and a subagent's end only with nativeSubagentSessions.
         let air = serde_json::json!({"jetbrains": {"air": {"version": 1, "capabilities": ["asyncTasks", "nativeSubagentSessions"]}}});
         let initialize = acp::InitializeRequest::new(ProtocolVersion::V1).client_capabilities(acp::ClientCapabilities::new().meta(air.as_object().cloned()));
-        let caps = cx.send_request(initialize).block_task().await?.agent_capabilities;
+        let initialized = cx.send_request(initialize).block_task().await?;
+        let can_steer = initialized.meta.as_ref().and_then(|meta| meta.get("steering")).is_some_and(|steering| steering["supported"] == true);
+        let caps = initialized.agent_capabilities;
         let (session, read_only, modes, options) = match restore {
             None => {
                 let new = cx.send_request(acp::NewSessionRequest::new(cwd)).block_task().await?;
@@ -349,7 +371,7 @@ async fn open(
             }
             Some((id, _)) => (id, true, None, None),
         };
-        emit(ChatEvent::Ready { session: session.clone(), read_only, modes, options: options.unwrap_or_default() });
+        emit(ChatEvent::Ready { session: session.clone(), read_only, modes, options: options.unwrap_or_default(), can_steer });
         Ok(Some(session))
     };
     let stopped = async {

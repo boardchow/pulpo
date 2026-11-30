@@ -45,6 +45,8 @@ pub struct SavedChat {
     pub usage: Option<acp::UsageUpdate>,
     #[serde(default)]
     pub tasks: Vec<(String, String)>,
+    #[serde(default)]
+    pub can_steer: bool,
 }
 
 struct Pending {
@@ -52,6 +54,10 @@ struct Pending {
     text: String,
     images: Vec<Image>,
     files: Vec<PathBuf>,
+    /// Already in the transcript, from a steer.
+    recorded: bool,
+    /// The agent's reply to its steer is still due.
+    steering: bool,
 }
 
 struct Slot {
@@ -66,6 +72,7 @@ struct Slot {
     held: bool,
     ready: bool,
     read_only: bool,
+    can_steer: bool,
     turn: bool,
     waiting: Vec<u64>,
     // shortcut: the queue is in memory, a server crash loses it, persist it if that shows.
@@ -187,6 +194,7 @@ impl Slot {
             held: false,
             ready: false,
             read_only: false,
+            can_steer: false,
             turn: false,
             waiting: Vec::new(),
             queue: VecDeque::new(),
@@ -239,21 +247,46 @@ impl Slot {
     }
 
     fn next(&mut self) {
-        if self.chat.is_none() || !self.ready || self.turn {
+        if self.chat.is_none() || !self.ready || self.turn || self.queue.front().is_some_and(|p| p.steering) {
             return;
         }
-        let Some(Pending { text, images, files, .. }) = self.queue.pop_front() else { return };
+        let Some(pending) = self.queue.pop_front() else { return };
+        let prompt = self.prompt(&pending);
+        if !pending.recorded {
+            let Pending { text, images, files, .. } = pending;
+            self.record(Entry::Prompt { text, images, files });
+        }
+        if let Some(chat) = &self.chat {
+            chat.send(Command::Prompt(prompt));
+        }
+        self.turn = true;
+    }
+
+    fn prompt(&self, Pending { text, images, files, .. }: &Pending) -> Vec<acp::ContentBlock> {
         let mut prompt = vec![acp::ContentBlock::from(text.clone())];
         prompt.extend(images.iter().map(|i| acp::ContentBlock::Image(acp::ImageContent::new(i.data.clone(), i.mime.clone()))));
         prompt.extend(files.iter().map(|f| {
             let name = f.file_name().unwrap_or_default().to_string_lossy();
             acp::ContentBlock::ResourceLink(acp::ResourceLink::new(name, file_uri(&self.ws.root.join(f))))
         }));
-        self.record(Entry::Prompt { text, images, files });
-        if let Some(chat) = &self.chat {
-            chat.send(Command::Prompt(prompt));
+        prompt
+    }
+
+    fn send_now(&mut self, i: usize, steer: bool) {
+        let Some(mut pending) = self.queue.remove(i) else { return };
+        if self.turn {
+            let command = if steer && self.can_steer {
+                self.record(Entry::Prompt { text: pending.text.clone(), images: pending.images.clone(), files: pending.files.clone() });
+                (pending.recorded, pending.steering) = (true, true);
+                Command::Steer { id: pending.id, prompt: self.prompt(&pending) }
+            } else {
+                Command::Cancel
+            };
+            if let Some(chat) = &self.chat {
+                chat.send(command);
+            }
         }
-        self.turn = true;
+        self.queue.push_front(pending);
     }
 
     fn stop(&mut self) {
@@ -315,8 +348,8 @@ impl Chats {
                 session: s.session.clone(),
                 read_only: s.read_only,
                 error: s.error.clone(),
-                queued: s.queue.len() as u32,
-                queue: s.queue.iter().map(|p| Queued { id: p.id, text: p.text.clone(), files: p.files.clone(), images: p.images.len() as u32 }).collect(),
+                queued: s.queue.iter().filter(|p| !p.recorded).count() as u32,
+                queue: s.queue.iter().filter(|p| !p.recorded).map(|p| Queued { id: p.id, text: p.text.clone(), files: p.files.clone(), images: p.images.len() as u32 }).collect(),
                 commands: s.commands.clone(),
                 modes: s.modes.clone(),
                 options: s.options.clone(),
@@ -380,6 +413,7 @@ impl Chats {
                 unread: slot.unread,
                 usage: slot.usage.clone(),
                 tasks: slot.tasks.clone(),
+                can_steer: slot.can_steer,
             });
         }
         saved
@@ -402,6 +436,7 @@ impl Chats {
         let mut slot = Slot::new(ws.clone(), saved.agent, Some(saved.session));
         slot.found = agents::find(&slot.agent).ok();
         (slot.chat, slot.ready, slot.modes, slot.options, slot.commands, slot.unread, slot.usage, slot.tasks) = (Some(chat), true, saved.modes, saved.options, saved.commands, saved.unread, saved.usage, saved.tasks);
+        slot.can_steer = saved.can_steer;
         self.slots.push(slot);
     }
 
@@ -495,25 +530,22 @@ impl Chats {
             ToServer::Prompt { .. } if slot.read_only => bail!("This session can't be continued here: continue in a new session."),
             ToServer::Prompt { text, images, files, .. } => {
                 slot.last_id += 1;
-                slot.queue.push_back(Pending { id: slot.last_id, text, images, files });
+                slot.queue.push_back(Pending { id: slot.last_id, text, images, files, recorded: false, steering: false });
                 slot.next();
                 if slot.chat.is_none() {
                     slot.drop_queue();
                 }
             }
             ToServer::Unqueue { id, edit, .. } => {
-                if let Some(Pending { text, images, files, .. }) = slot.queue.iter().position(|p| p.id == id).and_then(|i| slot.queue.remove(i))
+                if let Some(Pending { text, images, files, .. }) = slot.queue.iter().position(|p| p.id == id && !p.recorded).and_then(|i| slot.queue.remove(i))
                     && edit
                 {
                     return Ok(Some(ToClient::Unqueued { workspace, text, files, images }));
                 }
             }
             ToServer::SendNow { id, .. } => {
-                if let Some(pending) = slot.queue.iter().position(|p| p.id == id).and_then(|i| slot.queue.remove(i)) {
-                    slot.queue.push_front(pending);
-                    if slot.turn {
-                        send(Command::Cancel);
-                    }
+                if let Some(i) = slot.queue.iter().position(|p| p.id == id && !p.recorded) {
+                    slot.send_now(i, true);
                 }
             }
             ToServer::Cancel { .. } => _ = send(Command::Cancel),
@@ -544,13 +576,24 @@ impl Chats {
         let Some(i) = self.slots.iter().position(|s| s.ws.id == workspace) else { return };
         let slot = &mut self.slots[i];
         match event {
-            ChatEvent::Ready { session, read_only, modes, options } => {
+            ChatEvent::Ready { session, read_only, modes, options, can_steer } => {
+                slot.can_steer = can_steer;
                 if slot.session.as_ref().is_some_and(|s| *s != session) {
                     slot.record(Entry::Started { agent: slot.agent.clone(), session: session.clone() });
                 }
                 save(workspace, &slot.agent, Some(&session));
                 (slot.session, slot.read_only, slot.modes, slot.options) = (Some(session), read_only, modes, options);
                 (slot.ready, slot.fresh) = (true, false);
+                slot.next();
+            }
+            ChatEvent::Steered { id, injected } => {
+                let Some(i) = slot.queue.iter().position(|p| p.id == id) else { return };
+                slot.queue[i].steering = false;
+                if injected {
+                    slot.queue.remove(i);
+                } else {
+                    slot.send_now(i, false);
+                }
                 slot.next();
             }
             ChatEvent::Info(acp::SessionUpdate::AvailableCommandsUpdate(update)) => slot.commands = update.available_commands,
@@ -602,6 +645,8 @@ impl Chats {
                     slot.record(Entry::Ended { stop_reason: None, error: error.clone() });
                 }
                 slot.error = error;
+                // Whether the agent took a steer is lost with it: treat it as unsent.
+                slot.queue.iter_mut().for_each(|p| (p.recorded, p.steering) = (false, false));
                 let restart = !held && stopped && (slot.fresh || held_stop);
                 if !restart {
                     slot.drop_queue();

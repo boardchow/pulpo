@@ -441,8 +441,65 @@ fn a_removed_prompt_is_never_sent_nor_recorded() {
 }
 
 #[test]
+fn a_prompt_sent_now_joins_the_running_turn() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    s.prompt(ws, "wait");
+    s.prompt(ws, "second");
+    s.prompt(ws, "third");
+    let id = s.chat(ws, |c| c.queue.len() == 2).queue[1].id;
+    s.conn.send(&ToServer::SendNow { workspace: ws, id });
+    s.chat(ws, |c| c.queue.is_empty() && c.status == ChatStatus::ToRead);
+    let ended = || Item::Ended { stop_reason: Some(acp::StopReason::EndTurn), error: None };
+    assert_eq!(
+        Transcript::from_entries(&s.show(ws)).items,
+        [user("wait"), user("third"), Item::Agent { markdown: "steered: third".into() }, ended(), user("second"), Item::Agent { markdown: "echo: second".into() }, ended()]
+    );
+}
+
+#[test]
+fn a_prompt_the_turn_refuses_stops_it_and_goes_next_once() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    s.prompt(ws, "wait");
+    s.prompt(ws, "refuse");
+    let id = s.chat(ws, |c| c.queue.len() == 1).queue[0].id;
+    s.conn.send(&ToServer::SendNow { workspace: ws, id });
+    s.chat(ws, |c| c.queue.is_empty() && c.status == ChatStatus::ToRead);
+    assert_eq!(
+        Transcript::from_entries(&s.show(ws)).items,
+        [
+            user("wait"),
+            user("refuse"),
+            Item::Ended { stop_reason: Some(acp::StopReason::Cancelled), error: None },
+            Item::Agent { markdown: "echo: refuse".into() },
+            Item::Ended { stop_reason: Some(acp::StopReason::EndTurn), error: None }
+        ]
+    );
+}
+
+#[test]
+fn a_prompt_sent_now_as_the_turn_ends_goes_next_without_cancelling_another() {
+    let (mut s, ws) = served();
+    s.chat(ws, quiet);
+    s.prompt(ws, "wait");
+    s.prompt(ws, "late");
+    s.prompt(ws, "second");
+    let id = s.chat(ws, |c| c.queue.len() == 2).queue[0].id;
+    s.conn.send(&ToServer::SendNow { workspace: ws, id });
+    s.chat(ws, |c| c.queue.is_empty() && c.status == ChatStatus::ToRead);
+    let ended = || Item::Ended { stop_reason: Some(acp::StopReason::EndTurn), error: None };
+    assert_eq!(
+        Transcript::from_entries(&s.show(ws)).items,
+        [user("wait"), user("late"), ended(), Item::Agent { markdown: "echo: late".into() }, ended(), user("second"), Item::Agent { markdown: "echo: second".into() }, ended()]
+    );
+}
+
+#[test]
 fn a_prompt_sent_now_cancels_the_turn_and_goes_first() {
     let (mut s, ws) = served();
+    common::agents_toml(&s.state, &[("FAKE_AGENT_NO_STEER", "1")]);
+    s.restart();
     s.chat(ws, quiet);
     s.prompt(ws, "wait");
     s.prompt(ws, "second");

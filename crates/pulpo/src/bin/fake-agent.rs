@@ -72,7 +72,8 @@ fn main() {
                 subagents = air.is_some_and(|c| c.contains(&json!("nativeSubagentSessions")));
                 respond(id, json!({
                     "protocolVersion": 1,
-                    "agentCapabilities": { "loadSession": std::env::var_os("FAKE_AGENT_NO_LOAD").is_none() }
+                    "agentCapabilities": { "loadSession": std::env::var_os("FAKE_AGENT_NO_LOAD").is_none() },
+                    "_meta": { "steering": { "supported": std::env::var_os("FAKE_AGENT_NO_STEER").is_none() } }
                 }));
             }
             "session/new" => {
@@ -98,6 +99,23 @@ fn main() {
                 respond(id, json!({ "configOptions": options }));
                 update(session, json!({ "sessionUpdate": "config_option_update", "configOptions": options }));
             }
+            "_session/steering" => match turn.take() {
+                Some((prompt, _)) if params["prompt"][0]["text"] == "late" => {
+                    respond(&prompt, json!({ "stopReason": "end_turn" }));
+                    respond(id, json!({ "outcome": "promptRequired" }));
+                }
+                Some(running) if params["prompt"][0]["text"] == "refuse" => {
+                    turn = Some(running);
+                    respond(id, json!({ "outcome": "promptRequired" }));
+                }
+                Some((prompt, session)) => {
+                    respond(id, json!({ "outcome": "injected" }));
+                    say(&session, "steered: ");
+                    say(&session, params["prompt"][0]["text"].as_str().unwrap_or(""));
+                    respond(&prompt, json!({ "stopReason": "end_turn" }));
+                }
+                None => respond(id, json!({ "outcome": "promptRequired" })),
+            },
             "session/cancel" => {
                 if let Some((prompt, _)) = turn.take() {
                     respond(&prompt, json!({ "stopReason": "cancelled" }));
