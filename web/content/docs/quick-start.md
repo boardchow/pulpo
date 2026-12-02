@@ -18,7 +18,7 @@ You need Pulpo [installed](/docs/installation), and a git repository with at lea
 
 5. **Make a second workspace.** Click **New workspace** at the top of the sidebar (:k[⌘N]), and repeat steps 2 to 4 with the name `update-readme` and another task. Two agents now work on two branches, each in its own folder.
 
-6. **Switch between them.** Click a workspace in the sidebar, or press :k[⌘1] or :k[⌘2]. Hold :k[⌘] to see which number goes where: a workspace whose agent needs you moves to the top of its project, so the numbers can change.
+6. **Switch between them.** Click a workspace in the sidebar, or press :k[⌘1] or :k[⌘2]. Hold :k[⌘] to see which number goes where: a workspace whose agent needs you moves to the top of its project, and its project to the top, so the numbers can change.
 
 7. **See who needs you.** When an agent asks for a permission or finishes, a pink dot shows by its workspace. If Pulpo isn't the active window, a notification says so too. Click the workspace: the chat shows the question or the answer, and the dot goes away once you've read or answered it.
 

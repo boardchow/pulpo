@@ -53,8 +53,9 @@ pub struct Model {
     /// Read from disk the first time a workspace's notes are asked for.
     pub notes: HashMap<u64, Vec<Note>>,
     pub chats: Vec<ChatInfo>,
-    /// Workspaces whose agent waits for the user, the latest to start waiting first.
+    /// Workspaces whose agent waited for the user, the latest to start waiting first.
     pub attention: Vec<u64>,
+    pub waiting: Vec<u64>,
     pub transcript: Option<(u64, Transcript)>,
     pub skipped: usize,
     /// None until this connection asks for a chat; Some(None) asks for none.
@@ -144,6 +145,7 @@ impl Model {
                 self.comments.retain(|id, _| self.workspaces.iter().any(|w| w.id == *id));
                 self.notes.retain(|id, _| self.workspaces.iter().any(|w| w.id == *id));
                 self.tabs.retain(|id, _| self.workspaces.iter().any(|w| w.id == *id));
+                self.attention.retain(|id| self.workspaces.iter().any(|w| w.id == *id));
                 if self.current().is_none() {
                     self.current = self.workspaces.first().map(|w| w.id);
                 }
@@ -256,21 +258,23 @@ impl Model {
                 None => groups.push((ws.repo.clone(), vec![ws])),
             }
         }
-        groups.sort_by_cached_key(|(repo, _)| (crate::sidebar::repo_name(repo).to_lowercase(), repo.clone()));
+        let rank = |w: &Workspace| self.attention.iter().position(|a| *a == w.id).unwrap_or(usize::MAX);
         for (_, list) in &mut groups {
-            list.sort_by_key(|w| (self.attention.iter().position(|a| *a == w.id).unwrap_or(usize::MAX), std::cmp::Reverse(w.id)));
+            list.sort_by_key(|w| (rank(w), std::cmp::Reverse(w.id)));
         }
+        groups.sort_by_cached_key(|(repo, list)| (rank(list[0]), crate::sidebar::repo_name(repo).to_lowercase(), repo.clone()));
         groups
     }
 
     fn track_attention(&mut self) {
         let waiting: Vec<u64> = self.chats.iter().filter(|c| matches!(c.status, ChatStatus::Waiting | ChatStatus::ToRead)).map(|c| c.workspace).collect();
-        self.attention.retain(|id| waiting.contains(id));
-        for id in waiting {
-            if !self.attention.contains(&id) {
+        for &id in &waiting {
+            if !self.waiting.contains(&id) {
+                self.attention.retain(|a| *a != id);
                 self.attention.insert(0, id);
             }
         }
+        self.waiting = waiting;
     }
 
     fn notify(&mut self, workspace: u64, body: String, active: bool, cx: &App) {
@@ -392,17 +396,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn a_workspace_that_starts_waiting_goes_to_the_top_of_its_project() {
+    fn a_workspace_that_starts_waiting_goes_and_stays_on_top() {
         let chat = |workspace, status| ChatInfo { status, ..chat(workspace) };
-        let mut m = Model { workspaces: (1..=4).map(|id| ws(id, "/a")).collect(), ..Default::default() };
+        let mut m = Model { workspaces: vec![ws(1, "/a"), ws(2, "/a"), ws(3, "/a"), ws(4, "/a"), ws(5, "/b")], ..Default::default() };
         let order = |m: &mut Model, chats| {
             m.chats = chats;
             m.track_attention();
-            m.groups()[0].1.iter().map(|w| w.id).collect::<Vec<_>>()
+            m.groups().into_iter().flat_map(|(_, list)| list.into_iter().map(|w| w.id)).collect::<Vec<_>>()
         };
-        assert_eq!(order(&mut m, vec![chat(2, ChatStatus::Waiting)]), vec![2, 4, 3, 1]);
-        assert_eq!(order(&mut m, vec![chat(2, ChatStatus::ToRead), chat(3, ChatStatus::Waiting)]), vec![3, 2, 4, 1]);
-        assert_eq!(order(&mut m, vec![chat(2, ChatStatus::Quiet), chat(3, ChatStatus::Waiting)]), vec![3, 4, 2, 1]);
+        assert_eq!(order(&mut m, vec![chat(2, ChatStatus::Waiting)]), vec![2, 4, 3, 1, 5]);
+        assert_eq!(order(&mut m, vec![chat(2, ChatStatus::ToRead), chat(3, ChatStatus::Waiting)]), vec![3, 2, 4, 1, 5]);
+        assert_eq!(order(&mut m, vec![chat(2, ChatStatus::Quiet), chat(3, ChatStatus::Waiting)]), vec![3, 2, 4, 1, 5]);
+        assert_eq!(order(&mut m, vec![chat(5, ChatStatus::ToRead)]), vec![5, 3, 2, 4, 1]);
+        assert_eq!(order(&mut m, vec![chat(2, ChatStatus::Waiting)]), vec![2, 3, 4, 1, 5]);
     }
 
     #[gpui_kit::test]
@@ -471,13 +477,13 @@ pub(crate) mod tests {
     #[gpui_kit::test]
     fn keeps_the_current_workspace_across_updates_and_falls_back(cx: &mut TestAppContext) {
         let comments = HashMap::from([(1, vec![]), (2, vec![])]);
-        let model = cx.new(|_| Model { workspaces: vec![ws(1, "/a"), ws(2, "/a")], current: Some(2), link: None, connected: true, upgraded: false, pending: None, comments, ..Default::default() });
+        let model = cx.new(|_| Model { workspaces: vec![ws(1, "/a"), ws(2, "/a")], current: Some(2), link: None, connected: true, upgraded: false, pending: None, comments, attention: vec![2, 1], ..Default::default() });
         let cx = cx.add_empty_window();
         let apply = |cx: &mut VisualTestContext, list| cx.update(|window, cx| model.update(cx, |m, cx| m.apply(Event::Message(ToClient::Workspaces { list }), window, cx)));
         apply(cx, vec![ws(1, "/a"), ws(2, "/a"), ws(3, "/a")]);
         assert_eq!(model.read_with(cx, |m, _| m.current), Some(2));
         apply(cx, vec![ws(1, "/a")]);
-        assert_eq!(model.read_with(cx, |m, _| (m.current, m.comments.keys().copied().collect::<Vec<_>>())), (Some(1), vec![1]));
+        assert_eq!(model.read_with(cx, |m, _| (m.current, m.comments.keys().copied().collect::<Vec<_>>(), m.attention.clone())), (Some(1), vec![1], vec![1]));
     }
 
     #[gpui_kit::test]

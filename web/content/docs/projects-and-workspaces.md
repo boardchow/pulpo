@@ -42,9 +42,9 @@ Pulpo locks each worktree, so `git worktree prune` leaves it alone. Worktrees ma
 
 ## The sidebar
 
-The sidebar lists your workspaces in one group per project, sorted by name. Click a group's name to fold or unfold it.
+The sidebar lists your workspaces in one group per project. The project whose agent [needed you](/docs/agent-status) last comes first, then the others by name. Click a group's name to fold or unfold it.
 
-Inside a group, workspaces whose agent [needs you](/docs/agent-status) come first, then the others, newest first.
+Inside a group, workspaces whose agent needed you come first, the latest first, and keep their place after you read them. Then come the others, newest first.
 
 Each row shows the workspace's kind, its name, its [pull request](/docs/follow-a-pull-request) if it has one, and its agent's status. Right-click a row to:
 
