@@ -19,7 +19,9 @@ use gpui_kit::component::{ActiveTheme as _, Icon, IconName, WindowExt as _, h_fl
 use gpui_kit::prelude::FluentBuilder as _;
 use gpui_kit::{AnyElement, App, AppContext as _, Context, Entity, FocusHandle, Focusable, InteractiveElement as _, IntoElement, ParentElement as _, Render, Role, SharedString, ScrollHandle, ScrollStrategy, StatefulInteractiveElement as _, Styled as _, StyledText, Subscription, Task, TestSupportExt as _, WeakEntity, Window, canvas, div, px};
 
-use crate::changes_view::tree_items;
+use pulpo_server::changes::{self, Commit};
+
+use crate::changes_view::{blame_bar, blame_text, tree_items};
 use crate::files::{self, Entry, Search, Unopenable, MAX_HITS};
 use crate::keys::{FindInFile, OpenSelected, SaveFile, SelectNext, SelectPrevious};
 use crate::model::Model;
@@ -69,7 +71,12 @@ struct OpenFile {
     modified: bool,
     on_disk: Option<OnDisk>,
     reveal: Option<(usize, Range<usize>)>,
+    line: usize,
+    blame: Vec<Option<Commit>>,
+    /// The file's stamp and HEAD when `blame` was read.
+    blamed: Option<(Option<(SystemTime, u64)>, String)>,
     _change: Subscription,
+    _cursor: Subscription,
 }
 
 struct Opening {
@@ -242,8 +249,16 @@ impl FilesView {
                 cx.notify();
             }
         });
-        folder.open = Some(OpenFile { path: opening.path.clone(), state, saved: text, stamp: opening.stamp, modified: false, on_disk: None, reveal: opening.at.clone(), _change });
+        let _cursor = cx.observe(&state, move |this, state, cx| {
+            let line = state.read(cx).cursor_position().line as usize;
+            if let Some(open) = this.folders.get_mut(&id).and_then(|folder| folder.open.as_mut()).filter(|open| open.line != line) {
+                open.line = line;
+                cx.notify();
+            }
+        });
+        folder.open = Some(OpenFile { path: opening.path.clone(), state, saved: text, stamp: opening.stamp, modified: false, on_disk: None, reveal: opening.at.clone(), line: 0, blame: vec![], blamed: None, _change, _cursor });
         self.note = None;
+        self._poll = Some(self.poll(id, window, cx));
         cx.notify();
     }
 
@@ -295,6 +310,8 @@ impl FilesView {
             Ok(stamp) => {
                 open.modified = open.state.read(cx).value() != text.as_str();
                 (open.saved, open.stamp, open.on_disk) = (text, stamp, None);
+                open.blame.clear();
+                self._poll = Some(self.poll(id, window, cx));
                 if let Some(then) = then {
                     self.install(&then, window, cx);
                 }
@@ -351,25 +368,32 @@ impl FilesView {
         cx.spawn_in(window, async move |this, cx| {
             loop {
                 let Ok(Some((root, dirs, open))) = this.update(cx, |this, _| {
-                    this.folders.get(&id).map(|f| (f.root.clone(), f.expanded.iter().cloned().chain([String::new()]).collect::<BTreeSet<_>>(), f.open.as_ref().map(|open| (open.path.clone(), open.stamp, open.modified))))
+                    this.folders.get(&id).map(|f| (f.root.clone(), f.expanded.iter().cloned().chain([String::new()]).collect::<BTreeSet<_>>(), f.open.as_ref().map(|open| (open.path.clone(), open.stamp, open.modified, open.blamed.clone()))))
                 }) else {
                     break;
                 };
                 let (listed, disk) = cx
                     .background_spawn(async move {
                         let listed = dirs.into_iter().map(|dir| (files::list_dir(&root.join(&dir)).ok(), dir)).collect::<Vec<_>>();
-                        let disk = open.map(|(path, known, modified)| {
+                        let disk = open.map(|(path, known, modified, blamed)| {
                             let full = root.join(&path);
                             let now = stamp(&full);
                             let text = (now.is_some() && now != known && !modified).then(|| files::read(&full));
-                            (path, now, text)
+                            let key = (now, changes::head_sha(&root));
+                            let blame = (blamed.as_ref() != Some(&key)).then(|| (key, changes::blame(&root, None, &path)));
+                            (path, now, text, blame)
                         });
                         (listed, disk)
                     })
                     .await;
                 let applied = this.update_in(cx, |this, window, cx| {
                     this.apply(id, listed, cx);
-                    if let Some((path, now, text)) = disk {
+                    if let Some((path, now, text, blame)) = disk {
+                        let open = this.folders.get_mut(&id).and_then(|folder| folder.open.as_mut()).filter(|open| open.path == path);
+                        if let (Some((key, lines)), Some(open)) = (blame, open) {
+                            (open.blamed, open.blame) = (Some(key), lines);
+                            cx.notify();
+                        }
                         this.follow(id, path, now, text, window, cx);
                     }
                 });
@@ -942,6 +966,7 @@ impl FilesView {
                 .child(Button::new("files-keep").cursor_pointer().label("Keep").on_click(cx.listener(|this, _, _, cx| this.keep(cx))))
         });
         let editor = Editor::new(&open.state).bordered(false).h_full().cursor_text();
+        let blame = open.blame.get(open.line).filter(|_| !open.modified).map(|commit| blame_bar(blame_text(commit.as_ref()), cx));
         let view = cx.entity().downgrade();
         // A new editor has no layout to scroll by until it has drawn once.
         let reveal = canvas(
@@ -955,7 +980,7 @@ impl FilesView {
             },
             |_, _, _, _| {},
         );
-        v_flex().size_full().children(bar).child(div().id("files-editor").test_support().on_action(cx.listener(|this, _: &Escape, window, cx| this.back(window, cx))).flex_1().min_h_0().child(editor).child(reveal.absolute().size_0())).into_any_element()
+        v_flex().size_full().children(bar).child(div().id("files-editor").test_support().on_action(cx.listener(|this, _: &Escape, window, cx| this.back(window, cx))).flex_1().min_h_0().child(editor).child(reveal.absolute().size_0())).children(blame).into_any_element()
     }
 }
 
@@ -1339,6 +1364,27 @@ mod tests {
         save(cx, handle);
         assert_eq!(std::fs::read_to_string(root.join("a.txt")).unwrap(), "xone\n");
         assert!(label(cx, handle, "files-modified").is_none());
+    }
+
+    #[gpui_kit::test]
+    fn the_cursor_line_names_its_last_commit(cx: &mut TestAppContext) {
+        let root = root(&[("a.txt", "one\n")]);
+        let git = |args: &[&str]| assert!(std::process::Command::new("git").args(["-c", "user.email=t@t", "-c", "user.name=t"]).args(args).current_dir(&root).status().unwrap().success());
+        git(&["init", "-q"]);
+        git(&["add", "."]);
+        git(&["commit", "-qm", "first"]);
+        std::fs::write(root.join("a.txt"), "one\ntwo\n").unwrap();
+        let (handle, _, view) = open(cx, &[&root]);
+        click_row(cx, handle, "a.txt");
+        assert_eq!(label(cx, handle, "blame").as_deref(), Some("t, now \u{b7} first"), "at once");
+        let state = view.read_with(cx, |view, _| view.open_file().unwrap().state.clone());
+        act(cx, handle, |window, cx| state.update(cx, |state, cx| state.set_cursor_position(Position::new(1, 0), window, cx)));
+        assert_eq!(label(cx, handle, "blame").as_deref(), Some("Not committed yet"));
+        std::fs::write(root.join("a.txt"), "zero\none\ntwo\n").unwrap();
+        cx.executor().advance_clock(FILES_POLL);
+        assert_eq!(label(cx, handle, "blame").as_deref(), Some("t, now \u{b7} first"), "the reloaded file is blamed again");
+        type_text(cx, handle, "x");
+        assert_eq!(label(cx, handle, "blame"), None, "an edited file's lines may not match");
     }
 
     #[gpui_kit::test]

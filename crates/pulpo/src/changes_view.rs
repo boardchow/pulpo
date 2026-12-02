@@ -55,6 +55,11 @@ pub struct ChangesView {
     /// The commit the diff on screen is from, which lags `commit` until the next poll.
     diffed: Option<String>,
     branch: String,
+    base: String,
+    /// Each line's last commit for the diff on screen, by path and side (deleted or not).
+    blames: HashMap<(String, bool), Vec<Option<Commit>>>,
+    blaming: Option<(String, bool)>,
+    _blame: Option<Task<()>>,
     branch_files: usize,
     commits_open: bool,
     paused: bool,
@@ -92,7 +97,7 @@ impl ChangesView {
         .detach();
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |this, window, cx| window.focus(&this.state.focus_handle(cx), cx)).detach();
-        let mut this = Self { model, focus, patch: Arc::default(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, at_top: None, picked: false, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, diffed: None, branch: String::new(), branch_files: 0, commits_open: true, paused: false, _poll: None };
+        let mut this = Self { model, focus, patch: Arc::default(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, at_top: None, picked: false, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, diffed: None, branch: String::new(), base: String::new(), blames: HashMap::new(), blaming: None, _blame: None, branch_files: 0, commits_open: true, paused: false, _poll: None };
         this.watch(cx);
         this
     }
@@ -156,6 +161,7 @@ impl ChangesView {
         }
         self.root = root;
         (self.hovered, self.at_top, self.picked, self.commit, self.commits, self.branch, self.branch_files) = (None, None, false, None, vec![], String::new(), 0);
+        (self.blames, self.blaming, self._blame) = (HashMap::new(), None, None);
         self.show(String::new(), Ok(vec![]), cx);
         self.poll(cx);
     }
@@ -174,6 +180,36 @@ impl ChangesView {
         self.diffed == self.commit && self.commit.as_ref().is_none_or(|sha| self.commits.iter().any(|c| c.sha == *sha && !c.pushed))
     }
 
+    /// Who last changed the selected line, else the hovered one; read in the background the first time.
+    fn blame(&mut self, cx: &mut Context<Self>) -> Option<Option<Commit>> {
+        let line = self.state.read(cx).selected_lines().map(|lines| DiffLinePosition::new(lines.path().clone(), lines.end_side(), lines.end())).or(self.hovered.clone())?;
+        let key = (line.path().to_string(), line.side() == DiffSide::Original);
+        if let Some(lines) = self.blames.get(&key) {
+            return lines.get(line.line().checked_sub(1)?).cloned();
+        }
+        if self.blaming.as_ref() != Some(&key) {
+            let rev = match (&self.diffed, key.1) {
+                (None, false) => None,
+                (None, true) => Some(self.base.clone()),
+                (Some(sha), false) => Some(sha.clone()),
+                (Some(sha), true) => Some(format!("{sha}^")),
+            };
+            let (root, path, wanted) = (self.root.clone()?, key.0.clone(), key.clone());
+            self.blaming = Some(key);
+            self._blame = Some(cx.spawn(async move |this, cx| {
+                let lines = cx.background_spawn(async move { changes::blame(&root, rev.as_deref(), &path) }).await;
+                this.update(cx, |this, cx| {
+                    if this.blaming.take_if(|key| *key == wanted).is_some() {
+                        this.blames.insert(wanted, lines);
+                        cx.notify();
+                    }
+                })
+                .ok();
+            }));
+        }
+        None
+    }
+
     fn poll(&mut self, cx: &mut Context<Self>) {
         self._poll = self.root.clone().filter(|_| !self.paused).map(|root| {
             cx.spawn(async move |this, cx| {
@@ -181,7 +217,7 @@ impl ChangesView {
                 loop {
                     let Ok((commit, shown)) = this.read_with(cx, |this, _| (this.commit.clone(), this.patch.clone())) else { break };
                     let at = root.clone();
-                    let (branch, commits, commit, patch, files, branch_files, kept) = cx
+                    let (base, branch, commits, commit, patch, files, branch_files, kept) = cx
                         .background_spawn(async move {
                             let parse = |patch: &str| DiffFile::parse_with(patch, DiffParseOptions::new().truncated_hunks(true));
                             let base = changes::base(&at);
@@ -199,7 +235,7 @@ impl ChangesView {
                                 (None, Some(files)) => files.as_ref().ok().map(Vec::len),
                                 (None, None) => None,
                             };
-                            (branch, commits, commit, patch, files, branch_files, untracked)
+                            (base, branch, commits, commit, patch, files, branch_files, untracked)
                         })
                         .await;
                     untracked = kept;
@@ -207,8 +243,11 @@ impl ChangesView {
                         if branch != this.branch || commits != this.commits {
                             cx.notify();
                         }
+                        if branch != this.branch || commits != this.commits || commit != this.diffed {
+                            (this.blames, this.blaming, this._blame) = (HashMap::new(), None, None);
+                        }
                         this.follow(&branch, &commits, cx);
-                        this.diffed = commit.clone();
+                        (this.diffed, this.base) = (commit.clone(), base);
                         (this.branch, this.commits, this.commit, this.branch_files) = (branch, commits, commit, branch_files.unwrap_or(this.branch_files));
                         if let Some(files) = files {
                             this.show(patch, files, cx);
@@ -762,13 +801,16 @@ impl ChangesView {
             });
         // The kit sizes diff text at the mono size per 16px of rem, and the theme's rem is larger.
         let diff = window.with_rem_size(Some(px(16.)), |window| gpui_kit::RenderOnce::render(diff, window, cx).into_any_element());
+        let blame = blame_bar(self.blame(cx).map_or_else(SharedString::default, |commit| blame_text(commit.as_ref())), cx);
         let top = Rc::new(Cell::new(Bounds::default()));
         let order: Vec<SharedString> = self.state.read(cx).files().iter().map(|f| f.path().clone()).collect();
         let (seen_top, headers, tracker) = (top.clone(), self.headers.clone(), cx.entity().downgrade());
-        div()
+        let diff = div()
             .id("changes-diff")
             .relative()
-            .size_full()
+            .flex_1()
+            .min_h_0()
+            .w_full()
             .child(canvas(move |bounds, _, _| top.set(bounds), |_, _, _, _| {}).absolute().size_full())
             .on_mouse_move(cx.listener(|this, event: &MouseMoveEvent, _, cx| {
                 if let Some(range) = this.dragged().filter(|_| event.pressed_button == Some(MouseButton::Left)) {
@@ -809,9 +851,19 @@ impl ChangesView {
                 )
                 .absolute()
                 .size_0(),
-            )
-            .into_any_element()
+            );
+        v_flex().size_full().child(diff).child(blame).into_any_element()
     }
+}
+
+pub(crate) fn blame_text(commit: Option<&Commit>) -> SharedString {
+    let now = SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |since| since.as_secs() as i64);
+    commit.map_or_else(|| "Not committed yet".into(), |c| format!("{}, {} \u{b7} {}", c.author, ago(now - c.time), c.subject).into())
+}
+
+/// Drawn even empty in Changes, so the diff doesn't jump while a blame loads.
+pub(crate) fn blame_bar(text: SharedString, cx: &App) -> AnyElement {
+    div().id("blame").test_support().aria_label(text.clone()).flex_shrink_0().h(px(28.)).flex().items_center().px_3().border_t_1().border_color(cx.theme().border).truncate().text_size(theme::text()).text_color(cx.theme().muted_foreground).child(text).into_any_element()
 }
 
 #[cfg(test)]
@@ -1015,6 +1067,56 @@ pub(crate) mod tests {
         cx.executor().advance_clock(CHANGES_POLL);
         cx.run_until_parked();
         assert_eq!(sent_comments(&sent).last(), Some(&vec![Comment { commit: None, ..comment }]));
+    }
+
+    #[gpui_kit::test]
+    fn the_selected_line_names_its_last_commit(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        let blame = |cx: &mut TestAppContext, side, line| {
+            act(cx, handle, |_, cx| view.update(cx, |view, cx| view.state.update(cx, |state, cx| state.set_selected_lines(Some(DiffLineRange::new("a.txt", side, line, line)), cx))));
+            act(cx, handle, |window, cx| window.render_frame(cx));
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("blame").and_then(|el| el.label().map(String::from))
+            })
+            .unwrap()
+        };
+        assert_eq!(blame(cx, DiffSide::Modified, 1).as_deref(), Some("t, now \u{b7} first"));
+        assert_eq!(blame(cx, DiffSide::Modified, 2).as_deref(), Some("Not committed yet"));
+        assert_eq!(blame(cx, DiffSide::Original, 2).as_deref(), Some("t, now \u{b7} first"), "a deleted line is blamed where the branch started");
+        act(cx, handle, |_, cx| view.update(cx, |view, cx| view.state.update(cx, |state, cx| state.set_selected_lines(Some(DiffLineRange::new("b.txt", DiffSide::Modified, 1, 1)), cx))));
+        act(cx, handle, |window, cx| window.render_frame(cx));
+        assert_eq!(view.read_with(cx, |view, _| view.blames.get(&("b.txt".to_string(), false)).cloned()), Some(vec![None]), "a new file isn't committed yet");
+    }
+
+    #[gpui_kit::test]
+    fn a_picked_commit_blames_its_own_lines_and_a_change_blames_again(cx: &mut TestAppContext) {
+        let repo = repo(false);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&repo, &["checkout", "-qb", "feat"]);
+        std::fs::write(repo.join("a.txt"), "one\n2\nthree\n").unwrap();
+        git(&repo, &["commit", "-qam", "second"]);
+        let (handle, _, view, _) = open(cx, &[&repo]);
+        let blame = |cx: &mut TestAppContext, side, line| {
+            act(cx, handle, |_, cx| view.update(cx, |view, cx| view.state.update(cx, |state, cx| state.set_selected_lines(Some(DiffLineRange::new("a.txt", side, line, line)), cx))));
+            act(cx, handle, |window, cx| window.render_frame(cx));
+            cx.update_window(handle, |_, window, cx| {
+                window.render_frame(cx);
+                window.try_find("blame").and_then(|el| el.label().map(String::from))
+            })
+            .unwrap()
+        };
+        let sha = view.read_with(cx, |view, _| view.commits[0].sha.clone());
+        act(cx, handle, |window, cx| view.update(cx, |view, cx| view.select(Some(sha), window, cx)));
+        assert_eq!(blame(cx, DiffSide::Modified, 2).as_deref(), Some("t, now \u{b7} second"));
+        assert_eq!(blame(cx, DiffSide::Original, 2).as_deref(), Some("t, now \u{b7} first"), "its parent had the deleted line");
+        act(cx, handle, |window, cx| view.update(cx, |view, cx| view.select(None, window, cx)));
+        assert_eq!(blame(cx, DiffSide::Modified, 2).as_deref(), Some("t, now \u{b7} second"));
+        std::fs::write(repo.join("a.txt"), "one\ndeux\nthree\n").unwrap();
+        cx.executor().advance_clock(CHANGES_POLL);
+        cx.run_until_parked();
+        assert_eq!(blame(cx, DiffSide::Modified, 2).as_deref(), Some("Not committed yet"), "an edit drops the old blame");
     }
 
     #[gpui_kit::test]

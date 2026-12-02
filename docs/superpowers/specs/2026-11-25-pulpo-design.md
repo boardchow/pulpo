@@ -439,9 +439,17 @@ What the build decided:
   the same flags and cap. A commit on no remote takes comments (owner, 2026-12-02): each keeps its commit's
   short sha, shows only on that commit, never moves (a commit's diff never changes) and reaches the agent as
   `path:line in commit <sha>`. Once its commit leaves the branch (amend, rebase), a comment or draft goes back
-  to the branch's diff and follows its lines there. A pushed commit says Pushed and takes no new comment. A commit that vanished (amend, rebase) goes back to All changes, as does a
-  workspace switch. With the tree hidden, a muted line above the diff names the commit shown. The list scrolls
-  past half the column; whether it is folded is not saved. *(Folding and the line above are my calls.)*
+  to the branch's diff and follows its lines there. A pushed commit says Pushed and takes no new comment.
+  A commit that vanished (amend, rebase) goes back to All changes, as does a workspace switch. With the tree
+  hidden, a muted line above the diff names the commit shown. The list scrolls past half the column; whether
+  it is folded is not saved. *(Folding and the line above are my calls.)*
+- Blame (owner, 2026-12-02): a muted line under the code names who last changed the line, with the age and
+  subject of that commit, or says Not committed yet (an untracked file too). In Changes it stays drawn, empty
+  while loading so the diff doesn't jump, for the selected line, else the hovered one,
+  from `git blame` of the working tree, the base (deleted lines), the picked commit or its parent; in Files it
+  is the cursor's line, hidden while the file has unsaved edits, read on open and save, and again when the
+  file or HEAD moves.
+  The kit's editor and diff can't draw text at a line's end, so the line sits under the code.
 
 ### Files tab
 

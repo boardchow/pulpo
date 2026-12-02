@@ -44,7 +44,7 @@ pub fn base(root: &Path) -> String {
     main.filter(|m| m.trim_start_matches("origin/") != branch).and_then(|main| git(root, &["merge-base", "HEAD", &main])).unwrap_or_else(|| "HEAD".into())
 }
 
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Default)]
 pub struct Commit {
     pub sha: String,
     pub subject: String,
@@ -67,6 +67,43 @@ pub fn commits(root: &Path, base: &str) -> Vec<Commit> {
         Some(Commit { sha, author: parts.next()?.into(), time: parts.next()?.parse().ok()?, subject: parts.next()?.into(), pushed })
     };
     log.lines().filter_map(parse).collect()
+}
+
+pub fn head_sha(root: &Path) -> String {
+    git(root, &["rev-parse", "HEAD"]).unwrap_or_default()
+}
+
+/// Who last changed each line of `path`, at `rev` or in the working tree; `None` for a line not committed yet.
+pub fn blame(root: &Path, rev: Option<&str>, path: &str) -> Vec<Option<Commit>> {
+    let args = [&["blame", "--porcelain"], rev.as_slice(), &["--", path]].concat();
+    match run(root, &args) {
+        Some((true, out)) => parse_blame(&out),
+        // git blames no file it doesn't track.
+        _ if rev.is_none() => fs::read_to_string(root.join(path)).map(|text| vec![None; text.lines().count()]).unwrap_or_default(),
+        _ => vec![],
+    }
+}
+
+fn parse_blame(out: &str) -> Vec<Option<Commit>> {
+    let (mut commits, mut sha, mut lines) = (HashMap::<&str, Commit>::new(), "", vec![]);
+    for line in out.lines() {
+        if line.starts_with('\t') {
+            lines.push(commits.get(sha).filter(|_| sha.bytes().any(|b| b != b'0')).cloned());
+            continue;
+        }
+        let (key, value) = line.split_once(' ').unwrap_or((line, ""));
+        if key.len() >= 40 && key.bytes().all(|b| b.is_ascii_hexdigit()) {
+            sha = key;
+        }
+        let commit = commits.entry(sha).or_insert_with(|| Commit { sha: sha.chars().take(7).collect(), ..Commit::default() });
+        match key {
+            "author" => commit.author = value.into(),
+            "author-time" => commit.time = value.parse().unwrap_or(0),
+            "summary" => commit.subject = value.into(),
+            _ => {}
+        }
+    }
+    lines
 }
 
 fn diff(root: &Path, revs: &[&str]) -> String {
@@ -418,6 +455,22 @@ mod tests {
         assert_eq!((list[0].author.as_str(), list[0].sha.len() >= 7), ("t", true));
         let shown = commit_patch(&dir, &list[1].sha);
         assert!(shown.contains("diff --git a/one.txt b/one.txt") && !shown.contains("two.txt") && !shown.contains("a.txt"));
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn blame_names_each_lines_commit() {
+        let dir = repo("changes-blame");
+        commit(&dir, "a.txt", "one\n\n");
+        commit(&dir, "b.txt", "b\n");
+        std::fs::write(dir.join("a.txt"), "one\n\nthree\n").unwrap();
+        let subjects = |rev| blame(&dir, rev, "a.txt").iter().map(|c| c.as_ref().map(|c| (c.subject.clone(), c.author.clone(), c.sha.len()))).collect::<Vec<_>>();
+        let a = Some(("a.txt".to_string(), "t".to_string(), 7));
+        assert_eq!(subjects(None), [a.clone(), a.clone(), None], "an empty line counts, an uncommitted one has no commit");
+        assert_eq!(subjects(Some("HEAD~1")), [a.clone(), a]);
+        assert!(blame(&dir, None, "missing.txt").is_empty());
+        std::fs::write(dir.join("new.txt"), "n\nm\n").unwrap();
+        assert_eq!(blame(&dir, None, "new.txt"), [None, None]);
         std::fs::remove_dir_all(dir).unwrap();
     }
 
