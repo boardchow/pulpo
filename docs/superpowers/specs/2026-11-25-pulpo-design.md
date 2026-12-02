@@ -436,8 +436,10 @@ What the build decided:
   saved in the layout like the panel's.
 - Commits (owner, 2026-11-27): the same 2 s poll reads the branch patch (it moves comments and sets the tab
   counter, whatever is selected), `git log base..HEAD -- .`, and the selected commit's `sha^..sha` diff with
-  the same flags and cap. A selected commit's diff is read-only: no +, no comment cards or tints; the comments
-  come back under All changes. A commit that vanished (amend, rebase) goes back to All changes, as does a
+  the same flags and cap. A commit on no remote takes comments (owner, 2026-12-02): each keeps its commit's
+  short sha, shows only on that commit, never moves (a commit's diff never changes) and reaches the agent as
+  `path:line in commit <sha>`. Once its commit leaves the branch (amend, rebase), a comment or draft goes back
+  to the branch's diff and follows its lines there. A pushed commit says Pushed and takes no new comment. A commit that vanished (amend, rebase) goes back to All changes, as does a
   workspace switch. With the tree hidden, a muted line above the diff names the commit shown. The list scrolls
   past half the column; whether it is folded is not saved. *(Folding and the line above are my calls.)*
 

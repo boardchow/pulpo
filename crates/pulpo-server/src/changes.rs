@@ -21,6 +21,9 @@ pub struct Comment {
     /// What the lines said, to follow them.
     pub code: Vec<String>,
     pub outdated: bool,
+    /// The local commit whose diff the lines are in, `None` for the branch's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub commit: Option<String>,
 }
 
 fn run(root: &Path, args: &[&str]) -> Option<(bool, String)> {
@@ -47,16 +50,21 @@ pub struct Commit {
     pub subject: String,
     pub author: String,
     pub time: i64,
+    pub pushed: bool,
 }
 
 pub fn commits(root: &Path, base: &str) -> Vec<Commit> {
     if base == "HEAD" {
         return vec![];
     }
-    let log = git(root, &["log", "--format=%h%x00%an%x00%ct%x00%s", &format!("{base}..HEAD"), "--", "."]).unwrap_or_default();
+    let range = format!("{base}..HEAD");
+    let log = git(root, &["log", "--format=%h%x00%an%x00%ct%x00%s", &range, "--", "."]).unwrap_or_default();
+    let local = git(root, &["log", "--format=%h", &range, "--not", "--remotes", "--", "."]).unwrap_or_default();
     let parse = |line: &str| {
         let mut parts = line.splitn(4, '\0');
-        Some(Commit { sha: parts.next()?.into(), author: parts.next()?.into(), time: parts.next()?.parse().ok()?, subject: parts.next()?.into() })
+        let sha: String = parts.next()?.into();
+        let pushed = !local.lines().any(|l| l == sha);
+        Some(Commit { sha, author: parts.next()?.into(), time: parts.next()?.parse().ok()?, subject: parts.next()?.into(), pushed })
     };
     log.lines().filter_map(parse).collect()
 }
@@ -169,7 +177,7 @@ pub fn new_line_after(patch: &str, path: &str, old: usize) -> Option<usize> {
 pub fn follow(comments: &mut [Comment], patch: &str) -> bool {
     let files = sides(patch, |path| comments.iter().any(|c| c.path == path));
     let mut moved = false;
-    for comment in comments.iter_mut().filter(|c| !c.code.is_empty()) {
+    for comment in comments.iter_mut().filter(|c| !c.code.is_empty() && c.commit.is_none()) {
         let before = (comment.first, comment.last, comment.outdated);
         let side = files.get(&comment.path).map(|both| &both[usize::from(comment.deleted)]);
         let n = comment.code.len();
@@ -196,8 +204,9 @@ pub fn message(comments: &[Comment]) -> String {
     let one = |c: &Comment| {
         let lines = if c.first == c.last { c.first.to_string() } else { format!("{}-{}", c.first, c.last) };
         let (deleted, outdated) = (if c.deleted { " (deleted)" } else { "" }, if c.outdated { " (outdated)" } else { "" });
+        let commit = c.commit.as_ref().map_or(String::new(), |sha| format!(" in commit {sha}"));
         let quoted: String = c.code.iter().map(|l| format!("> {l}\n")).collect();
-        format!("{}:{lines}{deleted}{outdated}\n{quoted}{}", c.path, c.text.trim())
+        format!("{}:{lines}{deleted}{outdated}{commit}\n{quoted}{}", c.path, c.text.trim())
     };
     // Control characters could end a paste early and type into the agent.
     sorted.into_iter().map(one).collect::<Vec<_>>().join("\n\n").chars().filter(|&c| matches!(c, '\n' | '\t') || !c.is_control()).collect()
@@ -225,7 +234,7 @@ mod tests {
     }
 
     fn comment(path: &str, first: usize, last: usize, code: &[&str]) -> Comment {
-        Comment { id: 1, path: path.into(), deleted: false, first, last, text: "note".into(), code: code.iter().map(|l| l.to_string()).collect(), outdated: false }
+        Comment { id: 1, path: path.into(), deleted: false, first, last, text: "note".into(), code: code.iter().map(|l| l.to_string()).collect(), outdated: false, commit: None }
     }
 
     #[test]
@@ -374,6 +383,8 @@ mod tests {
         assert!(follow(&mut comments, patch));
         assert!(comments.iter().all(|c| c.outdated));
         assert_eq!((comments[0].first, comments[1].first), (2, 9));
+        let mut on_a_commit = [Comment { commit: Some("abc1234".into()), ..comment("a.rs", 2, 2, &["old"]) }];
+        assert!(!follow(&mut on_a_commit, patch) && !on_a_commit[0].outdated, "a commit's diff never changes");
     }
 
     #[test]
@@ -385,9 +396,11 @@ mod tests {
         let mut outdated = comment("a.rs", 3, 3, &["x"]);
         outdated.outdated = true;
         outdated.text = "bad\x1b[31m".into();
+        let mut committed = comment("c.rs", 1, 1, &["c"]);
+        committed.commit = Some("abc1234".into());
         assert_eq!(
-            message(&[b, deleted, outdated]),
-            "a.rs:3 (outdated)\n> x\nbad[31m\n\na.rs:12-14 (deleted)\n> old one\n> old two\nnote\n\nb.rs:5\n> let b = 1;\nfix it"
+            message(&[b, deleted, outdated, committed]),
+            "a.rs:3 (outdated)\n> x\nbad[31m\n\na.rs:12-14 (deleted)\n> old one\n> old two\nnote\n\nb.rs:5\n> let b = 1;\nfix it\n\nc.rs:1 in commit abc1234\n> c\nnote"
         );
     }
 
@@ -398,9 +411,10 @@ mod tests {
         g(&dir, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
         g(&dir, &["checkout", "-qb", "feat"]);
         commit(&dir, "one.txt", "1\n");
+        g(&dir, &["update-ref", "refs/remotes/origin/feat", "HEAD"]);
         commit(&dir, "two.txt", "2\n");
         let list = commits(&dir, &base(&dir));
-        assert_eq!(list.iter().map(|c| c.subject.as_str()).collect::<Vec<_>>(), ["two.txt", "one.txt"]);
+        assert_eq!(list.iter().map(|c| (c.subject.as_str(), c.pushed)).collect::<Vec<_>>(), [("two.txt", false), ("one.txt", true)]);
         assert_eq!((list[0].author.as_str(), list[0].sha.len() >= 7), ("t", true));
         let shown = commit_patch(&dir, &list[1].sha);
         assert!(shown.contains("diff --git a/one.txt b/one.txt") && !shown.contains("two.txt") && !shown.contains("a.txt"));

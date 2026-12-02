@@ -1028,7 +1028,7 @@ fn run_never_types_into_another_workspace() {
 }
 
 fn comment() -> pulpo_server::changes::Comment {
-    pulpo_server::changes::Comment { id: 1, path: "src/main.rs".into(), deleted: false, first: 2, last: 3, text: "Why?".into(), code: vec!["a".into()], outdated: false }
+    pulpo_server::changes::Comment { id: 1, path: "src/main.rs".into(), deleted: false, first: 2, last: 3, text: "Why?".into(), code: vec!["a".into()], outdated: false, commit: None }
 }
 
 fn comments_on_hello(state: &Path) -> Vec<ToClient> {

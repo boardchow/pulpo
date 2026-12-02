@@ -449,6 +449,10 @@ impl Composer {
         let comments = self.comments(cx).iter().map(|comment| {
             let id = comment.id;
             let lines = if comment.first == comment.last { format!("{}:{}", comment.path, comment.first) } else { format!("{}:{}-{}", comment.path, comment.first, comment.last) };
+            let lines = match &comment.commit {
+                Some(sha) => format!("{lines} in {sha}"),
+                None => lines,
+            };
             chip(format!("comment-{id}"))
                 .media(AttachmentMedia::new().child(Icon::new(LucideIcon::MessageSquare).size(theme::icon_size())))
                 .content(AttachmentContent::new().title(AttachmentTitle::new(comment.text.clone())).description(AttachmentDescription::new(lines)))
@@ -1071,7 +1075,7 @@ mod tests {
     #[gpui_kit::test]
     fn comments_ride_along_with_the_prompt_and_leave_with_it(cx: &mut TestAppContext) {
         let (handle, composer, sent) = open(cx, chat(ChatStatus::Quiet), Path::new("/a"));
-        let comment = |id, text: &str| Comment { id, path: "a.txt".into(), deleted: false, first: id as usize, last: id as usize, text: text.into(), code: vec!["x".into()], outdated: false };
+        let comment = |id, text: &str| Comment { id, path: "a.txt".into(), deleted: false, first: id as usize, last: id as usize, text: text.into(), code: vec!["x".into()], outdated: false, commit: None };
         let set = |cx: &mut TestAppContext, list: Vec<Comment>| {
             composer.update(cx, |c, cx| c.model.update(cx, |m, cx| {
                 m.comments.insert(1, list);

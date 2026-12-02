@@ -1556,7 +1556,7 @@ mod tests {
         cx.run_until_parked();
         cx.update_window(handle, |_, window, cx| window.render_frame(cx)).unwrap();
         cx.run_until_parked();
-        let comment = pulpo_server::changes::Comment { id: 7, path: "a.txt".into(), deleted: false, first: 2, last: 2, text: "a cached note".into(), code: vec!["2".into()], outdated: false };
+        let comment = pulpo_server::changes::Comment { id: 7, path: "a.txt".into(), deleted: false, first: 2, last: 2, text: "a cached note".into(), code: vec!["2".into()], outdated: false, commit: None };
         cx.update(|cx| {
             model.update(cx, |m, cx| {
                 m.comments.insert(1, vec![comment]);

@@ -52,6 +52,8 @@ pub struct ChangesView {
     commits: Vec<Commit>,
     /// The commit shown, `None` for All changes.
     commit: Option<String>,
+    /// The commit the diff on screen is from, which lags `commit` until the next poll.
+    diffed: Option<String>,
     branch: String,
     branch_files: usize,
     commits_open: bool,
@@ -90,7 +92,7 @@ impl ChangesView {
         .detach();
         let focus = cx.focus_handle();
         cx.on_focus(&focus, window, |this, window, cx| window.focus(&this.state.focus_handle(cx), cx)).detach();
-        let mut this = Self { model, focus, patch: Arc::default(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, at_top: None, picked: false, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, branch: String::new(), branch_files: 0, commits_open: true, paused: false, _poll: None };
+        let mut this = Self { model, focus, patch: Arc::default(), state, files: 0, tree: false, items, error: None, hovered: None, viewing: None, at_top: None, picked: false, headers: Rc::default(), root: None, workspace: None, drafts: HashMap::new(), followed: vec![], pressed: None, expanded: false, commits: vec![], commit: None, diffed: None, branch: String::new(), branch_files: 0, commits_open: true, paused: false, _poll: None };
         this.watch(cx);
         this
     }
@@ -168,6 +170,10 @@ impl ChangesView {
         cx.notify();
     }
 
+    fn commentable(&self) -> bool {
+        self.diffed == self.commit && self.commit.as_ref().is_none_or(|sha| self.commits.iter().any(|c| c.sha == *sha && !c.pushed))
+    }
+
     fn poll(&mut self, cx: &mut Context<Self>) {
         self._poll = self.root.clone().filter(|_| !self.paused).map(|root| {
             cx.spawn(async move |this, cx| {
@@ -201,7 +207,8 @@ impl ChangesView {
                         if branch != this.branch || commits != this.commits {
                             cx.notify();
                         }
-                        this.follow(&branch, cx);
+                        this.follow(&branch, &commits, cx);
+                        this.diffed = commit.clone();
                         (this.branch, this.commits, this.commit, this.branch_files) = (branch, commits, commit, branch_files.unwrap_or(this.branch_files));
                         if let Some(files) = files {
                             this.show(patch, files, cx);
@@ -216,15 +223,20 @@ impl ChangesView {
         });
     }
 
-    fn follow(&mut self, patch: &str, cx: &mut Context<Self>) {
+    /// A comment on a commit that left the branch (amend, rebase) goes back to the branch's diff.
+    fn follow(&mut self, patch: &str, commits: &[Commit], cx: &mut Context<Self>) {
+        let gone = |c: &mut Comment| c.commit.take_if(|sha| !commits.iter().any(|k| k.sha == *sha)).is_some();
         let mut list = self.comments(cx).to_vec();
-        if patch == self.branch && list == self.followed {
+        let orphaned = list.iter_mut().fold(false, |any, c| gone(c) | any);
+        if let Some(draft) = self.model.read(cx).current.and_then(|id| self.drafts.get_mut(&id)) {
+            if gone(&mut draft.comment) || patch != self.branch {
+                changes::follow(std::slice::from_mut(&mut draft.comment), patch);
+            }
+        }
+        if !orphaned && patch == self.branch && list == self.followed {
             return;
         }
-        if let Some(draft) = self.model.read(cx).current.and_then(|id| self.drafts.get_mut(&id)) {
-            changes::follow(std::slice::from_mut(&mut draft.comment), patch);
-        }
-        if !list.is_empty() && changes::follow(&mut list, patch) {
+        if !list.is_empty() && (changes::follow(&mut list, patch) | orphaned) {
             self.send(list.clone(), cx);
         }
         self.followed = list;
@@ -253,7 +265,7 @@ impl ChangesView {
                 });
                 let selected = self.state.read(cx).selected_lines().filter(|_| self.draft(cx).is_none());
                 let end = selected.as_ref().map(|lines| DiffLinePosition::new(lines.path().clone(), lines.end_side(), lines.end()));
-                let anchor = self.draft(cx).filter(|_| self.commit.is_none()).map(|draft| DiffLinePosition::new(draft.comment.path.clone(), side(&draft.comment), draft.comment.last)).or(end.clone()).or(self.hovered.clone());
+                let anchor = self.draft(cx).filter(|draft| draft.comment.commit == self.commit).map(|draft| DiffLinePosition::new(draft.comment.path.clone(), side(&draft.comment), draft.comment.last)).or(end.clone()).or(self.hovered.clone());
                 self.state.update(cx, |state, cx| {
                     state.set_files(files, cx);
                     if end.is_some_and(|end| state.has_line(&end)) {
@@ -291,7 +303,7 @@ impl ChangesView {
         });
         let Some((first, last, code)) = selected else { return };
         let code = code.lines().map(String::from).collect();
-        self.edit(Comment { id: 0, path: range.path().to_string(), deleted: side == DiffSide::Original, first, last, text: String::new(), code, outdated: false }, window, cx);
+        self.edit(Comment { id: 0, path: range.path().to_string(), deleted: side == DiffSide::Original, first, last, text: String::new(), code, outdated: false, commit: self.commit.clone() }, window, cx);
     }
 
     fn dragged(&self) -> Option<DiffLineRange> {
@@ -300,8 +312,9 @@ impl ChangesView {
     }
 
     /// Only Esc drops a draft with text in it.
-    fn keeps_draft(&self, window: &mut Window, cx: &mut App) -> bool {
-        let Some(input) = self.draft(cx).map(|draft| draft.input.clone()).filter(|input| !input.read(cx).value().trim().is_empty()) else { return false };
+    fn keeps_draft(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let Some((input, commit)) = self.draft(cx).filter(|draft| !draft.input.read(cx).value().trim().is_empty()).map(|draft| (draft.input.clone(), draft.comment.commit.clone())) else { return false };
+        self.select(commit, window, cx);
         input.update(cx, |input, cx| input.focus(window, cx));
         true
     }
@@ -403,7 +416,7 @@ impl ChangesView {
 
     fn comment_lines(&mut self, _: &CommentLines, window: &mut Window, cx: &mut Context<Self>) {
         let drafting = self.draft(cx).is_some_and(|draft| draft.input.focus_handle(cx).is_focused(window));
-        match self.state.read(cx).selected_lines().filter(|_| !drafting && self.commit.is_none()) {
+        match self.state.read(cx).selected_lines().filter(|_| !drafting && self.commentable()) {
             Some(range) => self.open(&range, window, cx),
             None => cx.propagate(),
         }
@@ -604,7 +617,11 @@ impl ChangesView {
             .iter()
             .enumerate()
             .map(|(ix, commit)| {
-                let meta = div().truncate().text_color(muted).child(format!("{} \u{b7} {} \u{b7} {}", commit.sha, commit.author, ago(now - commit.time)));
+                let meta = h_flex()
+                    .gap_1()
+                    .text_color(muted)
+                    .child(div().flex_1().min_w_0().truncate().child(format!("{} \u{b7} {} \u{b7} {}", commit.sha, commit.author, ago(now - commit.time))))
+                    .when(commit.pushed, |el| el.child(div().flex_shrink_0().child("Pushed")));
                 row(ix + 1, commit.subject.clone().into(), Some(commit.sha.clone()), cx).child(v_flex().w_full().child(div().truncate().child(commit.subject.clone())).child(meta)).into_any_element()
             })
             .collect();
@@ -638,9 +655,7 @@ impl ChangesView {
     fn diff(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let mut comments = self.comments(cx).to_vec();
         comments.extend(self.draft(cx).filter(|draft| draft.comment.id == 0).map(|draft| draft.comment.clone()));
-        if self.commit.is_some() {
-            comments.clear();
-        }
+        comments.retain(|c| c.commit == self.commit);
         let first_file = self.state.read(cx).files()[0].path().clone();
         let has_file = |path: &str| self.state.read(cx).files().iter().any(|f| f.path() == path);
         let annotations: Vec<DiffAnnotation> = comments
@@ -706,7 +721,7 @@ impl ChangesView {
                     None => row.child(comment_row(comment, in_prompt, view.clone(), cx)).into_any_element(),
                 }
             })
-            .gutter_markers(self.hovered.iter().filter(|_| self.commit.is_none()).map(|line| DiffGutterMarker::new("add-comment", line.clone())))
+            .gutter_markers(self.hovered.iter().filter(|_| self.commentable()).map(|line| DiffGutterMarker::new("add-comment", line.clone())))
             .render_gutter_marker({
                 let view = hover_view.clone();
                 move |marker, _, cx| {
@@ -960,6 +975,49 @@ pub(crate) mod tests {
     }
 
     #[gpui_kit::test]
+    fn only_a_local_commit_takes_comments(cx: &mut TestAppContext) {
+        let repo = repo(false);
+        git(&repo, &["update-ref", "refs/remotes/origin/main", "HEAD"]);
+        git(&repo, &["checkout", "-qb", "feat"]);
+        std::fs::write(repo.join("a.txt"), "one\n2\nthree\n").unwrap();
+        git(&repo, &["commit", "-qam", "pushed"]);
+        git(&repo, &["update-ref", "refs/remotes/origin/feat", "HEAD"]);
+        std::fs::write(repo.join("a.txt"), "one\n2\n3\n").unwrap();
+        git(&repo, &["commit", "-qam", "local"]);
+        let (handle, _, view, sent) = open(cx, &[&repo]);
+        let commits = view.read_with(cx, |view, _| view.commits.clone());
+        assert_eq!(commits.iter().map(|c| c.pushed).collect::<Vec<_>>(), [false, true]);
+        act(cx, handle, |window, cx| view.update(cx, |view, cx| view.select(Some(commits[1].sha.clone()), window, cx)));
+        assert!(!view.read_with(cx, |view, _| view.commentable()));
+        act(cx, handle, |window, cx| view.update(cx, |view, cx| view.select(Some(commits[0].sha.clone()), window, cx)));
+        draft_on(cx, handle, &view, 3, 3);
+        act(cx, handle, |window, cx| window.input("Why 3?", cx));
+        act(cx, handle, |window, cx| window.press("enter", cx));
+        assert_eq!(sent_comments(&sent).last().map(|list| list[0].commit.clone()), Some(Some(commits[0].sha.clone())));
+        draft_on(cx, handle, &view, 1, 1);
+        act(cx, handle, |window, cx| window.input("Kept", cx));
+        act(cx, handle, |window, cx| view.update(cx, |view, cx| view.select(None, window, cx)));
+        draft_on(cx, handle, &view, 2, 2);
+        assert_eq!(view.read_with(cx, |view, _| view.commit.clone()), Some(commits[0].sha.clone()), "a draft with text brings its commit back");
+        assert_eq!(draft_text(cx, &view).as_deref(), Some("Kept"));
+    }
+
+    #[gpui_kit::test]
+    fn a_comment_on_a_commit_that_left_goes_back_to_the_branch(cx: &mut TestAppContext) {
+        let repo = repo(true);
+        let (handle, model, _, sent) = open(cx, &[&repo]);
+        let comment = Comment { id: 1, path: "a.txt".into(), deleted: false, first: 2, last: 2, text: "Why?".into(), code: vec!["2".into()], outdated: false, commit: Some("deadbee".into()) };
+        cx.update(|cx| model.update(cx, |m, cx| {
+            m.comments.insert(1, vec![comment.clone()]);
+            cx.notify();
+        }));
+        act(cx, handle, |_, _| {});
+        cx.executor().advance_clock(CHANGES_POLL);
+        cx.run_until_parked();
+        assert_eq!(sent_comments(&sent).last(), Some(&vec![Comment { commit: None, ..comment }]));
+    }
+
+    #[gpui_kit::test]
     fn asks_git_only_while_the_window_is_active(cx: &mut TestAppContext) {
         let repo = repo(false);
         let (handle, _, view, _) = open(cx, &[&repo]);
@@ -1123,7 +1181,7 @@ pub(crate) mod tests {
         draft_on(cx, handle, &view, 2, 3);
         act(cx, handle, |window, cx| window.input("Rename this", cx));
         act(cx, handle, |window, cx| window.press("enter", cx));
-        let comment = Comment { id: 1, path: "a.txt".into(), deleted: false, first: 2, last: 3, text: "Rename this".into(), code: vec!["2".into(), "three".into()], outdated: false };
+        let comment = Comment { id: 1, path: "a.txt".into(), deleted: false, first: 2, last: 3, text: "Rename this".into(), code: vec!["2".into(), "three".into()], outdated: false, commit: None };
         assert_eq!(sent_comments(&sent), [vec![comment]]);
         assert_eq!(draft_text(cx, &view), None);
         assert_eq!(view.read_with(cx, |v, cx| v.state.read(cx).selected_lines()), None);
@@ -1416,7 +1474,7 @@ pub(crate) mod tests {
     fn a_draft_stays_with_its_workspace(cx: &mut TestAppContext) {
         let repo = repo(true);
         let (handle, model, view, sent) = open(cx, &[&repo, &repo]);
-        let theirs = Comment { id: 1, path: "a.txt".into(), deleted: false, first: 2, last: 2, text: "Theirs".into(), code: vec!["2".into()], outdated: false };
+        let theirs = Comment { id: 1, path: "a.txt".into(), deleted: false, first: 2, last: 2, text: "Theirs".into(), code: vec!["2".into()], outdated: false, commit: None };
         cx.update(|cx| model.update(cx, |m, _| m.comments.insert(2, vec![theirs.clone()])));
         draft_on(cx, handle, &view, 2, 2);
         act(cx, handle, |window, cx| window.input("Mine", cx));
@@ -1472,7 +1530,7 @@ pub(crate) mod tests {
     fn moved_lines_take_their_comment_along(cx: &mut TestAppContext) {
         let repo = repo(true);
         let (_, model, _, sent) = open(cx, &[&repo]);
-        let comment = Comment { id: 1, path: "a.txt".into(), deleted: false, first: 2, last: 3, text: "Rename this".into(), code: vec!["2".into(), "three".into()], outdated: false };
+        let comment = Comment { id: 1, path: "a.txt".into(), deleted: false, first: 2, last: 3, text: "Rename this".into(), code: vec!["2".into(), "three".into()], outdated: false, commit: None };
         cx.update(|cx| model.update(cx, |m, _| m.comments.insert(1, vec![comment.clone()])));
         std::fs::write(repo.join("a.txt"), "x\ny\none\n2\nthree\n").unwrap();
         cx.executor().advance_clock(CHANGES_POLL);

@@ -32,6 +32,6 @@ Comments are kept when you quit Pulpo, and are lost if its background server sto
 
 ## Look at one commit
 
-When the branch has commits, show the file tree (:k[⌘⇧B]): the **Commits** section under it lists each one, with its subject, short hash, author and age. Click a commit to see only its diff, without comments. Click **All changes** to go back.
+When the branch has commits, show the file tree (:k[⌘⇧B]): the **Commits** section under it lists each one, with its subject, short hash, author and age, and **Pushed** once it's on a remote. Click a commit to see only its diff. You can comment on a commit that isn't pushed yet. A pushed commit is only to read. Click **All changes** to go back.
 
 To fix a line yourself, [edit the file](/docs/edit-files). To commit, ask the agent or use a terminal: see [Finish a workspace](/docs/finish-a-workspace).
