@@ -791,6 +791,8 @@ pub fn setup_script(wt: &Worktree, config: &Config, notes: &[String]) -> String 
         s += "for service in $stopped; do step \"$service stopped\"; docker compose logs --no-log-prefix --tail 20 \"$service\"; done\n";
         s += "[ -z \"$stopped\" ]\n";
     }
+    s += "changed=$(git diff --name-only --ignore-submodules HEAD)\n";
+    s += "if [ -n \"$changed\" ]; then step 'Putting back the files the setup changed'; echo \"$changed\" | sed 's/^/  /'; git -c core.hooksPath=/dev/null checkout HEAD -- . || echo '  ! they could not be put back: the rest of the setup goes on'; fi\n";
     // Called on its own: in an `if`, the shell would ignore its `set -e`.
     s += ")\nsetup\nstatus=$?\nif [ $status = 0 ]; then\n";
     s += &format!("printf '\\n\\033[1;32m%s\\033[0m\\n' {}\n", quote(&format!("✓ Workspace {} is ready", wt.name)));

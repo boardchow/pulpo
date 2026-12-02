@@ -34,6 +34,8 @@ The setup script runs in the workspace's folder, at the end of the setup, after 
 - Without a Compose file, it installs dependencies from the lockfiles it finds: Bundler, then pnpm, yarn, bun or npm, then uv.
 - In a Rails app with an `app` service that Compose builds, it runs `bin/rails db:prepare` in a new `app` container.
 
+When the setup is done, Pulpo puts back the tracked files it changed, such as a schema dump, so they don't show in Changes.
+
 `teardown` runs before a workspace is deleted, and `fresh` when the project has no database to copy. See [every setting](/docs/configuration#repository-settings).
 
 ## Watch the setup log

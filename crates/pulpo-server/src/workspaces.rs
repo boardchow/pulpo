@@ -373,9 +373,10 @@ mod tests {
     fn a_log_written_by_the_real_script_is_decided_by_its_verdict() {
         let s = Scratch::new("settle-real");
         let repo = repo(&s, "shop");
-        let root = s.join("w");
-        fs::create_dir_all(&root).unwrap();
-        let wt = crate::worktree::Worktree { name: "one".into(), repo: repo.clone(), root: root.clone(), ports: vec![("APP_PORT".into(), 30011)], port: Some(30000), ..Default::default() };
+        fs::write(repo.join("schema.rb"), "kept\n").unwrap();
+        run_git(&repo, &["add", "."]);
+        run_git(&repo, &["commit", "-q", "-m", "b"]);
+        let wt = crate::worktree::Worktree { name: "one".into(), repo: repo.clone(), root: repo.clone(), ports: vec![("APP_PORT".into(), 30011)], port: Some(30000), ..Default::default() };
         let log_of = |config: &Config, name: &str| {
             let script = crate::worktree::setup_script(&wt, config, &[]);
             let out = std::process::Command::new("sh").args(["-c", &script]).output().unwrap();
@@ -383,9 +384,11 @@ mod tests {
             fs::write(&log, out.stdout).unwrap();
             log
         };
-        let ok = log_of(&Config::default(), "ok.log");
+        let ok = log_of(&Config { setup: "echo dump > schema.rb".into(), ..Config::default() }, "ok.log");
+        assert_eq!(fs::read_to_string(repo.join("schema.rb")).unwrap(), "kept\n");
         let bad = log_of(&Config { setup: "false".into(), ..Config::default() }, "bad.log");
         let text = fs::read_to_string(&ok).unwrap();
+        assert!(text.contains("Putting back the files the setup changed\u{1b}[0m\n  schema.rb\n"), "{text:?}");
         assert!(text.contains("APP_PORT: localhost:30011") && text.ends_with("\u{1b}[?25l"), "{text:?}");
         let (a, b) = (add_folder(&repo).unwrap().id, add_folder(&repo).unwrap().id);
         set_phase(a, Phase::SettingUp { pid: 999_999, log: ok }).unwrap();

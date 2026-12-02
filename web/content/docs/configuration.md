@@ -66,7 +66,7 @@ A change applies the next time a workspace's agent starts: after **Reset convers
 | `db` | The first MySQL, MariaDB, Postgres or PostGIS image | How to copy the project's database: `"mysql"`, `"postgres"`, or `""` for no copy |
 | `db_service` | The service with that image | The Compose service that runs the database |
 | `fresh` | Nothing | Runs when the project has no database to copy, after the containers start. Needs `db` and `db_service` |
-| `setup` | Without Compose: install from the lockfiles (Bundler, then pnpm, yarn, bun or npm, then uv). Rails with an `app` service Compose builds: `bin/rails db:prepare` in a new `app` container | Runs at the end of the setup, in the workspace's folder |
+| `setup` | Without Compose: install from the lockfiles (Bundler, then pnpm, yarn, bun or npm, then uv). Rails with an `app` service Compose builds: `bin/rails db:prepare` in a new `app` container | Runs at the end of the setup, in the workspace's folder. Tracked files it changes are put back |
 | `teardown` | Nothing | Runs in the workspace's folder before it's deleted |
 | `branch_prefix` | Nothing | Branches are `<branch_prefix>/<name>`. Empty: your user name, from git's `user.name`, else your `gh` login, else git's `github.user`, in lowercase |
 
